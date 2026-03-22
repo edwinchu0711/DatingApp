@@ -3,10 +3,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// 主題類型
 enum ThemeType {
-  dreamyPurple,    // 夢幻紫
-  coralOrange,     // 珊瑚暖橘
-  sageGreen,       // 鼠尾草綠 × 奶油白
-  midnightBlue,    // 午夜深藍 × 星砂金
+  dreamyPurple, // 夢幻紫
+  coralOrange, // 珊瑚暖橘
+  sageGreen, // 鼠尾草綠 × 奶油白
+  midnightBlue, // 午夜深藍 × 星砂金
 }
 
 /// 主題名稱對應
@@ -17,271 +17,397 @@ const Map<ThemeType, String> themeNames = {
   ThemeType.midnightBlue: '午夜深藍',
 };
 
+/// 完整的主題設定資料
+class ThemeConfig {
+  final Color primary;
+  final Color secondary;
+  final Color background;
+  final Color surface;
+  final Color accent;
+  final Color error;
+  final Color textPrimary;
+  final Color textSecondary;
+  final List<Color> gradientColors;
+  final String name;
+  final IconData icon;
+
+  const ThemeConfig({
+    required this.primary,
+    required this.secondary,
+    required this.background,
+    required this.surface,
+    required this.accent,
+    required this.error,
+    required this.textPrimary,
+    required this.textSecondary,
+    required this.gradientColors,
+    required this.name,
+    required this.icon,
+  });
+}
+
 /// 應用程式主題管理器
 class AppTheme {
   // ===== 夢幻紫 =====
-  static const Color _purplePrimary = Color(0xFF6B5B95);
-  static const Color _purpleSecondary = Color(0xFFB8A9C9);
-  static const Color _purpleBackground = Color(0xFFF3E5F5);
-  static const Color _purpleAccent = Color(0xFFE1BEE7);
-  static const Color _purpleError = Color(0xFFE53935);
+  static final ThemeConfig _dreamyPurple = ThemeConfig(
+    primary: const Color(0xFF6B5B95),
+    secondary: const Color(0xFFB8A9C9),
+    background: const Color(0xFFF8F5FB),
+    surface: Colors.white,
+    accent: const Color(0xFFE1BEE7),
+    error: const Color(0xFFE53935),
+    textPrimary: const Color(0xFF2D1F4F),
+    textSecondary: const Color(0xFF6B5B95),
+    gradientColors: [
+      const Color(0xFFF3E5F5),
+      const Color(0xFFF8F5FB),
+      Colors.white,
+    ],
+    name: '夢幻紫',
+    icon: Icons.auto_awesome,
+  );
 
   // ===== 珊瑚暖橘 =====
-  static const Color _orangePrimary = Color(0xFFFF7043);
-  static const Color _orangeSecondary = Color(0xFFFFAB91);
-  static const Color _orangeBackground = Color(0xFFFFF3E0);
-  static const Color _orangeAccent = Color(0xFFFFD54F);
-  static const Color _orangeError = Color(0xFFC62828);
+  static final ThemeConfig _coralOrange = ThemeConfig(
+    primary: const Color(0xFFFF7043),
+    secondary: const Color(0xFFFFAB91),
+    background: const Color(0xFFFFFAF5),
+    surface: Colors.white,
+    accent: const Color(0xFFFFD54F),
+    error: const Color(0xFFC62828),
+    textPrimary: const Color(0xFFBF360C),
+    textSecondary: const Color(0xFFFF7043),
+    gradientColors: [
+      const Color(0xFFFFF3E0),
+      const Color(0xFFFFFAF5),
+      Colors.white,
+    ],
+    name: '珊瑚暖橘',
+    icon: Icons.wb_sunny,
+  );
 
   // ===== 鼠尾草綠 =====
-  static const Color _greenPrimary = Color(0xFF7A9E7E);
-  static const Color _greenSecondary = Color(0xFFA8C2AB);
-  static const Color _greenBackground = Color(0xFFF5F5DC);
-  static const Color _greenAccent = Color(0xFFD4C4A8);
-  static const Color _greenError = Color(0xFFBF360C);
+  static final ThemeConfig _sageGreen = ThemeConfig(
+    primary: const Color(0xFF7A9E7E),
+    secondary: const Color(0xFFA8C2AB),
+    background: const Color(0xFFF8F9F5),
+    surface: Colors.white,
+    accent: const Color(0xFFD4C4A8),
+    error: const Color(0xFFBF360C),
+    textPrimary: const Color(0xFF2E4A30),
+    textSecondary: const Color(0xFF7A9E7E),
+    gradientColors: [
+      const Color(0xFFF5F5DC),
+      const Color(0xFFF8F9F5),
+      Colors.white,
+    ],
+    name: '鼠尾草綠',
+    icon: Icons.eco,
+  );
 
   // ===== 午夜深藍 =====
-  static const Color _bluePrimary = Color(0xFF1A237E);
-  static const Color _blueSecondary = Color(0xFF3949AB);
-  static const Color _blueBackground = Color(0xFFE8EAF6);
-  static const Color _blueAccent = Color(0xFFC9A227);
-  static const Color _blueError = Color(0xFFFF5252);
+  static final ThemeConfig _midnightBlue = ThemeConfig(
+    primary: const Color(0xFF1A237E),
+    secondary: const Color(0xFF3949AB),
+    background: const Color(0xFFF5F6FA),
+    surface: Colors.white,
+    accent: const Color(0xFFC9A227),
+    error: const Color(0xFFFF5252),
+    textPrimary: const Color(0xFF0D1642),
+    textSecondary: const Color(0xFF3949AB),
+    gradientColors: [
+      const Color(0xFFE8EAF6),
+      const Color(0xFFF5F6FA),
+      Colors.white,
+    ],
+    name: '午夜深藍',
+    icon: Icons.nights_stay,
+  );
 
-  /// 取得指定主題的 ThemeData
-  static ThemeData getThemeData(ThemeType type) {
+  /// 取得主題設定
+  static ThemeConfig getConfig(ThemeType type) {
     switch (type) {
       case ThemeType.dreamyPurple:
-        return _buildTheme(
-          primary: _purplePrimary,
-          secondary: _purpleSecondary,
-          background: _purpleBackground,
-          accent: _purpleAccent,
-          error: _purpleError,
-        );
+        return _dreamyPurple;
       case ThemeType.coralOrange:
-        return _buildTheme(
-          primary: _orangePrimary,
-          secondary: _orangeSecondary,
-          background: _orangeBackground,
-          accent: _orangeAccent,
-          error: _orangeError,
-        );
+        return _coralOrange;
       case ThemeType.sageGreen:
-        return _buildTheme(
-          primary: _greenPrimary,
-          secondary: _greenSecondary,
-          background: _greenBackground,
-          accent: _greenAccent,
-          error: _greenError,
-        );
+        return _sageGreen;
       case ThemeType.midnightBlue:
-        return _buildTheme(
-          primary: _bluePrimary,
-          secondary: _blueSecondary,
-          background: _blueBackground,
-          accent: _blueAccent,
-          error: _blueError,
-          isDark: false, // 目前保持淺色模式
-        );
+        return _midnightBlue;
     }
   }
 
-  /// 建立 ThemeData
-  static ThemeData _buildTheme({
-    required Color primary,
-    required Color secondary,
-    required Color background,
-    required Color accent,
-    required Color error,
-    bool isDark = false,
-  }) {
-    final Brightness brightness = isDark ? Brightness.dark : Brightness.light;
-    
+  /// 取得指定主題的 ThemeData
+  static ThemeData getThemeData(ThemeType type) {
+    final config = getConfig(type);
+    final brightness = Brightness.light;
+
     return ThemeData(
       useMaterial3: true,
       brightness: brightness,
+      scaffoldBackgroundColor: config.background,
       colorScheme: ColorScheme.fromSeed(
-        seedColor: primary,
+        seedColor: config.primary,
         brightness: brightness,
-        primary: primary,
-        secondary: secondary,
-        error: error,
-        surface: background,
+        primary: config.primary,
+        secondary: config.secondary,
+        surface: config.surface,
+        error: config.error,
+        onPrimary: Colors.white,
+        onSecondary: Colors.white,
+        onSurface: config.textPrimary,
       ),
-      scaffoldBackgroundColor: background,
+      // AppBar 主題
       appBarTheme: AppBarTheme(
-        backgroundColor: primary,
+        backgroundColor: config.primary,
         foregroundColor: Colors.white,
         elevation: 0,
         centerTitle: true,
-        titleTextStyle: const TextStyle(
+        scrolledUnderElevation: 2,
+        titleTextStyle: TextStyle(
           fontSize: 20,
           fontWeight: FontWeight.w600,
           color: Colors.white,
+          letterSpacing: 0.5,
         ),
       ),
+      // 主要按鈕主題
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
-          backgroundColor: primary,
+          backgroundColor: config.primary,
           foregroundColor: Colors.white,
           elevation: 4,
-          shadowColor: primary.withOpacity(0.4),
+          shadowColor: config.primary.withOpacity(0.4),
           padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
           ),
-          textStyle: const TextStyle(
+          textStyle: TextStyle(
             fontSize: 16,
             fontWeight: FontWeight.w600,
+            letterSpacing: 0.5,
           ),
         ),
       ),
+      // 外框按鈕主題
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          foregroundColor: primary,
-          side: BorderSide(color: primary, width: 2),
+          foregroundColor: config.primary,
+          side: BorderSide(color: config.primary, width: 2),
           padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
           ),
-          textStyle: const TextStyle(
+          textStyle: TextStyle(
             fontSize: 16,
             fontWeight: FontWeight.w600,
           ),
         ),
       ),
+      // 文字按鈕主題
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
-          foregroundColor: primary,
-          textStyle: const TextStyle(
+          foregroundColor: config.primary,
+          textStyle: TextStyle(
             fontSize: 14,
             fontWeight: FontWeight.w600,
           ),
         ),
       ),
+      // 填充輸入框主題 (現代化設計)
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: Colors.white,
+        fillColor: config.surface,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: secondary.withOpacity(0.5)),
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide.none,
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: secondary.withOpacity(0.3)),
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide(color: config.secondary.withOpacity(0.3), width: 1.5),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: primary, width: 2),
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide(color: config.primary, width: 2.5),
         ),
         errorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: error, width: 2),
-        ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-        prefixIconColor: primary,
-        labelStyle: TextStyle(color: primary.withOpacity(0.7)),
-      ),
-      cardTheme: CardTheme(
-        elevation: 4,
-        shadowColor: primary.withOpacity(0.2),
-        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide(color: config.error, width: 2),
         ),
-        color: Colors.white,
+        prefixIconColor: config.secondary,
+        suffixIconColor: config.secondary,
+        labelStyle: TextStyle(
+          color: config.textSecondary.withOpacity(0.7),
+          fontSize: 14,
+        ),
+        hintStyle: TextStyle(
+          color: config.textSecondary.withOpacity(0.5),
+          fontSize: 14,
+        ),
+        // 浮動標籤樣式
+        floatingLabelStyle: TextStyle(
+          color: config.primary,
+          fontWeight: FontWeight.w600,
+        ),
       ),
+      // 卡片主題 - 使用 CardThemeData
+      cardTheme: CardThemeData(
+        elevation: 4,
+        shadowColor: config.primary.withOpacity(0.15),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+        ),
+        color: config.surface,
+        margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      ),
+      // 底部導航主題
       bottomNavigationBarTheme: BottomNavigationBarThemeData(
-        backgroundColor: Colors.white,
-        selectedItemColor: primary,
-        unselectedItemColor: Colors.grey.shade400,
-        selectedLabelStyle: const TextStyle(
+        backgroundColor: config.surface,
+        selectedItemColor: config.primary,
+        unselectedItemColor: config.textSecondary.withOpacity(0.5),
+        selectedLabelStyle: TextStyle(
           fontSize: 12,
           fontWeight: FontWeight.w600,
         ),
-        unselectedLabelStyle: const TextStyle(
+        unselectedLabelStyle: TextStyle(
           fontSize: 12,
           fontWeight: FontWeight.w500,
         ),
         type: BottomNavigationBarType.fixed,
         elevation: 8,
       ),
+      // TabBar 主題
+      tabBarTheme: TabBarTheme(
+        labelColor: Colors.white,
+        unselectedLabelColor: Colors.white70,
+        indicatorColor: Colors.white,
+        indicatorSize: TabBarIndicatorSize.tab,
+        labelStyle: TextStyle(
+          fontWeight: FontWeight.w600,
+          fontSize: 14,
+        ),
+      ),
+      // Snackbar 主題
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
+        backgroundColor: config.textPrimary,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
         ),
-        contentTextStyle: const TextStyle(
+        contentTextStyle: TextStyle(
           fontSize: 14,
           fontWeight: FontWeight.w500,
+          color: Colors.white,
         ),
       ),
+      // 文字主題
       textTheme: TextTheme(
         headlineLarge: TextStyle(
           fontSize: 32,
           fontWeight: FontWeight.bold,
-          color: primary,
+          color: config.textPrimary,
+          letterSpacing: -0.5,
         ),
         headlineMedium: TextStyle(
-          fontSize: 24,
+          fontSize: 28,
           fontWeight: FontWeight.bold,
-          color: primary,
+          color: config.textPrimary,
+          letterSpacing: -0.5,
         ),
         headlineSmall: TextStyle(
-          fontSize: 20,
+          fontSize: 24,
           fontWeight: FontWeight.w600,
-          color: primary.withOpacity(0.9),
+          color: config.textPrimary,
         ),
         titleLarge: TextStyle(
-          fontSize: 18,
+          fontSize: 20,
           fontWeight: FontWeight.w600,
-          color: primary,
+          color: config.textPrimary,
         ),
         titleMedium: TextStyle(
+          fontSize: 18,
+          fontWeight: FontWeight.w600,
+          color: config.textPrimary,
+        ),
+        titleSmall: TextStyle(
           fontSize: 16,
           fontWeight: FontWeight.w500,
-          color: primary.withOpacity(0.9),
+          color: config.textSecondary,
         ),
-        bodyLarge: const TextStyle(
+        bodyLarge: TextStyle(
           fontSize: 16,
           fontWeight: FontWeight.w400,
+          color: config.textPrimary,
+          height: 1.5,
         ),
-        bodyMedium: const TextStyle(
+        bodyMedium: TextStyle(
           fontSize: 14,
           fontWeight: FontWeight.w400,
+          color: config.textPrimary.withOpacity(0.8),
+          height: 1.5,
         ),
         bodySmall: TextStyle(
           fontSize: 12,
           fontWeight: FontWeight.w400,
-          color: Colors.grey.shade600,
+          color: config.textSecondary,
+        ),
+        labelLarge: TextStyle(
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+          color: config.primary,
+        ),
+      ),
+      // 圖示主題
+      iconTheme: IconThemeData(
+        color: config.textSecondary,
+        size: 24,
+      ),
+      primaryIconTheme: IconThemeData(
+        color: config.primary,
+        size: 24,
+      ),
+      // 分隔線主題
+      dividerTheme: DividerThemeData(
+        color: config.secondary.withOpacity(0.2),
+        thickness: 1,
+        space: 16,
+      ),
+      // 對話框主題
+      dialogTheme: DialogThemeData(
+        backgroundColor: config.surface,
+        elevation: 8,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
         ),
       ),
     );
   }
 
-  /// 取得主題預覽顏色
+  /// 取得主題預覽資料
   static List<Color> getThemePreviewColors(ThemeType type) {
-    switch (type) {
-      case ThemeType.dreamyPurple:
-        return [_purplePrimary, _purpleSecondary, _purpleAccent];
-      case ThemeType.coralOrange:
-        return [_orangePrimary, _orangeSecondary, _orangeAccent];
-      case ThemeType.sageGreen:
-        return [_greenPrimary, _greenSecondary, _greenAccent];
-      case ThemeType.midnightBlue:
-        return [_bluePrimary, _blueSecondary, _blueAccent];
-    }
+    final config = getConfig(type);
+    return [config.primary, config.secondary, config.accent];
+  }
+
+  /// 取得主題圖示
+  static IconData getThemeIcon(ThemeType type) {
+    return getConfig(type).icon;
   }
 }
 
 /// 主題 Provider
 class ThemeProvider extends ChangeNotifier {
   static const String _themeKey = 'selected_theme';
-  
-  ThemeType _currentTheme = ThemeType.sageGreen; // 預設使用鼠尾草綠
-  
+
+  ThemeType _currentTheme = ThemeType.sageGreen;
+
   ThemeType get currentTheme => _currentTheme;
-  
+
   ThemeData get themeData => AppTheme.getThemeData(_currentTheme);
+
+  ThemeConfig get config => AppTheme.getConfig(_currentTheme);
 
   ThemeProvider() {
     _loadTheme();
@@ -305,5 +431,52 @@ class ThemeProvider extends ChangeNotifier {
       await prefs.setInt(_themeKey, theme.index);
       notifyListeners();
     }
+  }
+
+  /// 取得背景漸層
+  LinearGradient getBackgroundGradient() {
+    return LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: config.gradientColors,
+      stops: const [0.0, 0.5, 1.0],
+    );
+  }
+
+  /// 取得卡片陰影
+  List<BoxShadow> getCardShadow() {
+    return [
+      BoxShadow(
+        color: config.primary.withOpacity(0.1),
+        blurRadius: 20,
+        spreadRadius: 0,
+        offset: const Offset(0, 8),
+      ),
+      BoxShadow(
+        color: config.primary.withOpacity(0.05),
+        blurRadius: 40,
+        spreadRadius: -5,
+        offset: const Offset(0, 20),
+      ),
+    ];
+  }
+
+  /// 取得玻璃擬態裝飾
+  BoxDecoration getGlassDecoration({double opacity = 0.7}) {
+    return BoxDecoration(
+      color: config.surface.withOpacity(opacity),
+      borderRadius: BorderRadius.circular(20),
+      border: Border.all(
+        color: Colors.white.withOpacity(0.5),
+        width: 1,
+      ),
+      boxShadow: [
+        BoxShadow(
+          color: config.primary.withOpacity(0.1),
+          blurRadius: 20,
+          spreadRadius: 0,
+        ),
+      ],
+    );
   }
 }

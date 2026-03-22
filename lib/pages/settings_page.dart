@@ -4,6 +4,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import '../services/auth_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/custom_widgets.dart';
 import 'login_page.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -25,14 +26,12 @@ class _SettingsPageState extends State<SettingsPage>
   Map<String, dynamic>? _userData;
   String? _userId;
 
-  // Controllers for editing
   final _nameController = TextEditingController();
   final _phoneController = TextEditingController();
   final _ageController = TextEditingController();
   String? _selectedRegion;
   File? _newProfileImage;
 
-  // Taiwan cities list
   final List<String> _taiwanCities = [
     '台北市', '新北市', '桃園市', '台中市', '台南市', '高雄市',
     '基隆市', '新竹市', '嘉義市', '新竹縣', '苗栗縣', '彰化縣',
@@ -62,8 +61,6 @@ class _SettingsPageState extends State<SettingsPage>
       setState(() {
         _userData = profile.data;
         _isLoading = false;
-
-        // Initialize controllers
         _nameController.text = _userData?['name'] ?? '';
         _phoneController.text = _userData?['phone'] ?? '';
         _ageController.text = _userData?['age']?.toString() ?? '';
@@ -71,11 +68,6 @@ class _SettingsPageState extends State<SettingsPage>
       });
     } catch (e) {
       setState(() => _isLoading = false);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('載入資料失敗: $e')),
-        );
-      }
     }
   }
 
@@ -88,9 +80,7 @@ class _SettingsPageState extends State<SettingsPage>
     );
 
     if (pickedFile != null) {
-      setState(() {
-        _newProfileImage = File(pickedFile.path);
-      });
+      setState(() => _newProfileImage = File(pickedFile.path));
     }
   }
 
@@ -99,17 +89,12 @@ class _SettingsPageState extends State<SettingsPage>
 
     setState(() => _isSaving = true);
     try {
-      // Upload new photo if selected
       String? photoId = _userData?['photo_id'];
       if (_newProfileImage != null) {
-        final file = await _authService.uploadProfilePhoto(
-          _userId!,
-          _newProfileImage!.path,
-        );
+        final file = await _authService.uploadProfilePhoto(_userId!, _newProfileImage!.path);
         photoId = file.$id;
       }
 
-      // Update profile - 修復語法錯誤
       await _authService.updateUserProfile(
         userId: _userId!,
         data: {
@@ -121,9 +106,7 @@ class _SettingsPageState extends State<SettingsPage>
         },
       );
 
-      // Reload data
       await _loadUserData();
-
       setState(() {
         _isEditing = false;
         _newProfileImage = null;
@@ -146,22 +129,20 @@ class _SettingsPageState extends State<SettingsPage>
   }
 
   Future<void> _logout() async {
-    try {
-      await _authService.logout();
-      if (mounted) {
-        Navigator.pushAndRemoveUntil(
-          context,
-          MaterialPageRoute(builder: (context) => const LoginPage()),
-          (route) => false,
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('登出失敗: $e')),
-        );
-      }
+    await _authService.logout();
+    if (mounted) {
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (context) => const LoginPage()),
+        (route) => false,
+      );
     }
+  }
+
+  String? _getPhotoUrl() {
+    final photoId = _userData?['photo_id'];
+    if (photoId == null || photoId.isEmpty) return null;
+    return _authService.getProfilePhotoUrl(photoId);
   }
 
   @override
@@ -182,26 +163,12 @@ class _SettingsPageState extends State<SettingsPage>
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
-          : Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    colorScheme.surface,
-                    Colors.white,
-                  ],
-                ),
-              ),
-              child: TabBarView(
-                controller: _tabController,
-                children: [
-                  // Tab 1: Profile
-                  _buildProfileTab(theme, colorScheme),
-                  // Tab 2: Theme
-                  _buildThemeTab(theme, colorScheme),
-                ],
-              ),
+          : TabBarView(
+              controller: _tabController,
+              children: [
+                _buildProfileTab(theme, colorScheme),
+                _buildThemeTab(theme, colorScheme),
+              ],
             ),
     );
   }
@@ -211,35 +178,15 @@ class _SettingsPageState extends State<SettingsPage>
       padding: const EdgeInsets.all(16.0),
       child: Column(
         children: [
-          // Profile Photo
+          const SizedBox(height: 16),
+          // 大頭貼（使用新元件）
           Center(
             child: Stack(
               children: [
-                Container(
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    boxShadow: [
-                      BoxShadow(
-                        color: colorScheme.primary.withOpacity(0.2),
-                        blurRadius: 10,
-                        spreadRadius: 2,
-                      ),
-                    ],
-                  ),
-                  child: CircleAvatar(
-                    radius: 60,
-                    backgroundColor: colorScheme.primaryContainer,
-                    backgroundImage: _newProfileImage != null
-                        ? FileImage(_newProfileImage!)
-                        : null,
-                    child: _newProfileImage == null
-                        ? Icon(
-                            Icons.person,
-                            size: 60,
-                            color: colorScheme.primary,
-                          )
-                        : null,
-                  ),
+                ProfilePhoto(
+                  imageUrl: _newProfileImage == null ? _getPhotoUrl() : null,
+                  imageFile: _newProfileImage,
+                  size: 120,
                 ),
                 if (_isEditing)
                   Positioned(
@@ -252,17 +199,12 @@ class _SettingsPageState extends State<SettingsPage>
                         boxShadow: [
                           BoxShadow(
                             color: colorScheme.primary.withOpacity(0.3),
-                            blurRadius: 5,
-                            spreadRadius: 1,
+                            blurRadius: 8,
                           ),
                         ],
                       ),
                       child: IconButton(
-                        icon: const Icon(
-                          Icons.camera_alt,
-                          size: 20,
-                          color: Colors.white,
-                        ),
+                        icon: const Icon(Icons.camera_alt, size: 20, color: Colors.white),
                         onPressed: _pickImage,
                       ),
                     ),
@@ -272,54 +214,60 @@ class _SettingsPageState extends State<SettingsPage>
           ),
           const SizedBox(height: 24),
 
-          // Profile Info Card
-          Card(
-            elevation: 4,
-            child: Padding(
-              padding: const EdgeInsets.all(16.0),
-              child: Column(
-                children: [
-                  _buildInfoTile(
-                    icon: Icons.person,
-                    label: '姓名',
-                    value: _userData?['name'] ?? '未設定',
-                    isEditing: _isEditing,
-                    controller: _nameController,
-                  ),
-                  const Divider(),
-                  _buildInfoTile(
-                    icon: Icons.people,
-                    label: '性別',
-                    value: _userData?['gender'] == 'male' ? '男' : '女',
-                    isEditing: false,
-                  ),
-                  const Divider(),
-                  _buildInfoTile(
-                    icon: Icons.phone,
-                    label: '電話',
-                    value: _userData?['phone'] ?? '未設定',
-                    isEditing: _isEditing,
-                    controller: _phoneController,
-                    keyboardType: TextInputType.phone,
-                  ),
-                  const Divider(),
-                  _buildInfoTile(
-                    icon: Icons.cake,
-                    label: '年齡',
-                    value: _userData?['age']?.toString() ?? '未設定',
-                    isEditing: _isEditing,
-                    controller: _ageController,
-                    keyboardType: TextInputType.number,
-                  ),
-                  const Divider(),
-                  _buildRegionTile(theme, colorScheme),
-                ],
-              ),
+          // 資料卡片
+          Container(
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(20),
+              boxShadow: [
+                BoxShadow(
+                  color: colorScheme.primary.withOpacity(0.1),
+                  blurRadius: 10,
+                ),
+              ],
+            ),
+            child: Column(
+              children: [
+                _buildInfoTile(
+                  icon: Icons.person,
+                  label: '姓名',
+                  value: _userData?['name'] ?? '未設定',
+                  isEditing: _isEditing,
+                  controller: _nameController,
+                ),
+                const Divider(height: 1),
+                _buildInfoTile(
+                  icon: Icons.people,
+                  label: '性別',
+                  value: _userData?['gender'] == 'male' ? '男' : '女',
+                  isEditing: false,
+                ),
+                const Divider(height: 1),
+                _buildInfoTile(
+                  icon: Icons.phone,
+                  label: '電話',
+                  value: _userData?['phone'] ?? '未設定',
+                  isEditing: _isEditing,
+                  controller: _phoneController,
+                  keyboardType: TextInputType.phone,
+                ),
+                const Divider(height: 1),
+                _buildInfoTile(
+                  icon: Icons.cake,
+                  label: '年齡',
+                  value: _userData?['age']?.toString() ?? '未設定',
+                  isEditing: _isEditing,
+                  controller: _ageController,
+                  keyboardType: TextInputType.number,
+                ),
+                const Divider(height: 1),
+                _buildRegionTile(theme, colorScheme),
+              ],
             ),
           ),
           const SizedBox(height: 24),
 
-          // Edit/Save Buttons
+          // 按鈕
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -335,8 +283,7 @@ class _SettingsPageState extends State<SettingsPage>
                     setState(() {
                       _nameController.text = _userData?['name'] ?? '';
                       _phoneController.text = _userData?['phone'] ?? '';
-                      _ageController.text =
-                          _userData?['age']?.toString() ?? '';
+                      _ageController.text = _userData?['age']?.toString() ?? '';
                       _selectedRegion = _userData?['region'];
                       _newProfileImage = null;
                       _isEditing = false;
@@ -354,8 +301,7 @@ class _SettingsPageState extends State<SettingsPage>
                           width: 18,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            valueColor:
-                                AlwaysStoppedAnimation<Color>(Colors.white),
+                            valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
                           ),
                         )
                       : const Icon(Icons.save),
@@ -366,14 +312,11 @@ class _SettingsPageState extends State<SettingsPage>
           ),
           const SizedBox(height: 32),
 
-          // Logout Button
+          // 登出
           OutlinedButton.icon(
             onPressed: _logout,
-            icon: const Icon(Icons.logout),
-            label: const Text('登出'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: Colors.red,
-            ),
+            icon: const Icon(Icons.logout, color: Colors.red),
+            label: const Text('登出', style: TextStyle(color: Colors.red)),
           ),
         ],
       ),
@@ -404,13 +347,12 @@ class _SettingsPageState extends State<SettingsPage>
           ),
           const SizedBox(height: 24),
 
-          // Theme Options
           ...ThemeType.values.map((type) => _buildThemeCard(
-                type,
-                themeProvider,
-                theme,
-                colorScheme,
-              )),
+            type,
+            themeProvider,
+            theme,
+            colorScheme,
+          )),
         ],
       ),
     );
@@ -442,32 +384,17 @@ class _SettingsPageState extends State<SettingsPage>
           padding: const EdgeInsets.all(16.0),
           child: Row(
             children: [
-              // Color Preview
               Container(
                 width: 80,
                 height: 80,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(12),
                   gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      previewColors[0],
-                      previewColors[1],
-                      previewColors[2],
-                    ],
+                    colors: previewColors,
                   ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: previewColors[0].withOpacity(0.3),
-                      blurRadius: 8,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
                 ),
               ),
               const SizedBox(width: 16),
-              // Theme Info
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -489,13 +416,8 @@ class _SettingsPageState extends State<SettingsPage>
                   ],
                 ),
               ),
-              // Selection Indicator
               if (isSelected)
-                Icon(
-                  Icons.check_circle,
-                  color: colorScheme.primary,
-                  size: 32,
-                ),
+                Icon(Icons.check_circle, color: colorScheme.primary, size: 32),
             ],
           ),
         ),
@@ -533,6 +455,7 @@ class _SettingsPageState extends State<SettingsPage>
           decoration: InputDecoration(
             labelText: label,
             border: const OutlineInputBorder(),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           ),
         ),
       );
@@ -540,10 +463,7 @@ class _SettingsPageState extends State<SettingsPage>
 
     return ListTile(
       leading: Icon(icon, color: Theme.of(context).colorScheme.primary),
-      title: Text(
-        label,
-        style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
-      ),
+      title: Text(label, style: TextStyle(color: Colors.grey.shade600, fontSize: 12)),
       subtitle: Text(value, style: const TextStyle(fontSize: 16)),
     );
   }
@@ -558,29 +478,16 @@ class _SettingsPageState extends State<SettingsPage>
             labelText: '地區',
             border: OutlineInputBorder(),
           ),
-          items: _taiwanCities.map((String value) {
-            return DropdownMenuItem<String>(
-              value: value,
-              child: Text(value),
-            );
-          }).toList(),
-          onChanged: (String? newValue) {
-            setState(() => _selectedRegion = newValue);
-          },
+          items: _taiwanCities.map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(),
+          onChanged: (v) => setState(() => _selectedRegion = v),
         ),
       );
     }
 
     return ListTile(
       leading: Icon(Icons.location_on, color: colorScheme.primary),
-      title: Text(
-        '地區',
-        style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
-      ),
-      subtitle: Text(
-        _userData?['region'] ?? '未設定',
-        style: const TextStyle(fontSize: 16),
-      ),
+      title: Text('地區', style: TextStyle(color: Colors.grey.shade600, fontSize: 12)),
+      subtitle: Text(_userData?['region'] ?? '未設定', style: const TextStyle(fontSize: 16)),
     );
   }
 
