@@ -1,0 +1,191 @@
+import 'package:appwrite/appwrite.dart';
+import 'package:appwrite/enums.dart';
+import 'package:appwrite/models.dart' as models;
+import 'appwrite_config.dart';
+
+class AuthService {
+  final Client _client = AppwriteConfig.getClient();
+  late final Account _account;
+  late final Databases _databases;
+  late final Storage _storage;
+
+  AuthService() {
+    _account = Account(_client);
+    _databases = Databases(_client);
+    _storage = Storage(_client);
+  }
+
+  // Initialize Appwrite (call this in main.dart before runApp)
+  static Future<void> initializeAppwrite() async {
+    // Appwrite client is already initialized in AppwriteConfig
+  }
+
+  // Get current Appwrite user
+  Future<models.User?> get currentUser async {
+    try {
+      return await _account.get();
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // Get current user (async version for compatibility)
+  Future<models.User?> getCurrentUser() async {
+    return await currentUser;
+  }
+
+  // Auth state - Appwrite doesn't have a stream like Firebase,
+  // so we'll check session on app start
+  Future<bool> get isLoggedIn async {
+    try {
+      await _account.getSession(sessionId: 'current');
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // Email/Password Login
+  Future<models.Session> login(String email, String password) async {
+    return await _account.createEmailPasswordSession(
+      email: email,
+      password: password,
+    );
+  }
+
+  // Email/Password Registration
+  Future<models.User> register(
+    String email,
+    String password,
+    String name,
+  ) async {
+    return await _account.create(
+      userId: ID.unique(),
+      email: email,
+      password: password,
+      name: name,
+    );
+  }
+
+  // Google OAuth2 Sign In
+  Future<void> signInWithGoogle() async {
+    try {
+      // 💡 關鍵：只傳入 provider，絕對不要加上 success 和 failure 參數！
+      await _account.createOAuth2Session(provider: OAuthProvider.google);
+      print('✅ Appwrite session 建立成功');
+    } catch (e) {
+      print('❌ OAuth 錯誤: $e');
+      rethrow;
+    }
+  }
+
+  // Logout
+  Future<void> logout() async {
+    try {
+      await _account.deleteSession(sessionId: 'current');
+    } catch (e) {
+      // Ignore if no session exists
+    }
+  }
+
+  // Create user profile in Appwrite database with retry logic
+  Future<models.Document?> createUserProfile({
+    required String userId,
+    required String name,
+    required String gender,
+    required String phone,
+    required int age,
+    required String region,
+    String? photoId,
+  }) async {
+    print('📝 AuthService.createUserProfile() called');
+    print(
+      '📊 Parameters: userId=$userId, name=$name, gender=$gender, age=$age, region=$region',
+    );
+
+    try {
+      final document = await _databases.createDocument(
+        databaseId: AppwriteConfig.databaseId,
+        collectionId: AppwriteConfig.collectionId,
+        documentId: userId,
+        data: {
+          'name': name,
+          'gender': gender,
+          'phone': phone,
+          'age': age,
+          'region': region,
+          'photo_id': photoId,
+          // Note: created_at is not defined in the collection schema
+          // The collection already has $createdAt timestamp automatically
+        },
+      );
+      print('✅ Profile created successfully: ${document.$id}');
+      return document;
+    } on AppwriteException catch (e) {
+      print('❌ AppwriteException creating profile: ${e.message}');
+      print('   Code: ${e.code}, Type: ${e.type}');
+      rethrow;
+    } catch (e) {
+      print('❌ Unexpected error creating profile: $e');
+      rethrow;
+    }
+  }
+
+  // Get user profile from Appwrite
+  Future<models.Document> getUserProfile(String userId) async {
+    return await _databases.getDocument(
+      databaseId: AppwriteConfig.databaseId,
+      collectionId: AppwriteConfig.collectionId,
+      documentId: userId,
+    );
+  }
+
+  // Update user profile
+  Future<models.Document> updateUserProfile({
+    required String userId,
+    required Map<String, dynamic> data,
+  }) async {
+    return await _databases.updateDocument(
+      databaseId: AppwriteConfig.databaseId,
+      collectionId: AppwriteConfig.collectionId,
+      documentId: userId,
+      data: data,
+    );
+  }
+
+  // Upload profile photo
+  Future<models.File> uploadProfilePhoto(String userId, String filePath) async {
+    final file = await _storage.createFile(
+      bucketId: AppwriteConfig.bucketId,
+      fileId: ID.unique(),
+      file: InputFile.fromPath(path: filePath),
+    );
+    return file;
+  }
+
+  // Get profile photo URL
+  String getProfilePhotoUrl(String fileId) {
+    return '${AppwriteConfig.endpoint}/storage/buckets/${AppwriteConfig.bucketId}/files/$fileId/view?project=${AppwriteConfig.projectId}';
+  }
+
+  // Update user name in Appwrite Account
+  Future<models.User> updateName(String name) async {
+    return await _account.updateName(name: name);
+  }
+
+  // Update user email in Appwrite Account
+  Future<models.User> updateEmail(String email, String password) async {
+    return await _account.updateEmail(email: email, password: password);
+  }
+
+  // Update user password
+  Future<models.User> updatePassword(
+    String password, {
+    String? oldPassword,
+  }) async {
+    return await _account.updatePassword(
+      password: password,
+      oldPassword: oldPassword,
+    );
+  }
+}
