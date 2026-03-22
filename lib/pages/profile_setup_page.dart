@@ -30,34 +30,15 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
   bool _isLoading = false;
 
   final List<String> _taiwanCities = [
-    '台北市',
-    '新北市',
-    '桃園市',
-    '台中市',
-    '台南市',
-    '高雄市',
-    '基隆市',
-    '新竹市',
-    '嘉義市',
-    '新竹縣',
-    '苗栗縣',
-    '彰化縣',
-    '南投縣',
-    '雲林縣',
-    '嘉義縣',
-    '屏東縣',
-    '宜蘭縣',
-    '花蓮縣',
-    '台東縣',
-    '澎湖縣',
-    '金門縣',
-    '連江縣',
+    '台北市', '新北市', '桃園市', '台中市', '台南市', '高雄市',
+    '基隆市', '新竹市', '嘉義市', '新竹縣', '苗栗縣', '彰化縣',
+    '南投縣', '雲林縣', '嘉義縣', '屏東縣', '宜蘭縣', '花蓮縣',
+    '台東縣', '澎湖縣', '金門縣', '連江縣',
   ];
 
   @override
   void initState() {
     super.initState();
-    // 預填 Google 來的姓名
     if (widget.name != null) {
       _nameController.text = widget.name!;
     }
@@ -97,7 +78,6 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('資料已儲存！')),
         );
-        // 前往主頁面
         Navigator.pushReplacement(
           context,
           MaterialPageRoute(builder: (context) => const MainPage()),
@@ -117,19 +97,23 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('完善個人資料'),
-        backgroundColor: Colors.teal.shade400,
-        foregroundColor: Colors.white,
-        automaticallyImplyLeading: false, // 禁止返回
+        automaticallyImplyLeading: false,
       ),
       body: Container(
         decoration: BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [Colors.teal.shade50, Colors.white],
+            colors: [
+              colorScheme.surface,
+              Colors.white,
+            ],
           ),
         ),
         child: SafeArea(
@@ -140,41 +124,58 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // 標題
-                  Icon(Icons.person_add, size: 80, color: Colors.teal.shade400),
-                  const SizedBox(height: 16),
+                  // Header
+                  Container(
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                          color: colorScheme.primary.withOpacity(0.2),
+                          blurRadius: 15,
+                          spreadRadius: 3,
+                        ),
+                      ],
+                    ),
+                    child: Icon(
+                      Icons.person_add,
+                      size: 80,
+                      color: colorScheme.primary,
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  
                   Text(
                     '歡迎加入！',
                     textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 24,
+                    style: theme.textTheme.headlineMedium?.copyWith(
                       fontWeight: FontWeight.bold,
-                      color: Colors.teal.shade700,
+                      color: colorScheme.primary,
                     ),
                   ),
                   const SizedBox(height: 8),
                   Text(
                     '請完善您的個人資料',
                     textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 16, color: Colors.grey.shade600),
+                    style: theme.textTheme.bodyLarge?.copyWith(
+                      color: Colors.grey.shade600,
+                    ),
                   ),
                   const SizedBox(height: 8),
                   Text(
                     'Email: ${widget.email}',
                     textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 14, color: Colors.grey.shade500),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: Colors.grey.shade500,
+                    ),
                   ),
-                  const SizedBox(height: 32),
+                  const SizedBox(height: 40),
 
-                  // 姓名
+                  // Name
                   TextFormField(
                     controller: _nameController,
-                    decoration: InputDecoration(
+                    decoration: const InputDecoration(
                       labelText: '姓名 *',
-                      prefixIcon: const Icon(Icons.person),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                      prefixIcon: Icon(Icons.person),
                     ),
                     validator: (value) {
                       if (value == null || value.isEmpty) {
@@ -185,7 +186,7 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                   ),
                   const SizedBox(height: 16),
 
-                  // 性別
+                  // Gender
                   DropdownButtonFormField<String>(
                     value: _selectedGender,
                     decoration: InputDecoration(
@@ -204,20 +205,18 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                     onChanged: (String? newValue) {
                       setState(() => _selectedGender = newValue);
                     },
-                    validator: (value) => value == null ? '請選擇性別' : null,
+                    validator: (value) =>
+                        value == null ? '請選擇性別' : null,
                   ),
                   const SizedBox(height: 16),
 
-                  // 電話
+                  // Phone
                   TextFormField(
                     controller: _phoneController,
                     keyboardType: TextInputType.phone,
-                    decoration: InputDecoration(
+                    decoration: const InputDecoration(
                       labelText: '電話 *',
-                      prefixIcon: const Icon(Icons.phone),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                      prefixIcon: Icon(Icons.phone),
                     ),
                     validator: (value) {
                       if (value == null || value.isEmpty) {
@@ -228,16 +227,13 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                   ),
                   const SizedBox(height: 16),
 
-                  // 年齡
+                  // Age
                   TextFormField(
                     controller: _ageController,
                     keyboardType: TextInputType.number,
-                    decoration: InputDecoration(
+                    decoration: const InputDecoration(
                       labelText: '年齡 *',
-                      prefixIcon: const Icon(Icons.cake),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                      prefixIcon: Icon(Icons.cake),
                     ),
                     validator: (value) {
                       if (value == null || value.isEmpty) {
@@ -245,14 +241,14 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                       }
                       final age = int.tryParse(value);
                       if (age == null || age < 18 || age > 120) {
-                        return '請輸入有效的年齡 (18-120)';
+                        return '請輸入有效年齡 (18-120)';
                       }
                       return null;
                     },
                   ),
                   const SizedBox(height: 16),
 
-                  // 地區
+                  // Region
                   DropdownButtonFormField<String>(
                     value: _selectedRegion,
                     decoration: InputDecoration(
@@ -271,20 +267,16 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                     onChanged: (String? newValue) {
                       setState(() => _selectedRegion = newValue);
                     },
-                    validator: (value) => value == null ? '請選擇地區' : null,
+                    validator: (value) =>
+                        value == null ? '請選擇地區' : null,
                   ),
-                  const SizedBox(height: 32),
+                  const SizedBox(height: 40),
 
-                  // 儲存按鈕
+                  // Save Button
                   ElevatedButton(
                     onPressed: _isLoading ? null : _saveProfile,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.teal.shade400,
-                      foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
                     ),
                     child: _isLoading
                         ? const SizedBox(
@@ -300,8 +292,8 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                         : const Text(
                             '完成註冊',
                             style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                   ),

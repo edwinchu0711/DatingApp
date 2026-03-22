@@ -30,28 +30,10 @@ class _RegisterPageState extends State<RegisterPage> {
 
   // Taiwan cities list
   final List<String> _taiwanCities = [
-    '台北市',
-    '新北市',
-    '桃園市',
-    '台中市',
-    '台南市',
-    '高雄市',
-    '基隆市',
-    '新竹市',
-    '嘉義市',
-    '新竹縣',
-    '苗栗縣',
-    '彰化縣',
-    '南投縣',
-    '雲林縣',
-    '嘉義縣',
-    '屏東縣',
-    '宜蘭縣',
-    '花蓮縣',
-    '台東縣',
-    '澎湖縣',
-    '金門縣',
-    '連江縣',
+    '台北市', '新北市', '桃園市', '台中市', '台南市', '高雄市',
+    '基隆市', '新竹市', '嘉義市', '新竹縣', '苗栗縣', '彰化縣',
+    '南投縣', '雲林縣', '嘉義縣', '屏東縣', '宜蘭縣', '花蓮縣',
+    '台東縣', '澎湖縣', '金門縣', '連江縣',
   ];
 
   Future<void> _pickImage() async {
@@ -72,15 +54,15 @@ class _RegisterPageState extends State<RegisterPage> {
   Future<void> _register() async {
     if (!_formKey.currentState!.validate()) return;
     if (_selectedGender == null) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('請選擇性別')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('請選擇性別')),
+      );
       return;
     }
     if (_selectedRegion == null) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('請選擇地區')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('請選擇地區')),
+      );
       return;
     }
 
@@ -102,8 +84,7 @@ class _RegisterPageState extends State<RegisterPage> {
       
       if (userId.isEmpty) throw Exception('Failed to get user ID');
 
-      // Step 1.5: Login immediately after registration to get a session
-      // This is required for creating database documents with user permissions
+      // Step 1.5: Login immediately after registration
       print('🔐 Step 1.5: Logging in immediately after registration...');
       try {
         await _authService.login(
@@ -113,10 +94,9 @@ class _RegisterPageState extends State<RegisterPage> {
         print('✅ Step 1.5 complete: Logged in successfully');
       } catch (e) {
         print('⚠️ Auto-login after registration failed: $e');
-        print('   Will try to continue without session...');
       }
 
-      // Step 2: Upload profile photo if selected (optional)
+      // Step 2: Upload profile photo if selected
       String? photoId;
       if (_profileImage != null) {
         try {
@@ -132,8 +112,8 @@ class _RegisterPageState extends State<RegisterPage> {
         }
       }
 
-      // Step 3: Create user profile in database
-      print('📝 Step 3: Creating user profile in database...');
+      // Step 3: Create user profile
+      print('📝 Step 3: Creating user profile...');
       final profileDoc = await _authService.createUserProfile(
         userId: userId,
         name: _nameController.text.trim(),
@@ -146,23 +126,13 @@ class _RegisterPageState extends State<RegisterPage> {
       
       if (profileDoc != null) {
         profileCreated = true;
-        print('✅ Step 3 complete: User profile created successfully');
+        print('✅ Step 3 complete: Profile created');
       }
 
-      // Registration complete - navigate to MainPage
       if (mounted) {
-        if (profileCreated) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(const SnackBar(content: Text('註冊成功！')));
-        } else {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('帳號已建立，但使用者資料儲存失敗。請稍後在設定中更新。'),
-              duration: Duration(seconds: 5),
-            ),
-          );
-        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('註冊成功！')),
+        );
         Navigator.pushReplacement(
           context,
           MaterialPageRoute(builder: (context) => const MainPage()),
@@ -170,33 +140,10 @@ class _RegisterPageState extends State<RegisterPage> {
       }
     } catch (e) {
       print('❌ Registration error: $e');
-      
-      if (userId != null && userId.isNotEmpty && !profileCreated) {
-        // Account created but profile failed - still allow user to proceed
-        print('⚠️ User account created ($userId) but profile creation failed');
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('帳號已建立，但使用者資料儲存失敗: $e'),
-              duration: const Duration(seconds: 5),
-              action: SnackBarAction(
-                label: '仍要繼續',
-                onPressed: () {
-                  Navigator.pushReplacement(
-                    context,
-                    MaterialPageRoute(builder: (context) => const MainPage()),
-                  );
-                },
-              ),
-            ),
-          );
-        }
-      } else {
-        if (mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text('註冊失敗: $e')));
-        }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('註冊失敗: $e')),
+        );
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
@@ -205,18 +152,22 @@ class _RegisterPageState extends State<RegisterPage> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('建立帳號'),
-        backgroundColor: Colors.teal.shade400,
-        foregroundColor: Colors.white,
       ),
       body: Container(
         decoration: BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [Colors.teal.shade50, Colors.white],
+            colors: [
+              colorScheme.surface,
+              Colors.white,
+            ],
           ),
         ),
         child: SafeArea(
@@ -231,26 +182,47 @@ class _RegisterPageState extends State<RegisterPage> {
                   Center(
                     child: Stack(
                       children: [
-                        CircleAvatar(
-                          radius: 60,
-                          backgroundColor: Colors.teal.shade100,
-                          backgroundImage: _profileImage != null
-                              ? FileImage(_profileImage!)
-                              : null,
-                          child: _profileImage == null
-                              ? Icon(
-                                  Icons.person,
-                                  size: 60,
-                                  color: Colors.teal.shade400,
-                                )
-                              : null,
+                        Container(
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(
+                                color: colorScheme.primary.withOpacity(0.2),
+                                blurRadius: 10,
+                                spreadRadius: 2,
+                              ),
+                            ],
+                          ),
+                          child: CircleAvatar(
+                            radius: 60,
+                            backgroundColor: colorScheme.primaryContainer,
+                            backgroundImage: _profileImage != null
+                                ? FileImage(_profileImage!)
+                                : null,
+                            child: _profileImage == null
+                                ? Icon(
+                                    Icons.person,
+                                    size: 60,
+                                    color: colorScheme.primary,
+                                  )
+                                : null,
+                          ),
                         ),
                         Positioned(
                           bottom: 0,
                           right: 0,
-                          child: CircleAvatar(
-                            backgroundColor: Colors.teal.shade400,
-                            radius: 20,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: colorScheme.primary,
+                              shape: BoxShape.circle,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: colorScheme.primary.withOpacity(0.3),
+                                  blurRadius: 5,
+                                  spreadRadius: 1,
+                                ),
+                              ],
+                            ),
                             child: IconButton(
                               icon: const Icon(
                                 Icons.camera_alt,
@@ -264,17 +236,14 @@ class _RegisterPageState extends State<RegisterPage> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 32),
 
                   // Name Field
                   TextFormField(
                     controller: _nameController,
-                    decoration: InputDecoration(
+                    decoration: const InputDecoration(
                       labelText: '姓名 *',
-                      prefixIcon: const Icon(Icons.person),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                      prefixIcon: Icon(Icons.person),
                     ),
                     validator: (value) {
                       if (value == null || value.isEmpty) {
@@ -289,12 +258,9 @@ class _RegisterPageState extends State<RegisterPage> {
                   TextFormField(
                     controller: _emailController,
                     keyboardType: TextInputType.emailAddress,
-                    decoration: InputDecoration(
+                    decoration: const InputDecoration(
                       labelText: '電子郵件 *',
-                      prefixIcon: const Icon(Icons.email),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                      prefixIcon: Icon(Icons.email),
                     ),
                     validator: (value) {
                       if (value == null || value.isEmpty) {
@@ -325,9 +291,6 @@ class _RegisterPageState extends State<RegisterPage> {
                           setState(() => _obscurePassword = !_obscurePassword);
                         },
                       ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
                     ),
                     validator: (value) {
                       if (value == null || value.isEmpty) {
@@ -343,7 +306,7 @@ class _RegisterPageState extends State<RegisterPage> {
 
                   // Gender Dropdown
                   DropdownButtonFormField<String>(
-                    initialValue: _selectedGender,
+                    value: _selectedGender,
                     decoration: InputDecoration(
                       labelText: '性別 *',
                       prefixIcon: const Icon(Icons.people),
@@ -360,6 +323,8 @@ class _RegisterPageState extends State<RegisterPage> {
                     onChanged: (String? newValue) {
                       setState(() => _selectedGender = newValue);
                     },
+                    validator: (value) =>
+                        value == null ? '請選擇性別' : null,
                   ),
                   const SizedBox(height: 16),
 
@@ -367,12 +332,9 @@ class _RegisterPageState extends State<RegisterPage> {
                   TextFormField(
                     controller: _phoneController,
                     keyboardType: TextInputType.phone,
-                    decoration: InputDecoration(
+                    decoration: const InputDecoration(
                       labelText: '電話 *',
-                      prefixIcon: const Icon(Icons.phone),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                      prefixIcon: Icon(Icons.phone),
                     ),
                     validator: (value) {
                       if (value == null || value.isEmpty) {
@@ -387,12 +349,9 @@ class _RegisterPageState extends State<RegisterPage> {
                   TextFormField(
                     controller: _ageController,
                     keyboardType: TextInputType.number,
-                    decoration: InputDecoration(
+                    decoration: const InputDecoration(
                       labelText: '年齡 *',
-                      prefixIcon: const Icon(Icons.cake),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                      prefixIcon: Icon(Icons.cake),
                     ),
                     validator: (value) {
                       if (value == null || value.isEmpty) {
@@ -400,7 +359,7 @@ class _RegisterPageState extends State<RegisterPage> {
                       }
                       final age = int.tryParse(value);
                       if (age == null || age < 18 || age > 120) {
-                        return '請輸入有效的年齡 (18-120)';
+                        return '請輸入有效年齡 (18-120)';
                       }
                       return null;
                     },
@@ -409,7 +368,7 @@ class _RegisterPageState extends State<RegisterPage> {
 
                   // Region Dropdown
                   DropdownButtonFormField<String>(
-                    initialValue: _selectedRegion,
+                    value: _selectedRegion,
                     decoration: InputDecoration(
                       labelText: '地區 *',
                       prefixIcon: const Icon(Icons.location_on),
@@ -426,19 +385,16 @@ class _RegisterPageState extends State<RegisterPage> {
                     onChanged: (String? newValue) {
                       setState(() => _selectedRegion = newValue);
                     },
+                    validator: (value) =>
+                        value == null ? '請選擇地區' : null,
                   ),
-                  const SizedBox(height: 32),
+                  const SizedBox(height: 40),
 
                   // Register Button
                   ElevatedButton(
                     onPressed: _isLoading ? null : _register,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.teal.shade400,
-                      foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
                     ),
                     child: _isLoading
                         ? const SizedBox(
@@ -451,7 +407,13 @@ class _RegisterPageState extends State<RegisterPage> {
                               ),
                             ),
                           )
-                        : const Text('註冊', style: TextStyle(fontSize: 18)),
+                        : const Text(
+                            '註冊',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                   ),
                 ],
               ),

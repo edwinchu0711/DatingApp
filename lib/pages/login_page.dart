@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import '../services/auth_service.dart';
 import '../services/appwrite_config.dart';
+import '../theme/app_theme.dart';
 import 'register_page.dart';
 import 'main_page.dart';
+import 'profile_setup_page.dart';
 import 'package:appwrite/appwrite.dart';
 
 class LoginPage extends StatefulWidget {
@@ -58,14 +61,17 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
+  /// 修復後的 Google 登入流程 - 首次登入立即檢查資料並導航
   Future<void> _signInWithGoogle(BuildContext context) async {
     print("🔐 Google Sign-In attempt started");
     if (_isLoading) {
       print('⚠️ 偵測到重複點擊，已攔截');
       return;
     }
+    
     print('🚀 [Google登入] 1. 按下按鈕，準備呼叫 AuthService...');
     setState(() => _isLoading = true);
+    
     try {
       // 呼叫底層登入
       await _authService.signInWithGoogle();
@@ -77,14 +83,42 @@ class _LoginPageState extends State<LoginPage> {
       print('📊 [Google登入] 4. 確認結果: isLoggedIn = $isLoggedIn');
 
       if (isLoggedIn && mounted) {
-        print('🎉 [Google登入] 5. 狀態為 true，啟動核彈級跳轉！');
-
-        // 使用 pushAndRemoveUntil 徹底清空導航堆疊
-        Navigator.pushAndRemoveUntil(
-          context,
-          MaterialPageRoute(builder: (context) => const MainPage()),
-          (Route<dynamic> route) => false, // false 代表殺掉前面所有的畫面
-        );
+        print('🎉 [Google登入] 5. 狀態為 true，檢查使用者資料...');
+        
+        // 取得使用者資訊
+        final user = await _authService.getCurrentUser();
+        if (user != null) {
+          final userId = user.$id;
+          final userEmail = user.email;
+          final userName = user.name;
+          
+          try {
+            // 嘗試取得使用者資料 - 檢查是否已有 profile
+            await _authService.getUserProfile(userId);
+            print('✅ [Google登入] 已有資料，前往主頁面');
+            
+            // 已有資料 → 主頁面
+            Navigator.pushAndRemoveUntil(
+              context,
+              MaterialPageRoute(builder: (context) => const MainPage()),
+              (Route<dynamic> route) => false,
+            );
+          } catch (e) {
+            // 資料不存在 → 資料補充頁面（首次登入）
+            print('⚠️ [Google登入] 首次登入，資料不存在，前往資料補充頁面');
+            Navigator.pushAndRemoveUntil(
+              context,
+              MaterialPageRoute(
+                builder: (context) => ProfileSetupPage(
+                  userId: userId,
+                  email: userEmail,
+                  name: userName,
+                ),
+              ),
+              (Route<dynamic> route) => false,
+            );
+          }
+        }
       }
     } catch (e) {
       print('❌ [Google登入] 發生錯誤: $e');
@@ -151,242 +185,238 @@ class _LoginPageState extends State<LoginPage> {
 
   @override
   Widget build(BuildContext context) {
-    print('🏗️ LoginPage build() called');
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    
     return Scaffold(
       body: Container(
         decoration: BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [Colors.teal.shade50, Colors.white],
+            colors: [
+              colorScheme.surface,
+              Colors.white,
+            ],
           ),
         ),
         child: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(24.0),
-            child: Form(
-              key: _formKey,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // Logo/Icon
-                  Icon(Icons.favorite, size: 80, color: Colors.teal.shade400),
-                  const SizedBox(height: 16),
-                  Text(
-                    '交友 App',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.teal.shade700,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '找到你的完美配對',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 16, color: Colors.grey.shade600),
-                  ),
-                  const SizedBox(height: 40),
-
-                  // Email Field
-                  TextFormField(
-                    controller: _emailController,
-                    keyboardType: TextInputType.emailAddress,
-                    decoration: InputDecoration(
-                      labelText: '電子郵件',
-                      prefixIcon: const Icon(Icons.email),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24.0),
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // Logo/Icon with shadow
+                    Container(
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: colorScheme.primary.withOpacity(0.3),
+                            blurRadius: 20,
+                            spreadRadius: 5,
+                          ),
+                        ],
+                      ),
+                      child: Icon(
+                        Icons.favorite,
+                        size: 80,
+                        color: colorScheme.primary,
                       ),
                     ),
-                    validator: (value) {
-                      if (value == null || value.isEmpty) {
-                        return '請輸入電子郵件';
-                      }
-                      if (!value.contains('@')) {
-                        return '請輸入有效的電子郵件';
-                      }
-                      return null;
-                    },
-                  ),
-                  const SizedBox(height: 16),
+                    const SizedBox(height: 24),
+                    
+                    // App Title
+                    Text(
+                      '交友 App',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.headlineMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: colorScheme.primary,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '找到你的完美配對',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        color: Colors.grey.shade600,
+                      ),
+                    ),
+                    const SizedBox(height: 48),
 
-                  // Password Field
-                  TextFormField(
-                    controller: _passwordController,
-                    obscureText: _obscurePassword,
-                    decoration: InputDecoration(
-                      labelText: '密碼',
-                      prefixIcon: const Icon(Icons.lock),
-                      suffixIcon: IconButton(
-                        icon: Icon(
-                          _obscurePassword
-                              ? Icons.visibility_off
-                              : Icons.visibility,
+                    // Email Field
+                    TextFormField(
+                      controller: _emailController,
+                      keyboardType: TextInputType.emailAddress,
+                      decoration: const InputDecoration(
+                        labelText: '電子郵件',
+                        prefixIcon: Icon(Icons.email),
+                      ),
+                      validator: (value) {
+                        if (value == null || value.isEmpty) {
+                          return '請輸入電子郵件';
+                        }
+                        if (!value.contains('@')) {
+                          return '請輸入有效的電子郵件';
+                        }
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Password Field
+                    TextFormField(
+                      controller: _passwordController,
+                      obscureText: _obscurePassword,
+                      decoration: InputDecoration(
+                        labelText: '密碼',
+                        prefixIcon: const Icon(Icons.lock),
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            _obscurePassword
+                                ? Icons.visibility_off
+                                : Icons.visibility,
+                          ),
+                          onPressed: () {
+                            setState(() => _obscurePassword = !_obscurePassword);
+                          },
                         ),
-                        onPressed: () {
-                          setState(() => _obscurePassword = !_obscurePassword);
-                        },
                       ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                      validator: (value) {
+                        if (value == null || value.isEmpty) {
+                          return '請輸入密碼';
+                        }
+                        if (value.length < 8) {
+                          return '密碼至少需要 8 個字元';
+                        }
+                        return null;
+                      },
                     ),
-                    validator: (value) {
-                      if (value == null || value.isEmpty) {
-                        return '請輸入密碼';
-                      }
-                      if (value.length < 8) {
-                        return '密碼至少需要 8 個字元';
-                      }
-                      return null;
-                    },
-                  ),
-                  const SizedBox(height: 24),
+                    const SizedBox(height: 32),
 
-                  // Login Button - 詳細除錯版本
-                  ElevatedButton(
-                    onPressed: () {
-                      print('🎯🎯🎯 LOGIN BUTTON PRESSED! 🎯🎯🎯');
-                      print('📊 _isLoading = $_isLoading');
-                      print('📧 Email = ${_emailController.text}');
-                      print(
-                        '🔑 Password length = ${_passwordController.text.length}',
-                      );
-                      if (_isLoading) {
-                        print('⚠️ Button disabled because _isLoading is true');
-                      } else {
-                        print('✅ Calling _login() method...');
-                        _login();
-                      }
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.teal.shade400,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+                    // Login Button
+                    ElevatedButton(
+                      onPressed: _isLoading ? null : _login,
+                      style: ElevatedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
                       ),
-                      elevation: 8,
-                    ),
-                    child: _isLoading
-                        ? const SizedBox(
-                            height: 20,
-                            width: 20,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              valueColor: AlwaysStoppedAnimation<Color>(
-                                Colors.white,
+                      child: _isLoading
+                          ? const SizedBox(
+                              height: 20,
+                              width: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                valueColor: AlwaysStoppedAnimation<Color>(
+                                  Colors.white,
+                                ),
+                              ),
+                            )
+                          : const Text(
+                              '登入',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
                               ),
                             ),
-                          )
-                        : const Text(
-                            '登入 (點我!)',
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                  ),
-                  const SizedBox(height: 16),
+                    ),
+                    const SizedBox(height: 20),
 
-                  // Divider
-                  Row(
-                    children: [
-                      Expanded(child: Divider(color: Colors.grey.shade400)),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: Text(
-                          '或',
-                          style: TextStyle(color: Colors.grey.shade600),
-                        ),
-                      ),
-                      Expanded(child: Divider(color: Colors.grey.shade400)),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-
-                  // Google Sign In Button
-                  OutlinedButton.icon(
-                    onPressed: _isLoading
-                        ? null
-                        : () => _signInWithGoogle(context),
-                    icon: Image.network(
-                      'https://www.google.com/favicon.ico',
-                      height: 24,
-                      errorBuilder: (context, error, stackTrace) =>
-                          const Icon(Icons.g_mobiledata, size: 24),
-                    ),
-                    label: const Text('使用 Google 登入'),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-
-                  // Appwrite Ping Test Button
-                  OutlinedButton.icon(
-                    onPressed: _isLoading ? null : _sendPing,
-                    icon: const Icon(Icons.network_check, size: 24),
-                    label: const Text('測試 Appwrite 連線 (Send Ping)'),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      foregroundColor: Colors.orange.shade700,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  if (_pingResult != null)
-                    Text(
-                      _pingResult!,
-                      style: TextStyle(
-                        color: _pingSuccess ? Colors.green : Colors.red,
-                        fontSize: 14,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        '還沒有帳號？',
-                        style: TextStyle(color: Colors.grey.shade600),
-                      ),
-                      InkWell(
-                        onTap: () {
-                          print('🔄 Navigating to RegisterPage...');
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (context) => const RegisterPage(),
-                            ),
-                          );
-                        },
-                        borderRadius: BorderRadius.circular(8),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 12,
-                          ),
+                    // Divider
+                    Row(
+                      children: [
+                        Expanded(child: Divider(color: Colors.grey.shade300)),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
                           child: Text(
-                            '立即註冊',
+                            '或',
                             style: TextStyle(
-                              color: Colors.teal.shade700,
-                              fontWeight: FontWeight.bold,
+                              color: Colors.grey.shade500,
+                              fontSize: 14,
                             ),
                           ),
                         ),
+                        Expanded(child: Divider(color: Colors.grey.shade300)),
+                      ],
+                    ),
+                    const SizedBox(height: 20),
+
+                    // Google Sign In Button
+                    OutlinedButton.icon(
+                      onPressed: _isLoading
+                          ? null
+                          : () => _signInWithGoogle(context),
+                      icon: Image.network(
+                        'https://www.google.com/favicon.ico',
+                        height: 20,
+                        errorBuilder: (context, error, stackTrace) =>
+                            const Icon(Icons.g_mobiledata, size: 20),
+                      ),
+                      label: const Text(
+                        '使用 Google 登入',
+                        style: TextStyle(fontSize: 14),
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+
+                    // Appwrite Ping Test Button
+                    OutlinedButton.icon(
+                      onPressed: _isLoading ? null : _sendPing,
+                      icon: const Icon(Icons.network_check, size: 20),
+                      label: const Text(
+                        '測試 Appwrite 連線',
+                        style: TextStyle(fontSize: 13),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.orange.shade700,
+                      ),
+                    ),
+                    if (_pingResult != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        _pingResult!,
+                        style: TextStyle(
+                          color: _pingSuccess ? Colors.green.shade700 : Colors.red.shade700,
+                          fontSize: 13,
+                        ),
+                        textAlign: TextAlign.center,
                       ),
                     ],
-                  ),
-                ],
+                    const SizedBox(height: 24),
+
+                    // Register link
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          '還沒有帳號？',
+                          style: TextStyle(
+                            color: Colors.grey.shade600,
+                            fontSize: 14,
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (context) => const RegisterPage(),
+                              ),
+                            );
+                          },
+                          child: const Text(
+                            '立即註冊',
+                            style: TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
