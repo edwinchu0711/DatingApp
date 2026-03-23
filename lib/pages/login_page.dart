@@ -33,15 +33,14 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
     super.initState();
     _logoAnimationController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1500),
+      duration: const Duration(milliseconds: 800),
     );
-    _logoScaleAnimation = TweenSequence<double>([
-      TweenSequenceItem(tween: Tween(begin: 0.8, end: 1.1), weight: 50),
-      TweenSequenceItem(tween: Tween(begin: 1.1, end: 1.0), weight: 50),
-    ]).animate(CurvedAnimation(
-      parent: _logoAnimationController,
-      curve: Curves.easeOutBack,
-    ));
+    _logoScaleAnimation = Tween<double>(begin: 0.5, end: 1.0).animate(
+      CurvedAnimation(
+        parent: _logoAnimationController,
+        curve: Curves.easeOutCubic,
+      ),
+    );
     _logoAnimationController.forward();
   }
 
