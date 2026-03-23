@@ -1,64 +1,29 @@
 import 'package:flutter/material.dart';
 import 'dart:math' show pi, sin, cos;
+import 'dart:io' show File;
 
-/// 動態漸層背景
-class AnimatedGradientBackground extends StatefulWidget {
+/// 靜態漸層背景（效能優化版）
+class GradientBackground extends StatelessWidget {
   final List<Color> colors;
   final Widget child;
-  final Duration duration;
 
-  const AnimatedGradientBackground({
+  const GradientBackground({
     super.key,
     required this.colors,
     required this.child,
-    this.duration = const Duration(seconds: 10),
   });
 
   @override
-  State<AnimatedGradientBackground> createState() => _AnimatedGradientBackgroundState();
-}
-
-class _AnimatedGradientBackgroundState extends State<AnimatedGradientBackground>
-    with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: widget.duration,
-    )..repeat();
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, child) {
-        return Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: widget.colors,
-              stops: [
-                0.0,
-                0.5 + 0.1 * sin(_controller.value * 2 * pi),
-                1.0,
-              ],
-            ),
-          ),
-          child: child,
-        );
-      },
-      child: widget.child,
+    return Container(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: colors,
+        ),
+      ),
+      child: child,
     );
   }
 }
@@ -125,9 +90,7 @@ class DecorativeBackground extends StatelessWidget {
           right: 0,
           child: CustomPaint(
             size: const Size(double.infinity, 150),
-            painter: WavePainter(
-              color: primaryColor.withOpacity(0.08),
-            ),
+            painter: WavePainter(color: primaryColor.withOpacity(0.08)),
           ),
         ),
       ],
@@ -253,7 +216,9 @@ class _AnimatedInputFieldState extends State<AnimatedInputField>
               borderRadius: BorderRadius.circular(16),
               boxShadow: [
                 BoxShadow(
-                  color: colorScheme.primary.withOpacity(0.15 * _elevationAnimation.value / 8),
+                  color: colorScheme.primary.withOpacity(
+                    0.15 * _elevationAnimation.value / 8,
+                  ),
                   blurRadius: _elevationAnimation.value,
                   spreadRadius: _elevationAnimation.value * 0.5,
                   offset: const Offset(0, 4),
@@ -283,13 +248,18 @@ class _AnimatedInputFieldState extends State<AnimatedInputField>
                         onTap: widget.onSuffixTap,
                         child: Icon(
                           widget.suffixIcon,
-                          color: _isFocused ? colorScheme.primary : colorScheme.outline,
+                          color: _isFocused
+                              ? colorScheme.primary
+                              : colorScheme.outline,
                         ),
                       )
                     : null,
                 filled: true,
                 fillColor: Colors.white,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 18,
+                ),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(16),
                   borderSide: BorderSide.none,
@@ -310,17 +280,11 @@ class _AnimatedInputFieldState extends State<AnimatedInputField>
                 ),
                 errorBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(16),
-                  borderSide: BorderSide(
-                    color: colorScheme.error,
-                    width: 2,
-                  ),
+                  borderSide: BorderSide(color: colorScheme.error, width: 2),
                 ),
                 focusedErrorBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(16),
-                  borderSide: BorderSide(
-                    color: colorScheme.error,
-                    width: 2.5,
-                  ),
+                  borderSide: BorderSide(color: colorScheme.error, width: 2.5),
                 ),
               ),
             ),
@@ -353,10 +317,9 @@ class GradientButton extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
-    final colors = gradientColors ?? [
-      colorScheme.primary,
-      colorScheme.primary.withOpacity(0.8),
-    ];
+    final colors =
+        gradientColors ??
+        [colorScheme.primary, colorScheme.primary.withOpacity(0.8)];
 
     return Container(
       height: height,
@@ -381,10 +344,7 @@ class GradientButton extends StatelessWidget {
         child: InkWell(
           onTap: onPressed,
           borderRadius: BorderRadius.circular(borderRadius),
-          child: Container(
-            alignment: Alignment.center,
-            child: child,
-          ),
+          child: Container(alignment: Alignment.center, child: child),
         ),
       ),
     );
@@ -439,7 +399,7 @@ class ProfilePhoto extends StatelessWidget {
                 child: CircularProgressIndicator(
                   value: loadingProgress.expectedTotalBytes != null
                       ? loadingProgress.cumulativeBytesLoaded /
-                          loadingProgress.expectedTotalBytes!
+                            loadingProgress.expectedTotalBytes!
                       : null,
                 ),
               ),
@@ -482,13 +442,7 @@ class ProfilePhoto extends StatelessWidget {
         shape: BoxShape.circle,
         color: colorScheme.primaryContainer,
       ),
-      child: Icon(
-        Icons.person,
-        size: size * 0.4,
-        color: colorScheme.primary,
-      ),
+      child: Icon(Icons.person, size: size * 0.4, color: colorScheme.primary),
     );
   }
 }
-
-import 'dart:io' show File;

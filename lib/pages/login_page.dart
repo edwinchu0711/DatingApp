@@ -147,8 +147,8 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
     return Scaffold(
       body: Stack(
         children: [
-          // 動態背景
-          AnimatedGradientBackground(
+          // 背景
+          GradientBackground(
             colors: themeProvider.config.gradientColors,
             child: const SizedBox.expand(),
           ),

@@ -199,34 +199,34 @@ class AppTheme {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
           ),
-          textStyle: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.w600,
-          ),
+          textStyle: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         ),
       ),
       // 文字按鈕主題
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           foregroundColor: config.primary,
-          textStyle: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-          ),
+          textStyle: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
         ),
       ),
       // 填充輸入框主題 (現代化設計)
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: config.surface,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 20,
+          vertical: 18,
+        ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
           borderSide: BorderSide.none,
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: BorderSide(color: config.secondary.withOpacity(0.3), width: 1.5),
+          borderSide: BorderSide(
+            color: config.secondary.withOpacity(0.3),
+            width: 1.5,
+          ),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
@@ -256,9 +256,7 @@ class AppTheme {
       cardTheme: CardThemeData(
         elevation: 4,
         shadowColor: config.primary.withOpacity(0.15),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         color: config.surface,
         margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       ),
@@ -279,23 +277,18 @@ class AppTheme {
         elevation: 8,
       ),
       // TabBar 主題
-      tabBarTheme: TabBarTheme(
+      tabBarTheme: TabBarThemeData(
         labelColor: Colors.white,
         unselectedLabelColor: Colors.white70,
         indicatorColor: Colors.white,
         indicatorSize: TabBarIndicatorSize.tab,
-        labelStyle: TextStyle(
-          fontWeight: FontWeight.w600,
-          fontSize: 14,
-        ),
+        labelStyle: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
       ),
       // Snackbar 主題
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         backgroundColor: config.textPrimary,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         contentTextStyle: TextStyle(
           fontSize: 14,
           fontWeight: FontWeight.w500,
@@ -360,14 +353,8 @@ class AppTheme {
         ),
       ),
       // 圖示主題
-      iconTheme: IconThemeData(
-        color: config.textSecondary,
-        size: 24,
-      ),
-      primaryIconTheme: IconThemeData(
-        color: config.primary,
-        size: 24,
-      ),
+      iconTheme: IconThemeData(color: config.textSecondary, size: 24),
+      primaryIconTheme: IconThemeData(color: config.primary, size: 24),
       // 分隔線主題
       dividerTheme: DividerThemeData(
         color: config.secondary.withOpacity(0.2),
@@ -378,9 +365,7 @@ class AppTheme {
       dialogTheme: DialogThemeData(
         backgroundColor: config.surface,
         elevation: 8,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       ),
     );
   }
@@ -466,10 +451,7 @@ class ThemeProvider extends ChangeNotifier {
     return BoxDecoration(
       color: config.surface.withOpacity(opacity),
       borderRadius: BorderRadius.circular(20),
-      border: Border.all(
-        color: Colors.white.withOpacity(0.5),
-        width: 1,
-      ),
+      border: Border.all(color: Colors.white.withOpacity(0.5), width: 1),
       boxShadow: [
         BoxShadow(
           color: config.primary.withOpacity(0.1),
