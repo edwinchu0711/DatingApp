@@ -30,10 +30,28 @@ class _RegisterPageState extends State<RegisterPage> {
   bool _obscurePassword = true;
 
   final List<String> _taiwanCities = [
-    '台北市', '新北市', '桃園市', '台中市', '台南市', '高雄市',
-    '基隆市', '新竹市', '嘉義市', '新竹縣', '苗栗縣', '彰化縣',
-    '南投縣', '雲林縣', '嘉義縣', '屏東縣', '宜蘭縣', '花蓮縣',
-    '台東縣', '澎湖縣', '金門縣', '連江縣',
+    '台北市',
+    '新北市',
+    '桃園市',
+    '台中市',
+    '台南市',
+    '高雄市',
+    '基隆市',
+    '新竹市',
+    '嘉義市',
+    '新竹縣',
+    '苗栗縣',
+    '彰化縣',
+    '南投縣',
+    '雲林縣',
+    '嘉義縣',
+    '屏東縣',
+    '宜蘭縣',
+    '花蓮縣',
+    '台東縣',
+    '澎湖縣',
+    '金門縣',
+    '連江縣',
   ];
 
   Future<void> _pickImage() async {
@@ -62,7 +80,7 @@ class _RegisterPageState extends State<RegisterPage> {
 
     setState(() => _isLoading = true);
     String? userId;
-    
+
     try {
       final credential = await _authService.register(
         _emailController.text.trim(),
@@ -71,7 +89,7 @@ class _RegisterPageState extends State<RegisterPage> {
       );
 
       userId = credential.$id;
-      
+
       try {
         await _authService.login(
           _emailController.text.trim(),
@@ -119,9 +137,9 @@ class _RegisterPageState extends State<RegisterPage> {
   }
 
   void _showSnackBar(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
@@ -144,10 +162,7 @@ class _RegisterPageState extends State<RegisterPage> {
               gradient: LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
-                colors: [
-                  colorScheme.surface,
-                  Colors.white,
-                ],
+                colors: [colorScheme.surface, Colors.white],
               ),
             ),
           ),
@@ -197,7 +212,11 @@ class _RegisterPageState extends State<RegisterPage> {
                                   ? FileImage(_profileImage!)
                                   : null,
                               child: _profileImage == null
-                                  ? Icon(Icons.person, size: 60, color: colorScheme.primary)
+                                  ? Icon(
+                                      Icons.person,
+                                      size: 60,
+                                      color: colorScheme.primary,
+                                    )
                                   : null,
                             ),
                           ),
@@ -216,7 +235,11 @@ class _RegisterPageState extends State<RegisterPage> {
                                 ],
                               ),
                               child: IconButton(
-                                icon: const Icon(Icons.camera_alt, color: Colors.white),
+                                key: const Key('photo_picker_button'),
+                                icon: const Icon(
+                                  Icons.camera_alt,
+                                  color: Colors.white,
+                                ),
                                 onPressed: _pickImage,
                               ),
                             ),
@@ -242,10 +265,12 @@ class _RegisterPageState extends State<RegisterPage> {
                       child: Column(
                         children: [
                           AnimatedInputField(
+                            key: const Key('name_field'),
                             controller: _nameController,
                             label: '姓名',
                             prefixIcon: Icons.person,
-                            validator: (v) => v?.isEmpty ?? true ? '請輸入姓名' : null,
+                            validator: (v) =>
+                                v?.isEmpty ?? true ? '請輸入姓名' : null,
                           ),
                           const SizedBox(height: 16),
                           AnimatedInputField(
@@ -264,8 +289,12 @@ class _RegisterPageState extends State<RegisterPage> {
                             controller: _passwordController,
                             label: '密碼',
                             prefixIcon: Icons.lock,
-                            suffixIcon: _obscurePassword ? Icons.visibility_off : Icons.visibility,
-                            onSuffixTap: () => setState(() => _obscurePassword = !_obscurePassword),
+                            suffixIcon: _obscurePassword
+                                ? Icons.visibility_off
+                                : Icons.visibility,
+                            onSuffixTap: () => setState(
+                              () => _obscurePassword = !_obscurePassword,
+                            ),
                             obscureText: _obscurePassword,
                             validator: (v) {
                               if (v?.isEmpty ?? true) return '請輸入密碼';
@@ -282,10 +311,12 @@ class _RegisterPageState extends State<RegisterPage> {
                             label: '電話',
                             prefixIcon: Icons.phone,
                             keyboardType: TextInputType.phone,
-                            validator: (v) => v?.isEmpty ?? true ? '請輸入電話' : null,
+                            validator: (v) =>
+                                v?.isEmpty ?? true ? '請輸入電話' : null,
                           ),
                           const SizedBox(height: 16),
                           AnimatedInputField(
+                            key: const Key('age_field'),
                             controller: _ageController,
                             label: '年齡',
                             prefixIcon: Icons.cake,
@@ -304,6 +335,7 @@ class _RegisterPageState extends State<RegisterPage> {
                           _buildRegionDropdown(theme, colorScheme),
                           const SizedBox(height: 32),
                           GradientButton(
+                            key: const Key('register_button'),
                             onPressed: _isLoading ? null : _register,
                             child: _isLoading
                                 ? const SizedBox(
@@ -311,7 +343,9 @@ class _RegisterPageState extends State<RegisterPage> {
                                     width: 20,
                                     child: CircularProgressIndicator(
                                       strokeWidth: 2,
-                                      valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                                      valueColor: AlwaysStoppedAnimation<Color>(
+                                        Colors.white,
+                                      ),
                                     ),
                                   )
                                 : const Text(
@@ -345,17 +379,25 @@ class _RegisterPageState extends State<RegisterPage> {
         border: Border.all(color: colorScheme.outline.withOpacity(0.3)),
       ),
       child: DropdownButtonFormField<String>(
+        key: const Key('gender_dropdown'),
         value: _selectedGender,
         decoration: InputDecoration(
           labelText: '性別',
           prefixIcon: Icon(Icons.people, color: colorScheme.outline),
           border: InputBorder.none,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 18,
+          ),
         ),
-        items: ['male', 'female'].map((v) => DropdownMenuItem(
-          value: v,
-          child: Text(v == 'male' ? '男' : '女'),
-        )).toList(),
+        items: ['male', 'female']
+            .map(
+              (v) => DropdownMenuItem(
+                value: v,
+                child: Text(v == 'male' ? '男' : '女'),
+              ),
+            )
+            .toList(),
         onChanged: (v) => setState(() => _selectedGender = v),
       ),
     );
@@ -369,17 +411,20 @@ class _RegisterPageState extends State<RegisterPage> {
         border: Border.all(color: colorScheme.outline.withOpacity(0.3)),
       ),
       child: DropdownButtonFormField<String>(
+        key: const Key('region_dropdown'),
         value: _selectedRegion,
         decoration: InputDecoration(
           labelText: '地區',
           prefixIcon: Icon(Icons.location_on, color: colorScheme.outline),
           border: InputBorder.none,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 18,
+          ),
         ),
-        items: _taiwanCities.map((v) => DropdownMenuItem(
-          value: v,
-          child: Text(v),
-        )).toList(),
+        items: _taiwanCities
+            .map((v) => DropdownMenuItem(value: v, child: Text(v)))
+            .toList(),
         onChanged: (v) => setState(() => _selectedRegion = v),
       ),
     );

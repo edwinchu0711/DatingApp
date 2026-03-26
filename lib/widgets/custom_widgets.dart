@@ -141,6 +141,8 @@ class AnimatedInputField extends StatefulWidget {
   final TextInputType? keyboardType;
   final String? Function(String?)? validator;
   final FocusNode? focusNode;
+  final int? maxLines;
+  final int? maxLength;
 
   const AnimatedInputField({
     super.key,
@@ -154,6 +156,8 @@ class AnimatedInputField extends StatefulWidget {
     this.keyboardType,
     this.validator,
     this.focusNode,
+    this.maxLines = 1,
+    this.maxLength,
   });
 
   @override
@@ -231,6 +235,8 @@ class _AnimatedInputFieldState extends State<AnimatedInputField>
               keyboardType: widget.keyboardType,
               validator: widget.validator,
               focusNode: widget.focusNode,
+              maxLines: widget.maxLines,
+              maxLength: widget.maxLength,
               style: TextStyle(
                 fontSize: 16,
                 color: colorScheme.onSurface,
@@ -386,6 +392,7 @@ class ProfilePhoto extends StatelessWidget {
       imageWidget = ClipOval(
         child: Image.network(
           imageUrl!,
+          headers: const {'ngrok-skip-browser-warning': 'true'},
           width: size,
           height: size,
           fit: BoxFit.cover,

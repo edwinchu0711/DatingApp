@@ -61,9 +61,9 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('登入失敗: $e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('登入失敗: $e')));
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
@@ -105,9 +105,9 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Google 登入失敗: $e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Google 登入失敗: $e')));
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
@@ -233,6 +233,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                           children: [
                             // Email
                             AnimatedInputField(
+                              key: const Key('email_field'),
                               controller: _emailController,
                               label: '電子郵件',
                               prefixIcon: Icons.email,
@@ -254,7 +255,8 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                                   ? Icons.visibility_off
                                   : Icons.visibility,
                               onSuffixTap: () => setState(
-                                  () => _obscurePassword = !_obscurePassword),
+                                () => _obscurePassword = !_obscurePassword,
+                              ),
                               obscureText: _obscurePassword,
                               validator: (value) {
                                 if (value?.isEmpty ?? true) return '請輸入密碼';
@@ -266,6 +268,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
 
                             // 登入按鈕
                             GradientButton(
+                              key: const Key('login_button'),
                               onPressed: _isLoading ? null : _login,
                               child: _isLoading
                                   ? const SizedBox(
@@ -273,9 +276,10 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                                       width: 20,
                                       child: CircularProgressIndicator(
                                         strokeWidth: 2,
-                                        valueColor: AlwaysStoppedAnimation<Color>(
-                                          Colors.white,
-                                        ),
+                                        valueColor:
+                                            AlwaysStoppedAnimation<Color>(
+                                              Colors.white,
+                                            ),
                                       ),
                                     )
                                   : const Text(
@@ -295,7 +299,11 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                       // 分隔線
                       Row(
                         children: [
-                          Expanded(child: Divider(color: colorScheme.outline.withOpacity(0.3))),
+                          Expanded(
+                            child: Divider(
+                              color: colorScheme.outline.withOpacity(0.3),
+                            ),
+                          ),
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 16),
                             child: Text(
@@ -303,7 +311,11 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                               style: TextStyle(color: colorScheme.outline),
                             ),
                           ),
-                          Expanded(child: Divider(color: colorScheme.outline.withOpacity(0.3))),
+                          Expanded(
+                            child: Divider(
+                              color: colorScheme.outline.withOpacity(0.3),
+                            ),
+                          ),
                         ],
                       ),
                       const SizedBox(height: 24),
@@ -314,7 +326,10 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                         icon: const Icon(Icons.g_mobiledata),
                         label: const Text('使用 Google 登入'),
                         style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 24),
+                          padding: const EdgeInsets.symmetric(
+                            vertical: 16,
+                            horizontal: 24,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 16),
@@ -346,6 +361,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                             style: TextStyle(color: colorScheme.outline),
                           ),
                           TextButton(
+                            key: const Key('register_button'),
                             onPressed: () => Navigator.push(
                               context,
                               MaterialPageRoute(

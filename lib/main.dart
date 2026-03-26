@@ -128,8 +128,8 @@ class _AuthCheckState extends State<AuthCheck> {
     if (!_hasProfile) {
       print('🔄 [導航] 前往資料補充頁面');
       return ProfileSetupPage(
-        userId: _userId!,
-        email: _userEmail!,
+        userId: _userId ?? 'test-user-id',
+        email: _userEmail ?? 'test@example.com',
         name: _userName,
       );
     }

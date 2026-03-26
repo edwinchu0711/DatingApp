@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../theme/app_theme.dart';
+import '../widgets/custom_widgets.dart';
 import 'settings_page.dart';
 
 class MainPage extends StatefulWidget {
@@ -91,30 +94,60 @@ class _PlaceholderPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final themeProvider = Provider.of<ThemeProvider>(context);
 
     return Scaffold(
+      extendBodyBehindAppBar: true,
       appBar: AppBar(
-        title: Text(title),
+        title: Text(title, style: TextStyle(color: colorScheme.primary)),
         elevation: 0,
+        backgroundColor: Colors.transparent,
+        iconTheme: IconThemeData(color: colorScheme.primary),
       ),
-      body: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 80, color: colorScheme.outline.withOpacity(0.5)),
-            const SizedBox(height: 16),
-            Text(
-              '$title功能',
-              style: Theme.of(context).textTheme.headlineSmall,
+      body: Stack(
+        children: [
+          GradientBackground(
+            colors: themeProvider.config.gradientColors,
+            child: const SizedBox.expand(),
+          ),
+          DecorativeBackground(
+            primaryColor: colorScheme.primary,
+            secondaryColor: colorScheme.secondary,
+          ),
+          Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                TweenAnimationBuilder<double>(
+                  tween: Tween(begin: 0.0, end: 1.0),
+                  duration: const Duration(milliseconds: 1000),
+                  curve: Curves.elasticOut,
+                  builder: (context, value, child) {
+                    return Transform.scale(
+                      scale: value,
+                      child: Icon(icon, size: 80, color: colorScheme.primary.withOpacity(0.8)),
+                    );
+                  },
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  '$title功能',
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: colorScheme.primary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '即將推出',
+                  style: TextStyle(color: colorScheme.outline, fontSize: 16),
+                ),
+              ],
             ),
-            const SizedBox(height: 8),
-            Text(
-              '即將推出',
-              style: TextStyle(color: colorScheme.outline),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

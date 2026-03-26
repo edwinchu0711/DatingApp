@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
@@ -49,10 +50,10 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  String? _getPhotoUrl() {
+  String? _getPhotoId() {
     final photoId = _userData?['photo_id'];
     if (photoId == null || photoId.isEmpty) return null;
-    return _authService.getProfilePhotoUrl(photoId);
+    return photoId;
   }
 
   Future<void> _logout() async {
@@ -72,83 +73,189 @@ class _SettingsPageState extends State<SettingsPage> {
     final colorScheme = theme.colorScheme;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('設定'),
-        elevation: 0,
-      ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
-          : ListView(
-              padding: const EdgeInsets.all(16.0),
+          : Stack(
               children: [
-                // 個人資料卡片
-                _buildProfileCard(theme, colorScheme),
-                const SizedBox(height: 24),
-                // 選項列表
-                _buildSettingsList(theme, colorScheme),
+                // Top Light Purple Background
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: 220,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: colorScheme.primary.withOpacity(0.5),
+                    ),
+                  ),
+                ),
+                // Main Scrollable Content
+                SafeArea(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        const SizedBox(height: 50),
+                        // Avatar Overlapping Background
+                        _buildMainProfileAvatar(colorScheme),
+                        const SizedBox(height: 12),
+                        // Name and Edit Icon
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              _userData?['name'] ?? '未設定',
+                              style: theme.textTheme.headlineSmall?.copyWith(
+                                fontWeight: FontWeight.bold,
+                                color: colorScheme.onSurface,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            GestureDetector(
+                              onTap: () => Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) => ProfileEditPage(
+                                    userData: _userData,
+                                    userId: _userId,
+                                    onProfileUpdated: _loadUserData,
+                                  ),
+                                ),
+                              ),
+                              child: Icon(Icons.edit, color: colorScheme.outline, size: 20),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 24),
+                        // Bio Card
+                        _buildBioCard(theme, colorScheme),
+                        const SizedBox(height: 16),
+                        // Keywords Card
+                        _buildKeywordsCard(theme, colorScheme),
+                        const SizedBox(height: 32),
+                        // Settings List (Switches)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24.0),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _buildSettingsSwitchRow('AI輔助', true, (v) {}, colorScheme),
+                              const Divider(height: 1, thickness: 1),
+                              _buildSettingsSwitchRow('闇黑模式', false, (v) {}, colorScheme),
+                              const Divider(height: 1, thickness: 1),
+                              _buildSettingsActionRow('通知', () {}, colorScheme),
+                              const Divider(height: 1, thickness: 1),
+                              _buildSettingsActionRow('...', () {}, colorScheme),
+                              const Divider(height: 1, thickness: 1),
+                              const SizedBox(height: 16),
+                              // Topic Selection
+                              ListTile(
+                                leading: Icon(Icons.palette, color: colorScheme.primary),
+                                title: const Text('主題選擇'),
+                                trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                                onTap: () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (context) => const ThemeSelectionPage(),
+                                  ),
+                                ),
+                              ),
+                              // Logout
+                              ListTile(
+                                leading: const Icon(Icons.logout, color: Colors.red),
+                                title: const Text('登出', style: TextStyle(color: Colors.red)),
+                                onTap: _logout,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 40),
+                      ],
+                    ),
+                  ),
+                ),
               ],
             ),
     );
   }
 
-  Widget _buildProfileCard(ThemeData theme, ColorScheme colorScheme) {
-    final photoUrl = _getPhotoUrl();
+  Widget _buildMainProfileAvatar(ColorScheme colorScheme) {
+    final photoId = _getPhotoId();
     
-    return Card(
-      elevation: 4,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      child: Padding(
-        padding: const EdgeInsets.all(20.0),
+    return Container(
+      width: 130,
+      height: 130,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: Colors.white,
+        border: Border.all(color: Colors.white, width: 4),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.1),
+            blurRadius: 10,
+            spreadRadius: 2,
+          ),
+        ],
+      ),
+      child: ClipOval(
+        child: photoId != null
+            ? FutureBuilder<List<int>>(
+                future: _authService.getProfilePhotoBytes(photoId),
+                builder: (context, snapshot) {
+                  if (snapshot.connectionState == ConnectionState.waiting) {
+                    return Container(
+                      color: colorScheme.primaryContainer,
+                      child: const Center(child: CircularProgressIndicator()),
+                    );
+                  }
+                  if (snapshot.hasError || !snapshot.hasData) {
+                    return Icon(Icons.person, size: 60, color: colorScheme.primary);
+                  }
+                  return Image.memory(
+                    Uint8List.fromList(snapshot.data!),
+                    fit: BoxFit.cover,
+                    width: 130,
+                    height: 130,
+                  );
+                },
+              )
+            : Icon(Icons.person, size: 60, color: colorScheme.primary),
+      ),
+    );
+  }
+
+  Widget _buildBioCard(ThemeData theme, ColorScheme colorScheme) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 24.0),
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: colorScheme.primary.withOpacity(0.5)),
+        ),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // 大頭貼
-            Container(
-              width: 100,
-              height: 100,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: colorScheme.primary.withOpacity(0.3), width: 3),
-              ),
-              child: ClipOval(
-                child: photoUrl != null
-                    ? Image.network(
-                        photoUrl,
-                        fit: BoxFit.cover,
-                        loadingBuilder: (context, child, loadingProgress) {
-                          if (loadingProgress == null) return child;
-                          return Container(
-                            color: colorScheme.primaryContainer,
-                            child: Center(
-                              child: CircularProgressIndicator(
-                                value: loadingProgress.expectedTotalBytes != null
-                                    ? loadingProgress.cumulativeBytesLoaded /
-                                        loadingProgress.expectedTotalBytes!
-                                    : null,
-                              ),
-                            ),
-                          );
-                        },
-                        errorBuilder: (context, error, stackTrace) {
-                          return _buildDefaultAvatar(colorScheme);
-                        },
-                      )
-                    : _buildDefaultAvatar(colorScheme),
-              ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  '自介',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                Icon(Icons.edit, color: colorScheme.outline, size: 20),
+              ],
             ),
             const SizedBox(height: 16),
-            // 姓名
-            Text(
-              _userData?['name'] ?? '未設定',
-              style: theme.textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 4),
-            // Email
-            Text(
-              _userData?['email'] ?? '',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: colorScheme.outline,
+            Center(
+              child: Text(
+                _userData?['userinfo'] ?? '尚未填寫自介...',
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
               ),
             ),
           ],
@@ -157,109 +264,75 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _buildDefaultAvatar(ColorScheme colorScheme) {
-    return Container(
-      color: colorScheme.primaryContainer,
-      child: Icon(
-        Icons.person,
-        size: 50,
-        color: colorScheme.primary,
+  Widget _buildKeywordsCard(ThemeData theme, ColorScheme colorScheme) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 24.0),
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: colorScheme.primary.withOpacity(0.5)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '配對關鍵字',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Center(
+              child: Text(
+                _userData?['match_keywords'] ?? '愛交朋友/外向/...',
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildSettingsList(ThemeData theme, ColorScheme colorScheme) {
-    return Column(
-      children: [
-        // 個人資料編輯
-        _buildSettingsTile(
-          icon: Icons.person,
-          title: '個人資料編輯',
-          subtitle: '修改您的個人資訊',
-          onTap: () => Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (context) => ProfileEditPage(
-                userData: _userData,
-                userId: _userId,
-                onProfileUpdated: _loadUserData,
-              ),
-            ),
+  Widget _buildSettingsSwitchRow(String title, bool value, Function(bool) onChanged, ColorScheme colorScheme) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8.0),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            title,
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
           ),
-        ),
-        const SizedBox(height: 12),
-        // 主題選擇
-        _buildSettingsTile(
-          icon: Icons.palette,
-          title: '主題顏色',
-          subtitle: '選擇您喜歡的配色方案',
-          onTap: () => Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (context) => const ThemeSelectionPage(),
-            ),
+          Switch(
+            value: value,
+            onChanged: onChanged,
+            activeColor: colorScheme.primary,
+            activeTrackColor: colorScheme.primary.withOpacity(0.2),
           ),
-        ),
-        const SizedBox(height: 12),
-        // 登出
-        _buildSettingsTile(
-          icon: Icons.logout,
-          title: '登出',
-          subtitle: '退出目前帳號',
-          iconColor: Colors.red,
-          textColor: Colors.red,
-          onTap: _logout,
-        ),
-      ],
+        ],
+      ),
     );
   }
 
-  Widget _buildSettingsTile({
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    required VoidCallback onTap,
-    Color? iconColor,
-    Color? textColor,
-  }) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-
-    return Card(
-      elevation: 2,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-        leading: Container(
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: (iconColor ?? colorScheme.primary).withOpacity(0.1),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Icon(
-            icon,
-            color: iconColor ?? colorScheme.primary,
-          ),
+  Widget _buildSettingsActionRow(String title, VoidCallback onTap, ColorScheme colorScheme) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 16.0),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
+            ),
+          ],
         ),
-        title: Text(
-          title,
-          style: theme.textTheme.titleMedium?.copyWith(
-            fontWeight: FontWeight.w600,
-            color: textColor,
-          ),
-        ),
-        subtitle: Text(
-          subtitle,
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: textColor?.withOpacity(0.7) ?? colorScheme.outline,
-          ),
-        ),
-        trailing: Icon(
-          Icons.arrow_forward_ios,
-          size: 16,
-          color: textColor ?? colorScheme.outline,
-        ),
-        onTap: onTap,
       ),
     );
   }
@@ -291,6 +364,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   late final TextEditingController _nameController;
   late final TextEditingController _phoneController;
   late final TextEditingController _ageController;
+  late final TextEditingController _userinfoController;
   String? _selectedRegion;
 
   final List<String> _taiwanCities = [
@@ -306,6 +380,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
     _nameController = TextEditingController(text: widget.userData?['name'] ?? '');
     _phoneController = TextEditingController(text: widget.userData?['phone'] ?? '');
     _ageController = TextEditingController(text: widget.userData?['age']?.toString() ?? '');
+    _userinfoController = TextEditingController(text: widget.userData?['userinfo'] ?? '');
     _selectedRegion = widget.userData?['region'];
   }
 
@@ -342,6 +417,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
           'age': int.tryParse(_ageController.text) ?? widget.userData?['age'],
           'region': _selectedRegion ?? widget.userData?['region'],
           'photo_id': photoId,
+          'userinfo': _userinfoController.text.trim(),
         },
       );
 
@@ -445,6 +521,33 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
             ),
             const SizedBox(height: 16),
             _buildRegionDropdown(theme, colorScheme),
+            const SizedBox(height: 16),
+            AnimatedInputField(
+              controller: _userinfoController,
+              label: '自介 (最多500字)',
+              prefixIcon: Icons.description,
+              maxLines: 5,
+              maxLength: 500,
+            ),
+            const SizedBox(height: 32),
+            GradientButton(
+              onPressed: _isLoading ? null : _saveProfile,
+              child: _isLoading
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Text(
+                      '儲存修改',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                    ),
+            ),
+            const SizedBox(height: 40),
           ],
         ),
       ),
@@ -460,13 +563,26 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
       );
     }
     
-    return Image.network(
-      _authService.getProfilePhotoUrl(photoId),
-      fit: BoxFit.cover,
-      errorBuilder: (context, error, stackTrace) {
-        return Container(
-          color: Theme.of(context).colorScheme.primaryContainer,
-          child: Icon(Icons.person, size: 50, color: Theme.of(context).colorScheme.primary),
+    return FutureBuilder<List<int>>(
+      future: _authService.getProfilePhotoBytes(photoId),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return Container(
+            color: Theme.of(context).colorScheme.primaryContainer,
+            child: const Center(child: CircularProgressIndicator()),
+          );
+        }
+        if (snapshot.hasError || !snapshot.hasData) {
+          return Container(
+            color: Theme.of(context).colorScheme.primaryContainer,
+            child: Icon(Icons.person, size: 50, color: Theme.of(context).colorScheme.primary),
+          );
+        }
+        return Image.memory(
+          Uint8List.fromList(snapshot.data!),
+          fit: BoxFit.cover,
+          width: 120,
+          height: 120,
         );
       },
     );
@@ -498,6 +614,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
     _nameController.dispose();
     _phoneController.dispose();
     _ageController.dispose();
+    _userinfoController.dispose();
     super.dispose();
   }
 }
@@ -593,6 +710,14 @@ class ThemeSelectionPage extends StatelessWidget {
         return '鼠尾草綠搭配奶油白，清新自然';
       case ThemeType.midnightBlue:
         return '午夜深藍配星砂金，沉穩高貴';
+      case ThemeType.sakuraPink:
+        return '浪漫櫻花粉色，甜美動人';
+      case ThemeType.oceanBreeze:
+        return '清爽海洋微風，寧靜舒適';
+      case ThemeType.mintGreen:
+        return '清新薄荷綠，充滿活力';
+      case ThemeType.sunsetGold:
+        return '溫暖夕陽金色，奢華質感';
     }
   }
 }

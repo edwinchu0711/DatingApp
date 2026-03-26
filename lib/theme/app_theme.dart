@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 主題類型
 enum ThemeType {
   dreamyPurple, // 夢幻紫
   coralOrange, // 珊瑚暖橘
   sageGreen, // 鼠尾草綠 × 奶油白
   midnightBlue, // 午夜深藍 × 星砂金
+  sakuraPink,   // 櫻花粉
+  oceanBreeze,  // 海洋微風
+  mintGreen,    // 薄荷綠
+  sunsetGold,   // 夕陽金
 }
 
 /// 主題名稱對應
@@ -15,6 +18,10 @@ const Map<ThemeType, String> themeNames = {
   ThemeType.coralOrange: '珊瑚暖橘',
   ThemeType.sageGreen: '鼠尾草綠',
   ThemeType.midnightBlue: '午夜深藍',
+  ThemeType.sakuraPink: '櫻花粉',
+  ThemeType.oceanBreeze: '海洋微風',
+  ThemeType.mintGreen: '薄荷綠',
+  ThemeType.sunsetGold: '夕陽金',
 };
 
 /// 完整的主題設定資料
@@ -124,6 +131,82 @@ class AppTheme {
     icon: Icons.nights_stay,
   );
 
+  // ===== 櫻花粉 =====
+  static final ThemeConfig _sakuraPink = ThemeConfig(
+    primary: const Color(0xFFFFB7B2),
+    secondary: const Color(0xFFFFDAC1),
+    background: const Color(0xFFFFF0F5),
+    surface: Colors.white,
+    accent: const Color(0xFFFF9AA2),
+    error: const Color(0xFFE57373),
+    textPrimary: const Color(0xFF880E4F),
+    textSecondary: const Color(0xFFFFB7B2),
+    gradientColors: [
+      const Color(0xFFFFF0F5),
+      const Color(0xFFFFF5EE),
+      Colors.white,
+    ],
+    name: '櫻花粉',
+    icon: Icons.favorite,
+  );
+
+  // ===== 海洋微風 (水藍) =====
+  static final ThemeConfig _oceanBreeze = ThemeConfig(
+    primary: const Color(0xFF4FC3F7),
+    secondary: const Color(0xFF81D4FA),
+    background: const Color(0xFFE1F5FE),
+    surface: Colors.white,
+    accent: const Color(0xFF039BE5),
+    error: const Color(0xFFE53935),
+    textPrimary: const Color(0xFF01579B),
+    textSecondary: const Color(0xFF4FC3F7),
+    gradientColors: [
+      const Color(0xFFE1F5FE),
+      const Color(0xFFF1F8E9),
+      Colors.white,
+    ],
+    name: '海洋微風',
+    icon: Icons.waves,
+  );
+
+  // ===== 薄荷綠 =====
+  static final ThemeConfig _mintGreen = ThemeConfig(
+    primary: const Color(0xFF80CBC4),
+    secondary: const Color(0xFFB2DFDB),
+    background: const Color(0xFFE0F2F1),
+    surface: Colors.white,
+    accent: const Color(0xFF009688),
+    error: const Color(0xFFE57373),
+    textPrimary: const Color(0xFF004D40),
+    textSecondary: const Color(0xFF80CBC4),
+    gradientColors: [
+      const Color(0xFFE0F2F1),
+      const Color(0xFFF1F8E9),
+      Colors.white,
+    ],
+    name: '薄荷綠',
+    icon: Icons.spa,
+  );
+
+  // ===== 夕陽金 =====
+  static final ThemeConfig _sunsetGold = ThemeConfig(
+    primary: const Color(0xFFFFB300),
+    secondary: const Color(0xFFFFE082),
+    background: const Color(0xFFFFF8E1),
+    surface: Colors.white,
+    accent: const Color(0xFFFF8F00),
+    error: const Color(0xFFE53935),
+    textPrimary: const Color(0xFFFF6F00),
+    textSecondary: const Color(0xFFFFB300),
+    gradientColors: [
+      const Color(0xFFFFF8E1),
+      const Color(0xFFFFF3E0),
+      Colors.white,
+    ],
+    name: '夕陽金',
+    icon: Icons.brightness_5,
+  );
+
   /// 取得主題設定
   static ThemeConfig getConfig(ThemeType type) {
     switch (type) {
@@ -135,6 +218,14 @@ class AppTheme {
         return _sageGreen;
       case ThemeType.midnightBlue:
         return _midnightBlue;
+      case ThemeType.sakuraPink:
+        return _sakuraPink;
+      case ThemeType.oceanBreeze:
+        return _oceanBreeze;
+      case ThemeType.mintGreen:
+        return _mintGreen;
+      case ThemeType.sunsetGold:
+        return _sunsetGold;
     }
   }
 
@@ -252,11 +343,11 @@ class AppTheme {
           fontWeight: FontWeight.w600,
         ),
       ),
-      // 卡片主題 - 使用 CardThemeData
+      // 卡片主題 - 更柔和陰影與更大圓角
       cardTheme: CardThemeData(
-        elevation: 4,
-        shadowColor: config.primary.withOpacity(0.15),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        elevation: 8,
+        shadowColor: config.primary.withOpacity(0.08),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         color: config.surface,
         margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       ),

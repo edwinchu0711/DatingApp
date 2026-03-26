@@ -2,12 +2,16 @@ import 'package:appwrite/appwrite.dart';
 import 'package:appwrite/enums.dart';
 import 'package:appwrite/models.dart' as models;
 import 'appwrite_config.dart';
+import 'mock_auth_service.dart';
 
 class AuthService {
   final Client _client = AppwriteConfig.getClient();
   late final Account _account;
   late final Databases _databases;
   late final Storage _storage;
+
+  /// Mock 模式開關（測試時設置為 true）
+  static bool useMock = false;
 
   AuthService() {
     _account = Account(_client);
@@ -37,6 +41,7 @@ class AuthService {
   // Auth state - Appwrite doesn't have a stream like Firebase,
   // so we'll check session on app start
   Future<bool> get isLoggedIn async {
+    if (useMock) return MockAuthService.isLoggedIn;
     try {
       await _account.getSession(sessionId: 'current');
       return true;
@@ -47,6 +52,7 @@ class AuthService {
 
   // Email/Password Login
   Future<models.Session> login(String email, String password) async {
+    if (useMock) return MockAuthService.login(email, password);
     return await _account.createEmailPasswordSession(
       email: email,
       password: password,
@@ -59,6 +65,7 @@ class AuthService {
     String password,
     String name,
   ) async {
+    if (useMock) return MockAuthService.register(email, password, name);
     return await _account.create(
       userId: ID.unique(),
       email: email,
@@ -69,6 +76,7 @@ class AuthService {
 
   // Google OAuth2 Sign In
   Future<void> signInWithGoogle() async {
+    if (useMock) return MockAuthService.signInWithGoogle();
     try {
       // 💡 關鍵：只傳入 provider，絕對不要加上 success 和 failure 參數！
       await _account.createOAuth2Session(provider: OAuthProvider.google);
@@ -81,6 +89,7 @@ class AuthService {
 
   // Logout
   Future<void> logout() async {
+    if (useMock) return MockAuthService.logout();
     try {
       await _account.deleteSession(sessionId: 'current');
     } catch (e) {
@@ -155,6 +164,22 @@ class AuthService {
 
   // Upload profile photo
   Future<models.File> uploadProfilePhoto(String userId, String filePath) async {
+    if (useMock) {
+      // Mock 模式下返回模擬文件
+      return models.File(
+        $id: 'mock-photo-id',
+        $createdAt: DateTime.now().toIso8601String(),
+        $updatedAt: DateTime.now().toIso8601String(),
+        bucketId: AppwriteConfig.bucketId,
+        name: 'mock_photo.jpg',
+        signature: '',
+        mimeType: 'image/jpeg',
+        sizeOriginal: 1024,
+        chunksTotal: 1,
+        chunksUploaded: 1,
+        $permissions: [],
+      );
+    }
     final file = await _storage.createFile(
       bucketId: AppwriteConfig.bucketId,
       fileId: ID.unique(),
@@ -166,6 +191,19 @@ class AuthService {
   // Get profile photo URL
   String getProfilePhotoUrl(String fileId) {
     return '${AppwriteConfig.endpoint}/storage/buckets/${AppwriteConfig.bucketId}/files/$fileId/view?project=${AppwriteConfig.projectId}';
+  }
+
+  // Get profile photo bytes directly using Appwrite SDK (fixes ngrok and permission issues)
+  Future<List<int>> getProfilePhotoBytes(String fileId) async {
+    try {
+      return await _storage.getFileView(
+        bucketId: AppwriteConfig.bucketId,
+        fileId: fileId,
+      );
+    } catch (e) {
+      print('❌ getProfilePhotoBytes Error: $e');
+      rethrow;
+    }
   }
 
   // Update user name in Appwrite Account
@@ -183,6 +221,11 @@ class AuthService {
     String password, {
     String? oldPassword,
   }) async {
+    if (useMock) {
+      final user = await MockAuthService.getCurrentUser();
+      if (user != null) return user;
+      throw Exception('No mock user available');
+    }
     return await _account.updatePassword(
       password: password,
       oldPassword: oldPassword,
