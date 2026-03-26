@@ -7,6 +7,7 @@ class AppwriteConfig {
   static const String projectId = '69bcd7ed002b81443788';
   static const String databaseId = 'dating_db';
   static const String collectionId = 'user_profiles';
+  static const String chatCollectionId = 'chat_messages';
 
   static const String bucketId = 'profile_photos';
 

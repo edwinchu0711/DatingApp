@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/custom_widgets.dart';
+import 'chat_list_page.dart';
 import 'settings_page.dart';
 
 class MainPage extends StatefulWidget {
@@ -15,7 +16,7 @@ class _MainPageState extends State<MainPage> {
   int _selectedIndex = 0;
 
   final List<Widget> _pages = [
-    const _PlaceholderPage(icon: Icons.chat, title: '聊天'),
+    const ChatListPage(),
     const _PlaceholderPage(icon: Icons.favorite, title: '配對'),
     const SettingsPage(),
   ];
