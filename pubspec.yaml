@@ -44,9 +44,13 @@ dependencies:
   # 其他工具
   image_picker: ^1.1.2
   shared_preferences: ^2.3.2
+  provider: ^6.1.1
 
 dev_dependencies:
   flutter_test:
+    sdk: flutter
+  
+  integration_test:
     sdk: flutter
 
   # The "flutter_lints" package below contains a set of recommended lints to
