@@ -4,6 +4,7 @@ import '../theme/app_theme.dart';
 import '../widgets/custom_widgets.dart';
 import 'chat_list_page.dart';
 import 'settings_page.dart';
+import 'matching_page.dart';
 
 class MainPage extends StatefulWidget {
   const MainPage({super.key});
@@ -17,7 +18,7 @@ class _MainPageState extends State<MainPage> {
 
   final List<Widget> _pages = [
     const ChatListPage(),
-    const _PlaceholderPage(icon: Icons.favorite, title: '配對'),
+    const MatchingPage(),
     const SettingsPage(),
   ];
 
