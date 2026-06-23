@@ -1,9 +1,10 @@
-import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
 import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+
 import '../services/auth_service.dart';
 import '../services/chat_service.dart';
-import '../theme/app_theme.dart';
+import '../services/matchmaking_api_service.dart';
 import '../widgets/custom_widgets.dart';
 import 'chat_room_page.dart';
 
@@ -17,17 +18,18 @@ class ChatListPage extends StatefulWidget {
 class _ChatListPageState extends State<ChatListPage> {
   final ChatService _chatService = ChatService();
   final AuthService _authService = AuthService();
-  
+  final MatchmakingApiService _matchmakingService = MatchmakingApiService();
+
   bool _isLoading = true;
-  List<dynamic> _users = [];
+  List<_ChatListContact> _contacts = [];
   String? _currentUserId;
   final Map<String, Future<List<int>>> _avatarCache = {};
 
   Future<List<int>> _getAvatar(String photoId) {
-    if (!_avatarCache.containsKey(photoId)) {
-      _avatarCache[photoId] = _authService.getProfilePhotoBytes(photoId);
-    }
-    return _avatarCache[photoId]!;
+    return _avatarCache.putIfAbsent(
+      photoId,
+      () => _authService.getProfilePhotoBytes(photoId),
+    );
   }
 
   @override
@@ -39,138 +41,228 @@ class _ChatListPageState extends State<ChatListPage> {
   Future<void> _loadUsers() async {
     try {
       final currentUser = await _authService.getCurrentUser();
-      if (currentUser != null) {
-        _currentUserId = currentUser.$id;
-        final users = await _chatService.getUsers(currentUser.$id);
-        if (mounted) {
-          setState(() {
-            _users = users;
-            _isLoading = false;
-          });
-        }
+      if (currentUser == null) {
+        if (mounted) setState(() => _isLoading = false);
+        return;
+      }
+      _currentUserId = currentUser.$id;
+      final contacts = await _matchmakingService.getContacts(currentUser.$id);
+      final acceptedContacts = contacts
+          .where((contact) => contact.role == 'user')
+          .toList();
+      final items = await Future.wait(
+        acceptedContacts.map((contact) => _buildChatListContact(contact)),
+      );
+      if (mounted) {
+        setState(() {
+          _contacts = items;
+          _isLoading = false;
+        });
       }
     } catch (e) {
-      print('❌ Failed to load users for chat: $e');
+      debugPrint('Failed to load users for chat: $e');
       if (mounted) setState(() => _isLoading = false);
     }
   }
 
+  Future<_ChatListContact> _buildChatListContact(MatchContact contact) async {
+    final currentUserId = _currentUserId!;
+    var name = contact.name.isNotEmpty ? contact.name : contact.id;
+    String? photoId;
+
+    try {
+      final profile = await _authService.getUserProfile(contact.id);
+      final profileName = profile.data['name']?.toString();
+      final profilePhotoId = profile.data['photo_id']?.toString();
+      if (profileName != null && profileName.isNotEmpty) name = profileName;
+      if (profilePhotoId != null && profilePhotoId.isNotEmpty) {
+        photoId = profilePhotoId;
+      }
+    } catch (_) {
+      // Seed users can live only in the matching backend.
+    }
+
+    final roomId = _chatService.getRoomId(currentUserId, contact.id);
+    final messages = await _chatService.getMessages(roomId);
+    final latestMessage = messages.isNotEmpty
+        ? messages.first.content
+        : (contact.context.isNotEmpty ? contact.context : '你們已經對上頻率，開場不用太完美。');
+
+    return _ChatListContact(
+      id: contact.id,
+      name: dreamyFallbackName(name, _contacts.length),
+      photoId: photoId,
+      latestMessage: latestMessage,
+      unread: false,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final themeProvider = Provider.of<ThemeProvider>(context);
-
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppBar(
-        title: Text('聊天', style: TextStyle(color: colorScheme.primary, fontWeight: FontWeight.bold)),
-        elevation: 0,
-        backgroundColor: Colors.transparent,
-      ),
-      body: Stack(
-        children: [
-          GradientBackground(
-            colors: themeProvider.config.gradientColors,
-            child: const SizedBox.expand(),
-          ),
-          DecorativeBackground(
-            primaryColor: colorScheme.primary,
-            secondaryColor: colorScheme.secondary,
-          ),
-          SafeArea(
+      body: DreamyBackground(
+        child: SafeArea(
+          child: RefreshIndicator(
+            onRefresh: _loadUsers,
+            color: DreamyColors.accent,
+            backgroundColor: DreamyColors.indigo,
             child: _isLoading
-                ? Center(child: CircularProgressIndicator(color: colorScheme.primary))
-                : _users.isEmpty
-                    ? Center(
-                        child: Text(
-                          '目前沒有使用者可以聊天...',
-                          style: TextStyle(color: colorScheme.outline, fontSize: 16),
+                ? const Center(child: TypingIndicator(label: '正在讀取同頻聊天室'))
+                : _contacts.isEmpty
+                ? ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
+                    children: [
+                      SizedBox(
+                        height: MediaQuery.of(context).size.height * 0.58,
+                        child: DreamyEmptyState(
+                          icon: Icons.chat_bubble_outline,
+                          title: '還沒有開始深夜對話',
+                          message: '當有人和你的頻率對上，聊天室會在這裡亮起來。',
                         ),
-                      )
-                    : ListView.builder(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                        itemCount: _users.length,
-                        itemBuilder: (context, index) {
-                          final user = _users[index];
-                          final photoId = user.data['photo_id'];
-                          final name = user.data['name'] ?? '未命名';
-                          
-                          return Card(
-                            margin: const EdgeInsets.only(bottom: 12),
-                            elevation: 4,
-                            shadowColor: colorScheme.primary.withOpacity(0.1),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                            child: ListTile(
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                              leading: Container(
-                                width: 56,
-                                height: 56,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: colorScheme.primaryContainer,
-                                  border: Border.all(color: colorScheme.primary.withOpacity(0.2), width: 2),
-                                ),
-                                child: ClipOval(
-                                  child: photoId != null && photoId.toString().isNotEmpty
-                                      ? FutureBuilder<List<int>>(
-                                          future: _getAvatar(photoId.toString()),
-                                          builder: (context, snapshot) {
-                                            if (snapshot.connectionState == ConnectionState.waiting) {
-                                              return const Center(
-                                                child: SizedBox(
-                                                  width: 20, height: 20, 
-                                                  child: CircularProgressIndicator(strokeWidth: 2),
-                                                )
-                                              );
-                                            }
-                                            if (snapshot.hasError || !snapshot.hasData) {
-                                              return Icon(Icons.person, color: colorScheme.primary);
-                                            }
-                                            return Image.memory(
-                                              Uint8List.fromList(snapshot.data!),
-                                              fit: BoxFit.cover,
-                                            );
-                                          },
-                                        )
-                                      : Icon(Icons.person, color: colorScheme.primary),
+                      ),
+                    ],
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
+                    itemCount: _contacts.length,
+                    itemBuilder: (context, index) {
+                      final contact = _contacts[index];
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: GlassCard(
+                          radius: 24,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 14,
+                          ),
+                          onTap: () async {
+                            if (_currentUserId == null) return;
+                            await Navigator.push(
+                              context,
+                              _dreamRoute(
+                                ChatRoomPage(
+                                  currentUserId: _currentUserId!,
+                                  otherUserId: contact.id,
+                                  otherUserName: contact.name,
+                                  otherUserPhotoId: contact.photoId,
                                 ),
                               ),
-                              title: Text(
-                                name,
-                                style: theme.textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              subtitle: Text(
-                                '點擊開始聊天',
-                                style: TextStyle(color: colorScheme.outline),
-                              ),
-                              trailing: Icon(Icons.chevron_right, color: colorScheme.primary.withOpacity(0.5)),
-                              onTap: () {
-                                if (_currentUserId != null) {
-                                  Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (context) => ChatRoomPage(
-                                        currentUserId: _currentUserId!,
-                                        otherUserId: user.$id,
-                                        otherUserName: name,
-                                        otherUserPhotoId: photoId,
+                            );
+                            await _loadUsers();
+                          },
+                          child: Row(
+                            children: [
+                              _buildAvatar(contact.photoId),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      contact.name,
+                                      style: Theme.of(
+                                        context,
+                                      ).textTheme.titleMedium,
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      contact.latestMessage,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: DreamyColors.textSecondary
+                                            .withValues(alpha: 0.68),
                                       ),
                                     ),
-                                  );
-                                }
-                              },
-                            ),
-                          );
-                        },
-                      ),
+                                  ],
+                                ),
+                              ),
+                              if (contact.unread)
+                                Container(
+                                  width: 10,
+                                  height: 10,
+                                  decoration: const BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    gradient: LinearGradient(
+                                      colors: [
+                                        DreamyColors.accent,
+                                        DreamyColors.hotPink,
+                                      ],
+                                    ),
+                                  ),
+                                )
+                              else
+                                const Icon(
+                                  Icons.chevron_right,
+                                  color: DreamyColors.textMuted,
+                                ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
           ),
-        ],
+        ),
       ),
     );
   }
+
+  Route<T> _dreamRoute<T>(Widget page) {
+    return PageRouteBuilder<T>(
+      pageBuilder: (context, animation, secondaryAnimation) => page,
+      transitionsBuilder: (context, animation, secondaryAnimation, child) {
+        final offset = Tween(
+          begin: const Offset(1, 0),
+          end: Offset.zero,
+        ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation);
+        return FadeTransition(
+          opacity: animation,
+          child: SlideTransition(position: offset, child: child),
+        );
+      },
+    );
+  }
+
+  Widget _buildAvatar(String? photoId) {
+    if (photoId == null || photoId.isEmpty) {
+      return const GlowAvatar(size: 56, fallbackIcon: Icons.person);
+    }
+    return FutureBuilder<List<int>>(
+      future: _getAvatar(photoId),
+      builder: (context, snapshot) {
+        if (snapshot.hasData) {
+          return GlowAvatar(
+            size: 56,
+            image: MemoryImage(Uint8List.fromList(snapshot.data!)),
+          );
+        }
+        return const GlowAvatar(size: 56, fallbackIcon: Icons.person);
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _matchmakingService.dispose();
+    super.dispose();
+  }
+}
+
+class _ChatListContact {
+  final String id;
+  final String name;
+  final String? photoId;
+  final String latestMessage;
+  final bool unread;
+
+  const _ChatListContact({
+    required this.id,
+    required this.name,
+    required this.photoId,
+    required this.latestMessage,
+    required this.unread,
+  });
 }

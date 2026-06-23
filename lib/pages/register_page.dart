@@ -1,9 +1,36 @@
 import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+
 import '../services/auth_service.dart';
 import '../widgets/custom_widgets.dart';
-import 'main_page.dart';
+import 'personality_chat_page.dart';
+
+const List<String> _taiwanCities = [
+  '台北市',
+  '新北市',
+  '桃園市',
+  '台中市',
+  '台南市',
+  '高雄市',
+  '基隆市',
+  '新竹市',
+  '嘉義市',
+  '新竹縣',
+  '苗栗縣',
+  '彰化縣',
+  '南投縣',
+  '雲林縣',
+  '嘉義縣',
+  '屏東縣',
+  '宜蘭縣',
+  '花蓮縣',
+  '台東縣',
+  '澎湖縣',
+  '金門縣',
+  '連江縣',
+];
 
 class RegisterPage extends StatefulWidget {
   const RegisterPage({super.key});
@@ -19,6 +46,7 @@ class _RegisterPageState extends State<RegisterPage> {
   final _nameController = TextEditingController();
   final _phoneController = TextEditingController();
   final _ageController = TextEditingController();
+  final _interestController = TextEditingController();
 
   final AuthService _authService = AuthService();
   final ImagePicker _picker = ImagePicker();
@@ -29,33 +57,8 @@ class _RegisterPageState extends State<RegisterPage> {
   bool _isLoading = false;
   bool _obscurePassword = true;
 
-  final List<String> _taiwanCities = [
-    '台北市',
-    '新北市',
-    '桃園市',
-    '台中市',
-    '台南市',
-    '高雄市',
-    '基隆市',
-    '新竹市',
-    '嘉義市',
-    '新竹縣',
-    '苗栗縣',
-    '彰化縣',
-    '南投縣',
-    '雲林縣',
-    '嘉義縣',
-    '屏東縣',
-    '宜蘭縣',
-    '花蓮縣',
-    '台東縣',
-    '澎湖縣',
-    '金門縣',
-    '連江縣',
-  ];
-
   Future<void> _pickImage() async {
-    final XFile? pickedFile = await _picker.pickImage(
+    final pickedFile = await _picker.pickImage(
       source: ImageSource.gallery,
       maxWidth: 800,
       maxHeight: 800,
@@ -96,7 +99,7 @@ class _RegisterPageState extends State<RegisterPage> {
           _passwordController.text,
         );
       } catch (e) {
-        print('Auto-login failed: $e');
+        debugPrint('Auto-login failed: $e');
       }
 
       String? photoId;
@@ -108,7 +111,7 @@ class _RegisterPageState extends State<RegisterPage> {
           );
           photoId = file.$id;
         } catch (e) {
-          print('Photo upload failed: $e');
+          debugPrint('Photo upload failed: $e');
         }
       }
 
@@ -120,17 +123,23 @@ class _RegisterPageState extends State<RegisterPage> {
         age: int.parse(_ageController.text),
         region: _selectedRegion!,
         photoId: photoId,
+        interest: _interestController.text.trim(),
       );
 
       if (mounted) {
-        _showSnackBar('註冊成功！');
+        _showSnackBar('帳號建立完成，接著讓 AI 更懂你。');
         Navigator.pushReplacement(
           context,
-          MaterialPageRoute(builder: (context) => const MainPage()),
+          MaterialPageRoute(
+            builder: (context) => PersonalityChatPage(
+              forceOnboarding: true,
+              initialInterest: _interestController.text.trim(),
+            ),
+          ),
         );
       }
     } catch (e) {
-      if (mounted) _showSnackBar('註冊失敗: $e');
+      if (mounted) _showSnackBar('註冊失敗：$e');
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -144,289 +153,195 @@ class _RegisterPageState extends State<RegisterPage> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        foregroundColor: colorScheme.primary,
-      ),
-      body: Stack(
-        children: [
-          // 漸層背景
-          Container(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [colorScheme.surface, Colors.white],
+      appBar: AppBar(),
+      body: DreamyBackground(
+        child: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
+            child: Form(
+              key: _formKey,
+              child: Column(
+                children: [
+                  Text(
+                    '建立你的資料',
+                    style: Theme.of(context).textTheme.headlineMedium,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    '先留下基本線索，AI 會用聊天把你理解得更完整。',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                  const SizedBox(height: 26),
+                  Center(
+                    child: Stack(
+                      children: [
+                        PressableScale(
+                          onTap: _pickImage,
+                          child: GlowAvatar(
+                            size: 118,
+                            image: _profileImage != null
+                                ? FileImage(_profileImage!)
+                                : null,
+                            fallbackIcon: Icons.person,
+                          ),
+                        ),
+                        Positioned(
+                          bottom: 0,
+                          right: 0,
+                          child: GlowButton(
+                            key: const Key('photo_picker_button'),
+                            onPressed: _pickImage,
+                            height: 42,
+                            radius: 22,
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            child: const Icon(Icons.camera_alt, size: 19),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 28),
+                  GlassCard(
+                    radius: 28,
+                    padding: const EdgeInsets.all(22),
+                    child: Column(
+                      children: [
+                        AnimatedInputField(
+                          key: const Key('name_field'),
+                          controller: _nameController,
+                          label: '暱稱',
+                          prefixIcon: Icons.person_outline,
+                          validator: (v) => v?.isEmpty ?? true ? '請輸入暱稱' : null,
+                        ),
+                        const SizedBox(height: 16),
+                        AnimatedInputField(
+                          controller: _emailController,
+                          label: 'Email',
+                          prefixIcon: Icons.alternate_email,
+                          keyboardType: TextInputType.emailAddress,
+                          validator: (v) {
+                            if (v?.isEmpty ?? true) return '請輸入 Email';
+                            if (!v!.contains('@')) return 'Email 格式不太對';
+                            return null;
+                          },
+                        ),
+                        const SizedBox(height: 16),
+                        AnimatedInputField(
+                          controller: _passwordController,
+                          label: '密碼',
+                          prefixIcon: Icons.lock_outline,
+                          suffixIcon: _obscurePassword
+                              ? Icons.visibility_off_outlined
+                              : Icons.visibility_outlined,
+                          onSuffixTap: () => setState(
+                            () => _obscurePassword = !_obscurePassword,
+                          ),
+                          obscureText: _obscurePassword,
+                          validator: (v) {
+                            if (v?.isEmpty ?? true) return '請輸入密碼';
+                            if (v!.length < 8) return '密碼至少 8 個字';
+                            return null;
+                          },
+                        ),
+                        const SizedBox(height: 16),
+                        _buildGenderDropdown(),
+                        const SizedBox(height: 16),
+                        AnimatedInputField(
+                          controller: _phoneController,
+                          label: '電話',
+                          prefixIcon: Icons.phone_outlined,
+                          keyboardType: TextInputType.phone,
+                          validator: (v) => v?.isEmpty ?? true ? '請輸入電話' : null,
+                        ),
+                        const SizedBox(height: 16),
+                        AnimatedInputField(
+                          key: const Key('age_field'),
+                          controller: _ageController,
+                          label: '年齡',
+                          prefixIcon: Icons.cake_outlined,
+                          keyboardType: TextInputType.number,
+                          validator: (v) {
+                            if (v?.isEmpty ?? true) return '請輸入年齡';
+                            final age = int.tryParse(v!);
+                            if (age == null || age < 18 || age > 120) {
+                              return '年齡需介於 18-120';
+                            }
+                            return null;
+                          },
+                        ),
+                        const SizedBox(height: 16),
+                        _buildRegionDropdown(),
+                        const SizedBox(height: 16),
+                        AnimatedInputField(
+                          controller: _interestController,
+                          label: '最近在意的事',
+                          hint: '寫一點你希望被懂的地方',
+                          prefixIcon: Icons.interests_outlined,
+                          validator: (v) =>
+                              v?.trim().isEmpty ?? true ? '請留一點線索給 AI' : null,
+                        ),
+                        const SizedBox(height: 24),
+                        GlowButton(
+                          key: const Key('register_button'),
+                          onPressed: _isLoading ? null : _register,
+                          child: _isLoading
+                              ? const SizedBox(
+                                  height: 20,
+                                  width: 20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Text('建立帳號'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-          // 裝飾
-          DecorativeBackground(
-            primaryColor: colorScheme.primary,
-            secondaryColor: colorScheme.secondary,
-          ),
-          // 內容
-          SafeArea(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(24.0),
-              child: Form(
-                key: _formKey,
-                child: Column(
-                  children: [
-                    const SizedBox(height: 20),
-                    // 標題
-                    Text(
-                      '建立帳號',
-                      style: theme.textTheme.headlineMedium?.copyWith(
-                        fontWeight: FontWeight.bold,
-                        color: colorScheme.primary,
-                      ),
-                    ),
-                    const SizedBox(height: 32),
-
-                    // 大頭貼
-                    Center(
-                      child: Stack(
-                        children: [
-                          Container(
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              boxShadow: [
-                                BoxShadow(
-                                  color: colorScheme.primary.withOpacity(0.2),
-                                  blurRadius: 15,
-                                  spreadRadius: 2,
-                                ),
-                              ],
-                            ),
-                            child: CircleAvatar(
-                              radius: 60,
-                              backgroundColor: colorScheme.primaryContainer,
-                              backgroundImage: _profileImage != null
-                                  ? FileImage(_profileImage!)
-                                  : null,
-                              child: _profileImage == null
-                                  ? Icon(
-                                      Icons.person,
-                                      size: 60,
-                                      color: colorScheme.primary,
-                                    )
-                                  : null,
-                            ),
-                          ),
-                          Positioned(
-                            bottom: 0,
-                            right: 0,
-                            child: Container(
-                              decoration: BoxDecoration(
-                                color: colorScheme.primary,
-                                shape: BoxShape.circle,
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: colorScheme.primary.withOpacity(0.3),
-                                    blurRadius: 8,
-                                  ),
-                                ],
-                              ),
-                              child: IconButton(
-                                key: const Key('photo_picker_button'),
-                                icon: const Icon(
-                                  Icons.camera_alt,
-                                  color: Colors.white,
-                                ),
-                                onPressed: _pickImage,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 32),
-
-                    // 表單卡片
-                    Container(
-                      padding: const EdgeInsets.all(24),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.95),
-                        borderRadius: BorderRadius.circular(24),
-                        boxShadow: [
-                          BoxShadow(
-                            color: colorScheme.primary.withOpacity(0.1),
-                            blurRadius: 20,
-                          ),
-                        ],
-                      ),
-                      child: Column(
-                        children: [
-                          AnimatedInputField(
-                            key: const Key('name_field'),
-                            controller: _nameController,
-                            label: '姓名',
-                            prefixIcon: Icons.person,
-                            validator: (v) =>
-                                v?.isEmpty ?? true ? '請輸入姓名' : null,
-                          ),
-                          const SizedBox(height: 16),
-                          AnimatedInputField(
-                            controller: _emailController,
-                            label: '電子郵件',
-                            prefixIcon: Icons.email,
-                            keyboardType: TextInputType.emailAddress,
-                            validator: (v) {
-                              if (v?.isEmpty ?? true) return '請輸入電子郵件';
-                              if (!v!.contains('@')) return '請輸入有效的電子郵件';
-                              return null;
-                            },
-                          ),
-                          const SizedBox(height: 16),
-                          AnimatedInputField(
-                            controller: _passwordController,
-                            label: '密碼',
-                            prefixIcon: Icons.lock,
-                            suffixIcon: _obscurePassword
-                                ? Icons.visibility_off
-                                : Icons.visibility,
-                            onSuffixTap: () => setState(
-                              () => _obscurePassword = !_obscurePassword,
-                            ),
-                            obscureText: _obscurePassword,
-                            validator: (v) {
-                              if (v?.isEmpty ?? true) return '請輸入密碼';
-                              if (v!.length < 8) return '密碼至少需要 8 個字元';
-                              return null;
-                            },
-                          ),
-                          const SizedBox(height: 16),
-                          // 性別
-                          _buildGenderDropdown(theme, colorScheme),
-                          const SizedBox(height: 16),
-                          AnimatedInputField(
-                            controller: _phoneController,
-                            label: '電話',
-                            prefixIcon: Icons.phone,
-                            keyboardType: TextInputType.phone,
-                            validator: (v) =>
-                                v?.isEmpty ?? true ? '請輸入電話' : null,
-                          ),
-                          const SizedBox(height: 16),
-                          AnimatedInputField(
-                            key: const Key('age_field'),
-                            controller: _ageController,
-                            label: '年齡',
-                            prefixIcon: Icons.cake,
-                            keyboardType: TextInputType.number,
-                            validator: (v) {
-                              if (v?.isEmpty ?? true) return '請輸入年齡';
-                              final age = int.tryParse(v!);
-                              if (age == null || age < 18 || age > 120) {
-                                return '請輸入有效年齡 (18-120)';
-                              }
-                              return null;
-                            },
-                          ),
-                          const SizedBox(height: 16),
-                          // 地區
-                          _buildRegionDropdown(theme, colorScheme),
-                          const SizedBox(height: 32),
-                          GradientButton(
-                            key: const Key('register_button'),
-                            onPressed: _isLoading ? null : _register,
-                            child: _isLoading
-                                ? const SizedBox(
-                                    height: 20,
-                                    width: 20,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      valueColor: AlwaysStoppedAnimation<Color>(
-                                        Colors.white,
-                                      ),
-                                    ),
-                                  )
-                                : const Text(
-                                    '註冊',
-                                    style: TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w600,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 32),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
 
-  Widget _buildGenderDropdown(ThemeData theme, ColorScheme colorScheme) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: colorScheme.outline.withOpacity(0.3)),
+  Widget _buildGenderDropdown() {
+    return DropdownButtonFormField<String>(
+      key: const Key('gender_dropdown'),
+      initialValue: _selectedGender,
+      dropdownColor: DreamyColors.indigo,
+      style: const TextStyle(color: DreamyColors.textPrimary),
+      decoration: const InputDecoration(
+        labelText: '性別',
+        prefixIcon: Icon(Icons.people_outline),
       ),
-      child: DropdownButtonFormField<String>(
-        key: const Key('gender_dropdown'),
-        value: _selectedGender,
-        decoration: InputDecoration(
-          labelText: '性別',
-          prefixIcon: Icon(Icons.people, color: colorScheme.outline),
-          border: InputBorder.none,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 18,
-          ),
-        ),
-        items: ['male', 'female']
-            .map(
-              (v) => DropdownMenuItem(
-                value: v,
-                child: Text(v == 'male' ? '男' : '女'),
-              ),
-            )
-            .toList(),
-        onChanged: (v) => setState(() => _selectedGender = v),
-      ),
+      items: const [
+        DropdownMenuItem(value: 'male', child: Text('男')),
+        DropdownMenuItem(value: 'female', child: Text('女')),
+      ],
+      onChanged: (v) => setState(() => _selectedGender = v),
     );
   }
 
-  Widget _buildRegionDropdown(ThemeData theme, ColorScheme colorScheme) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: colorScheme.outline.withOpacity(0.3)),
+  Widget _buildRegionDropdown() {
+    return DropdownButtonFormField<String>(
+      key: const Key('region_dropdown'),
+      initialValue: _selectedRegion,
+      dropdownColor: DreamyColors.indigo,
+      style: const TextStyle(color: DreamyColors.textPrimary),
+      decoration: const InputDecoration(
+        labelText: '地區',
+        prefixIcon: Icon(Icons.location_on_outlined),
       ),
-      child: DropdownButtonFormField<String>(
-        key: const Key('region_dropdown'),
-        value: _selectedRegion,
-        decoration: InputDecoration(
-          labelText: '地區',
-          prefixIcon: Icon(Icons.location_on, color: colorScheme.outline),
-          border: InputBorder.none,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 18,
-          ),
-        ),
-        items: _taiwanCities
-            .map((v) => DropdownMenuItem(value: v, child: Text(v)))
-            .toList(),
-        onChanged: (v) => setState(() => _selectedRegion = v),
-      ),
+      items: _taiwanCities
+          .map((v) => DropdownMenuItem(value: v, child: Text(v)))
+          .toList(),
+      onChanged: (v) => setState(() => _selectedRegion = v),
     );
   }
 
@@ -437,6 +352,7 @@ class _RegisterPageState extends State<RegisterPage> {
     _nameController.dispose();
     _phoneController.dispose();
     _ageController.dispose();
+    _interestController.dispose();
     super.dispose();
   }
 }

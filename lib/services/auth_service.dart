@@ -1,6 +1,7 @@
 import 'package:appwrite/appwrite.dart';
 import 'package:appwrite/enums.dart';
 import 'package:appwrite/models.dart' as models;
+import 'package:flutter/foundation.dart';
 import 'appwrite_config.dart';
 import 'mock_auth_service.dart';
 
@@ -78,8 +79,12 @@ class AuthService {
   Future<void> signInWithGoogle() async {
     if (useMock) return MockAuthService.signInWithGoogle();
     try {
-      // 💡 關鍵：只傳入 provider，絕對不要加上 success 和 failure 參數！
-      await _account.createOAuth2Session(provider: OAuthProvider.google);
+      final callbackUrl = kIsWeb ? Uri.base.toString() : null;
+      await _account.createOAuth2Session(
+        provider: OAuthProvider.google,
+        success: callbackUrl,
+        failure: callbackUrl,
+      );
       print('✅ Appwrite session 建立成功');
     } catch (e) {
       print('❌ OAuth 錯誤: $e');
@@ -106,6 +111,7 @@ class AuthService {
     required int age,
     required String region,
     String? photoId,
+    String? interest,
   }) async {
     print('📝 AuthService.createUserProfile() called');
     print(
@@ -113,20 +119,22 @@ class AuthService {
     );
 
     try {
+      final data = {
+        'name': name,
+        'gender': gender,
+        'phone': phone,
+        'age': age,
+        'region': region,
+        'photo_id': photoId,
+        if (interest != null && interest.trim().isNotEmpty)
+          'interest': interest.trim(),
+      };
+
       final document = await _databases.createDocument(
         databaseId: AppwriteConfig.databaseId,
         collectionId: AppwriteConfig.collectionId,
         documentId: userId,
-        data: {
-          'name': name,
-          'gender': gender,
-          'phone': phone,
-          'age': age,
-          'region': region,
-          'photo_id': photoId,
-          // Note: created_at is not defined in the collection schema
-          // The collection already has $createdAt timestamp automatically
-        },
+        data: data,
       );
       print('✅ Profile created successfully: ${document.$id}');
       return document;

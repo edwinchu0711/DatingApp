@@ -16,7 +16,6 @@ class AppwriteConfig {
     client
         .setEndpoint(endpoint)
         .setProject(projectId)
-        .addHeader('ngrok-skip-browser-warning', 'true') // 🌟 加入這行，數值隨便填什麼都可以
         .setSelfSigned(status: true);
     return client;
   }

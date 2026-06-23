@@ -1,12 +1,40 @@
 import 'dart:io';
 import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
+
 import '../services/auth_service.dart';
+import '../services/matchmaking_api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/custom_widgets.dart';
 import 'login_page.dart';
+
+const List<String> _taiwanCities = [
+  '台北市',
+  '新北市',
+  '桃園市',
+  '台中市',
+  '台南市',
+  '高雄市',
+  '基隆市',
+  '新竹市',
+  '嘉義市',
+  '新竹縣',
+  '苗栗縣',
+  '彰化縣',
+  '南投縣',
+  '雲林縣',
+  '嘉義縣',
+  '屏東縣',
+  '宜蘭縣',
+  '花蓮縣',
+  '台東縣',
+  '澎湖縣',
+  '金門縣',
+  '連江縣',
+];
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -17,11 +45,13 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   final AuthService _authService = AuthService();
-  final ImagePicker _picker = ImagePicker();
+  final MatchmakingApiService _matchmakingService = MatchmakingApiService();
 
   bool _isLoading = true;
+  bool _isSavingFrequency = false;
   Map<String, dynamic>? _userData;
   String? _userId;
+  String _proactiveFrequency = 'none';
 
   @override
   void initState() {
@@ -39,21 +69,31 @@ class _SettingsPageState extends State<SettingsPage> {
       _userId = user.$id;
 
       final profile = await _authService.getUserProfile(user.$id);
+      var proactiveFrequency = 'none';
+      try {
+        final analysis = await _matchmakingService.getMatchingAnalysis(
+          user.$id,
+        );
+        proactiveFrequency = analysis.proactiveFrequency;
+      } catch (_) {
+        proactiveFrequency = 'none';
+      }
       if (mounted) {
         setState(() {
           _userData = profile.data;
+          _proactiveFrequency = _normalizeFrequency(proactiveFrequency);
           _isLoading = false;
         });
       }
-    } catch (e) {
+    } catch (_) {
       if (mounted) setState(() => _isLoading = false);
     }
   }
 
   String? _getPhotoId() {
     final photoId = _userData?['photo_id'];
-    if (photoId == null || photoId.isEmpty) return null;
-    return photoId;
+    if (photoId == null || photoId.toString().isEmpty) return null;
+    return photoId.toString();
   }
 
   Future<void> _logout() async {
@@ -67,278 +107,302 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  String _normalizeFrequency(String value) {
+    const allowed = {'none', '60', '600', '86400'};
+    return allowed.contains(value) ? value : 'none';
+  }
+
+  Future<void> _updateProactiveFrequency(String value) async {
+    final userId = _userId;
+    if (userId == null || _isSavingFrequency) return;
+    setState(() {
+      _proactiveFrequency = value;
+      _isSavingFrequency = true;
+    });
+    try {
+      await _matchmakingService.updateSettings(
+        userId: userId,
+        proactiveFrequency: value,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('AI 關心頻率已更新。')));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('更新失敗：$e')));
+      }
+    } finally {
+      if (mounted) setState(() => _isSavingFrequency = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-
     return Scaffold(
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : Stack(
-              children: [
-                // Top Light Purple Background
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  height: 220,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: colorScheme.primary.withOpacity(0.5),
-                    ),
-                  ),
+      extendBodyBehindAppBar: true,
+      body: DreamyBackground(
+        child: _isLoading
+            ? const Center(child: TypingIndicator(label: '正在讀取你的設定'))
+            : SafeArea(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
+                  children: [
+                    _buildProfileCard(),
+                    const SizedBox(height: 18),
+                    _buildSettingsGroup(),
+                    const SizedBox(height: 18),
+                    _buildLogoutButton(),
+                  ],
                 ),
-                // Main Scrollable Content
-                SafeArea(
-                  child: SingleChildScrollView(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        const SizedBox(height: 50),
-                        // Avatar Overlapping Background
-                        _buildMainProfileAvatar(colorScheme),
-                        const SizedBox(height: 12),
-                        // Name and Edit Icon
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Text(
-                              _userData?['name'] ?? '未設定',
-                              style: theme.textTheme.headlineSmall?.copyWith(
-                                fontWeight: FontWeight.bold,
-                                color: colorScheme.onSurface,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            GestureDetector(
-                              onTap: () => Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (context) => ProfileEditPage(
-                                    userData: _userData,
-                                    userId: _userId,
-                                    onProfileUpdated: _loadUserData,
-                                  ),
-                                ),
-                              ),
-                              child: Icon(Icons.edit, color: colorScheme.outline, size: 20),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 24),
-                        // Bio Card
-                        _buildBioCard(theme, colorScheme),
-                        const SizedBox(height: 16),
-                        // Keywords Card
-                        _buildKeywordsCard(theme, colorScheme),
-                        const SizedBox(height: 32),
-                        // Settings List (Switches)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 24.0),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              _buildSettingsSwitchRow('AI輔助', true, (v) {}, colorScheme),
-                              const Divider(height: 1, thickness: 1),
-                              _buildSettingsSwitchRow('闇黑模式', false, (v) {}, colorScheme),
-                              const Divider(height: 1, thickness: 1),
-                              _buildSettingsActionRow('通知', () {}, colorScheme),
-                              const Divider(height: 1, thickness: 1),
-                              _buildSettingsActionRow('...', () {}, colorScheme),
-                              const Divider(height: 1, thickness: 1),
-                              const SizedBox(height: 16),
-                              // Topic Selection
-                              ListTile(
-                                leading: Icon(Icons.palette, color: colorScheme.primary),
-                                title: const Text('主題選擇'),
-                                trailing: const Icon(Icons.arrow_forward_ios, size: 16),
-                                onTap: () => Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (context) => const ThemeSelectionPage(),
-                                  ),
-                                ),
-                              ),
-                              // Logout
-                              ListTile(
-                                leading: const Icon(Icons.logout, color: Colors.red),
-                                title: const Text('登出', style: TextStyle(color: Colors.red)),
-                                onTap: _logout,
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 40),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-    );
-  }
-
-  Widget _buildMainProfileAvatar(ColorScheme colorScheme) {
-    final photoId = _getPhotoId();
-    
-    return Container(
-      width: 130,
-      height: 130,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: Colors.white,
-        border: Border.all(color: Colors.white, width: 4),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.1),
-            blurRadius: 10,
-            spreadRadius: 2,
-          ),
-        ],
-      ),
-      child: ClipOval(
-        child: photoId != null
-            ? FutureBuilder<List<int>>(
-                future: _authService.getProfilePhotoBytes(photoId),
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState == ConnectionState.waiting) {
-                    return Container(
-                      color: colorScheme.primaryContainer,
-                      child: const Center(child: CircularProgressIndicator()),
-                    );
-                  }
-                  if (snapshot.hasError || !snapshot.hasData) {
-                    return Icon(Icons.person, size: 60, color: colorScheme.primary);
-                  }
-                  return Image.memory(
-                    Uint8List.fromList(snapshot.data!),
-                    fit: BoxFit.cover,
-                    width: 130,
-                    height: 130,
-                  );
-                },
-              )
-            : Icon(Icons.person, size: 60, color: colorScheme.primary),
+              ),
       ),
     );
   }
 
-  Widget _buildBioCard(ThemeData theme, ColorScheme colorScheme) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 24.0),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: colorScheme.primary.withOpacity(0.5)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+  Widget _buildProfileCard() {
+    return GlassCard(
+      radius: 28,
+      padding: const EdgeInsets.all(20),
+      child: Row(
+        children: [
+          _buildMainProfileAvatar(),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '自介',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
+                  _userData?['name']?.toString().isNotEmpty == true
+                      ? _userData!['name'].toString()
+                      : '還沒命名的你',
+                  style: Theme.of(context).textTheme.headlineSmall,
                 ),
-                Icon(Icons.edit, color: colorScheme.outline, size: 20),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    VibeTag(
+                      _userData?['region']?.toString().isNotEmpty == true
+                          ? _userData!['region'].toString()
+                          : '還沒選地區',
+                    ),
+                    VibeTag(_frequencyLabel(_proactiveFrequency)),
+                  ],
+                ),
               ],
             ),
-            const SizedBox(height: 16),
-            Center(
-              child: Text(
-                _userData?['userinfo'] ?? '尚未填寫自介...',
-                style: theme.textTheme.bodyLarge?.copyWith(
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildKeywordsCard(ThemeData theme, ColorScheme colorScheme) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 24.0),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: colorScheme.primary.withOpacity(0.5)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '配對關鍵字',
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Center(
-              child: Text(
-                _userData?['match_keywords'] ?? '愛交朋友/外向/...',
-                style: theme.textTheme.bodyLarge?.copyWith(
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSettingsSwitchRow(String title, bool value, Function(bool) onChanged, ColorScheme colorScheme) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8.0),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
-          ),
-          Switch(
-            value: value,
-            onChanged: onChanged,
-            activeColor: colorScheme.primary,
-            activeTrackColor: colorScheme.primary.withOpacity(0.2),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildSettingsActionRow(String title, VoidCallback onTap, ColorScheme colorScheme) {
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 16.0),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.start,
-          children: [
-            Text(
-              title,
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
+  Widget _buildSettingsGroup() {
+    return GlassCard(
+      radius: 28,
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Column(
+        children: [
+          _settingTile(
+            icon: Icons.person_outline,
+            title: '編輯個人資料',
+            subtitle: '讓 AI 看見更立體的你',
+            trailing: const Icon(
+              Icons.chevron_right,
+              color: DreamyColors.textMuted,
             ),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => ProfileEditPage(
+                  userData: _userData,
+                  userId: _userId,
+                  onProfileUpdated: _loadUserData,
+                ),
+              ),
+            ),
+          ),
+          _settingTile(
+            icon: Icons.notifications_active_outlined,
+            title: 'AI 主動關心',
+            subtitle: 'AI 主動關心：${_frequencyLabel(_proactiveFrequency)}',
+            trailing: _isSavingFrequency
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value: _proactiveFrequency,
+                      dropdownColor: DreamyColors.indigo,
+                      style: const TextStyle(color: DreamyColors.textPrimary),
+                      items: const [
+                        DropdownMenuItem(value: 'none', child: Text('已暫停')),
+                        DropdownMenuItem(value: '60', child: Text('1 分鐘')),
+                        DropdownMenuItem(value: '600', child: Text('10 分鐘')),
+                        DropdownMenuItem(value: '86400', child: Text('每天')),
+                      ],
+                      onChanged: (value) {
+                        if (value != null) _updateProactiveFrequency(value);
+                      },
+                    ),
+                  ),
+          ),
+          _settingTile(
+            icon: Icons.smart_toy_outlined,
+            title: 'AI 戀愛顧問',
+            subtitle: '保持開啟，讓推薦更有情緒脈絡',
+            trailing: Switch(
+              value: true,
+              onChanged: (_) {},
+              activeThumbColor: DreamyColors.accent,
+              activeTrackColor: DreamyColors.primary.withValues(alpha: 0.36),
+            ),
+          ),
+          _settingTile(
+            icon: Icons.palette_outlined,
+            title: '選擇主題',
+            subtitle: '切換不同的深夜氛圍',
+            trailing: const Icon(
+              Icons.chevron_right,
+              color: DreamyColors.textMuted,
+            ),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => const ThemeSelectionPage(),
+              ),
+            ),
+          ),
+          _settingTile(
+            icon: Icons.warning_amber_outlined,
+            title: '安全與隱私',
+            subtitle: '管理帳號與互動安全',
+            trailing: const Icon(
+              Icons.chevron_right,
+              color: DreamyColors.textMuted,
+            ),
+            onTap: () {},
+          ),
+          _settingTile(
+            icon: Icons.help_outline,
+            title: '使用說明',
+            subtitle: '了解 AI 如何校準推薦',
+            trailing: const Icon(
+              Icons.chevron_right,
+              color: DreamyColors.textMuted,
+            ),
+            onTap: () {},
+          ),
+          _settingTile(
+            icon: Icons.info_outline,
+            title: '關於 App',
+            subtitle: 'AI 深夜配對',
+            onTap: () {},
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _settingTile({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    Widget? trailing,
+    VoidCallback? onTap,
+  }) {
+    return PressableScale(
+      onTap: onTap,
+      pressedScale: 0.98,
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.055),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+        ),
+        child: Row(
+          children: [
+            GlowAvatar(
+              size: 38,
+              fallbackIcon: icon,
+              glowColor: DreamyColors.primary,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: Theme.of(context).textTheme.titleSmall),
+                  const SizedBox(height: 3),
+                  Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
+                ],
+              ),
+            ),
+            ?trailing,
           ],
         ),
       ),
     );
+  }
+
+  Widget _buildLogoutButton() {
+    return GlowButton(
+      onPressed: _logout,
+      outlined: true,
+      icon: Icons.logout,
+      child: const Text('登出', style: TextStyle(color: Color(0xFFFF9BAE))),
+    );
+  }
+
+  Widget _buildMainProfileAvatar() {
+    final photoId = _getPhotoId();
+    if (photoId == null) {
+      return const GlowAvatar(size: 92, fallbackIcon: Icons.person);
+    }
+    return FutureBuilder<List<int>>(
+      future: _authService.getProfilePhotoBytes(photoId),
+      builder: (context, snapshot) {
+        if (snapshot.hasData) {
+          return GlowAvatar(
+            size: 92,
+            image: MemoryImage(Uint8List.fromList(snapshot.data!)),
+          );
+        }
+        return const GlowAvatar(size: 92, fallbackIcon: Icons.person);
+      },
+    );
+  }
+
+  String _frequencyLabel(String value) {
+    switch (value) {
+      case '60':
+        return '每 1 分鐘';
+      case '600':
+        return '每 10 分鐘';
+      case '86400':
+        return '每天';
+      case 'none':
+      default:
+        return '已暫停';
+    }
+  }
+
+  @override
+  void dispose() {
+    _matchmakingService.dispose();
+    super.dispose();
   }
 }
 
-/// 個人資料編輯頁面
 class ProfileEditPage extends StatefulWidget {
   final Map<String, dynamic>? userData;
   final String? userId;
@@ -367,25 +431,26 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   late final TextEditingController _userinfoController;
   String? _selectedRegion;
 
-  final List<String> _taiwanCities = [
-    '台北市', '新北市', '桃園市', '台中市', '台南市', '高雄市',
-    '基隆市', '新竹市', '嘉義市', '新竹縣', '苗栗縣', '彰化縣',
-    '南投縣', '雲林縣', '嘉義縣', '屏東縣', '宜蘭縣', '花蓮縣',
-    '台東縣', '澎湖縣', '金門縣', '連江縣',
-  ];
-
   @override
   void initState() {
     super.initState();
-    _nameController = TextEditingController(text: widget.userData?['name'] ?? '');
-    _phoneController = TextEditingController(text: widget.userData?['phone'] ?? '');
-    _ageController = TextEditingController(text: widget.userData?['age']?.toString() ?? '');
-    _userinfoController = TextEditingController(text: widget.userData?['userinfo'] ?? '');
+    _nameController = TextEditingController(
+      text: widget.userData?['name'] ?? '',
+    );
+    _phoneController = TextEditingController(
+      text: widget.userData?['phone'] ?? '',
+    );
+    _ageController = TextEditingController(
+      text: widget.userData?['age']?.toString() ?? '',
+    );
+    _userinfoController = TextEditingController(
+      text: widget.userData?['userinfo'] ?? '',
+    );
     _selectedRegion = widget.userData?['region'];
   }
 
   Future<void> _pickImage() async {
-    final XFile? pickedFile = await _picker.pickImage(
+    final pickedFile = await _picker.pickImage(
       source: ImageSource.gallery,
       maxWidth: 800,
       maxHeight: 800,
@@ -399,13 +464,15 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
 
   Future<void> _saveProfile() async {
     if (widget.userId == null) return;
-
     if (mounted) setState(() => _isLoading = true);
-    
+
     try {
       String? photoId = widget.userData?['photo_id'];
       if (_newProfileImage != null) {
-        final file = await _authService.uploadProfilePhoto(widget.userId!, _newProfileImage!.path);
+        final file = await _authService.uploadProfilePhoto(
+          widget.userId!,
+          _newProfileImage!.path,
+        );
         photoId = file.$id;
       }
 
@@ -424,15 +491,15 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
       if (mounted) {
         widget.onProfileUpdated();
         Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('資料已更新')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('個人資料已更新。')));
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('更新失敗: $e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('更新失敗：$e')));
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
@@ -441,171 +508,143 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('編輯個人資料'),
-        actions: [
-          TextButton(
-            onPressed: _isLoading ? null : _saveProfile,
-            child: _isLoading
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Text('儲存'),
-          ),
-        ],
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          children: [
-            // 大頭貼編輯
-            Center(
-              child: Stack(
+      extendBodyBehindAppBar: true,
+      appBar: AppBar(title: const Text('編輯個人資料')),
+      body: DreamyBackground(
+        child: SafeArea(
+          child: Stack(
+            children: [
+              ListView(
+                padding: const EdgeInsets.fromLTRB(16, 76, 16, 104),
                 children: [
-                  Container(
-                    width: 120,
-                    height: 120,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(color: colorScheme.primary.withOpacity(0.3), width: 3),
-                    ),
-                    child: ClipOval(
-                      child: _newProfileImage != null
-                          ? Image.file(_newProfileImage!, fit: BoxFit.cover)
-                          : _buildNetworkImage(),
+                  Center(
+                    child: Stack(
+                      children: [
+                        PressableScale(
+                          onTap: _pickImage,
+                          child: _buildEditableAvatar(),
+                        ),
+                        Positioned(
+                          bottom: 0,
+                          right: 0,
+                          child: GlowButton(
+                            onPressed: _pickImage,
+                            height: 44,
+                            radius: 22,
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            child: const Icon(Icons.camera_alt, size: 20),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  Positioned(
-                    bottom: 0,
-                    right: 0,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: colorScheme.primary,
-                        shape: BoxShape.circle,
-                      ),
-                      child: IconButton(
-                        icon: const Icon(Icons.camera_alt, color: Colors.white),
-                        onPressed: _pickImage,
-                      ),
+                  const SizedBox(height: 28),
+                  GlassCard(
+                    radius: 28,
+                    child: Column(
+                      children: [
+                        AnimatedInputField(
+                          controller: _nameController,
+                          label: '暱稱',
+                          prefixIcon: Icons.person_outline,
+                        ),
+                        const SizedBox(height: 16),
+                        AnimatedInputField(
+                          controller: _phoneController,
+                          label: '電話',
+                          prefixIcon: Icons.phone_outlined,
+                          keyboardType: TextInputType.phone,
+                        ),
+                        const SizedBox(height: 16),
+                        AnimatedInputField(
+                          controller: _ageController,
+                          label: '年齡',
+                          prefixIcon: Icons.cake_outlined,
+                          keyboardType: TextInputType.number,
+                        ),
+                        const SizedBox(height: 16),
+                        _buildRegionDropdown(),
+                        const SizedBox(height: 16),
+                        AnimatedInputField(
+                          controller: _userinfoController,
+                          label: '自介',
+                          hint: '寫一點只有懂你的人才會懂的事',
+                          prefixIcon: Icons.description_outlined,
+                          maxLines: 5,
+                          maxLength: 500,
+                        ),
+                      ],
                     ),
                   ),
                 ],
               ),
-            ),
-            const SizedBox(height: 32),
-            // 表單
-            AnimatedInputField(
-              controller: _nameController,
-              label: '姓名',
-              prefixIcon: Icons.person,
-            ),
-            const SizedBox(height: 16),
-            AnimatedInputField(
-              controller: _phoneController,
-              label: '電話',
-              prefixIcon: Icons.phone,
-              keyboardType: TextInputType.phone,
-            ),
-            const SizedBox(height: 16),
-            AnimatedInputField(
-              controller: _ageController,
-              label: '年齡',
-              prefixIcon: Icons.cake,
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 16),
-            _buildRegionDropdown(theme, colorScheme),
-            const SizedBox(height: 16),
-            AnimatedInputField(
-              controller: _userinfoController,
-              label: '自介 (最多500字)',
-              prefixIcon: Icons.description,
-              maxLines: 5,
-              maxLength: 500,
-            ),
-            const SizedBox(height: 32),
-            GradientButton(
-              onPressed: _isLoading ? null : _saveProfile,
-              child: _isLoading
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    )
-                  : const Text(
-                      '儲存修改',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white,
-                      ),
-                    ),
-            ),
-            const SizedBox(height: 40),
-          ],
+              Positioned(
+                left: 16,
+                right: 16,
+                bottom: 12,
+                child: SafeArea(
+                  top: false,
+                  child: GlowButton(
+                    onPressed: _isLoading ? null : _saveProfile,
+                    child: _isLoading
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Text('儲存更新'),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildNetworkImage() {
-    final photoId = widget.userData?['photo_id'];
-    if (photoId == null || photoId.isEmpty) {
-      return Container(
-        color: Theme.of(context).colorScheme.primaryContainer,
-        child: Icon(Icons.person, size: 50, color: Theme.of(context).colorScheme.primary),
+  Widget _buildEditableAvatar() {
+    if (_newProfileImage != null) {
+      return GlowAvatar(
+        size: 124,
+        child: Image.file(_newProfileImage!, fit: BoxFit.cover),
       );
     }
-    
+    final photoId = widget.userData?['photo_id'];
+    if (photoId == null || photoId.toString().isEmpty) {
+      return const GlowAvatar(size: 124, fallbackIcon: Icons.person);
+    }
     return FutureBuilder<List<int>>(
-      future: _authService.getProfilePhotoBytes(photoId),
+      future: _authService.getProfilePhotoBytes(photoId.toString()),
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return Container(
-            color: Theme.of(context).colorScheme.primaryContainer,
-            child: const Center(child: CircularProgressIndicator()),
+        if (snapshot.hasData) {
+          return GlowAvatar(
+            size: 124,
+            image: MemoryImage(Uint8List.fromList(snapshot.data!)),
           );
         }
-        if (snapshot.hasError || !snapshot.hasData) {
-          return Container(
-            color: Theme.of(context).colorScheme.primaryContainer,
-            child: Icon(Icons.person, size: 50, color: Theme.of(context).colorScheme.primary),
-          );
-        }
-        return Image.memory(
-          Uint8List.fromList(snapshot.data!),
-          fit: BoxFit.cover,
-          width: 120,
-          height: 120,
-        );
+        return const GlowAvatar(size: 124, fallbackIcon: Icons.person);
       },
     );
   }
 
-  Widget _buildRegionDropdown(ThemeData theme, ColorScheme colorScheme) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: colorScheme.outline.withOpacity(0.3)),
+  Widget _buildRegionDropdown() {
+    return DropdownButtonFormField<String>(
+      initialValue: _selectedRegion,
+      dropdownColor: DreamyColors.indigo,
+      style: const TextStyle(color: DreamyColors.textPrimary),
+      decoration: const InputDecoration(
+        labelText: '地區',
+        prefixIcon: Icon(Icons.location_on_outlined),
       ),
-      child: DropdownButtonFormField<String>(
-        value: _selectedRegion,
-        decoration: InputDecoration(
-          labelText: '地區',
-          prefixIcon: Icon(Icons.location_on, color: colorScheme.outline),
-          border: InputBorder.none,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
-        ),
-        items: _taiwanCities.map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(),
-        onChanged: (v) => setState(() => _selectedRegion = v),
-      ),
+      items: _taiwanCities
+          .map((v) => DropdownMenuItem(value: v, child: Text(v)))
+          .toList(),
+      onChanged: (v) => setState(() => _selectedRegion = v),
     );
   }
 
@@ -619,83 +658,105 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   }
 }
 
-/// 主題選擇頁面
 class ThemeSelectionPage extends StatelessWidget {
   const ThemeSelectionPage({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
     final themeProvider = Provider.of<ThemeProvider>(context);
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('選擇主題'),
-      ),
-      body: ListView.builder(
-        padding: const EdgeInsets.all(16.0),
-        itemCount: ThemeType.values.length,
-        itemBuilder: (context, index) {
-          final type = ThemeType.values[index];
-          final isSelected = themeProvider.currentTheme == type;
-          final previewColors = AppTheme.getThemePreviewColors(type);
-          final themeName = themeNames[type] ?? '未知主題';
+      extendBodyBehindAppBar: true,
+      appBar: AppBar(title: const Text('選擇主題')),
+      body: DreamyBackground(
+        child: SafeArea(
+          child: ListView.builder(
+            padding: const EdgeInsets.fromLTRB(16, 76, 16, 28),
+            itemCount: ThemeType.values.length,
+            itemBuilder: (context, index) {
+              final type = ThemeType.values[index];
+              final isSelected = themeProvider.currentTheme == type;
+              final previewColors = AppTheme.getThemePreviewColors(type);
+              final themeName = themeNames[type] ?? '主題';
 
-          return Card(
-            elevation: isSelected ? 8 : 2,
-            margin: const EdgeInsets.only(bottom: 16),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-              side: isSelected
-                  ? BorderSide(color: colorScheme.primary, width: 3)
-                  : BorderSide.none,
-            ),
-            child: InkWell(
-              onTap: () => themeProvider.setTheme(type),
-              borderRadius: BorderRadius.circular(16),
-              child: Padding(
-                padding: const EdgeInsets.all(16.0),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 80,
-                      height: 80,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(12),
-                        gradient: LinearGradient(colors: previewColors),
-                      ),
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 260),
+                  curve: Curves.easeOutCubic,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(28),
+                    boxShadow: isSelected
+                        ? [
+                            BoxShadow(
+                              color: DreamyColors.primary.withValues(
+                                alpha: 0.38,
+                              ),
+                              blurRadius: 28,
+                              offset: const Offset(0, 12),
+                            ),
+                          ]
+                        : null,
+                  ),
+                  child: GlassCard(
+                    radius: 28,
+                    border: Border.all(
+                      color: isSelected
+                          ? DreamyColors.accent.withValues(alpha: 0.42)
+                          : Colors.white.withValues(alpha: 0.08),
+                      width: isSelected ? 1.6 : 1,
                     ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            themeName,
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.bold,
-                              color: isSelected ? colorScheme.primary : null,
+                    onTap: () => themeProvider.setTheme(type),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 96,
+                          height: 74,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(20),
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: previewColors,
                             ),
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            _getThemeDescription(type),
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: Colors.grey.shade600,
-                            ),
+                          child: Icon(
+                            AppTheme.getThemeIcon(type),
+                            color: Colors.white,
+                            size: 34,
                           ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                themeName,
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                _getThemeDescription(type),
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (isSelected)
+                          const Icon(
+                            Icons.check_circle,
+                            color: DreamyColors.accent,
+                            size: 30,
+                          ),
+                      ],
                     ),
-                    if (isSelected)
-                      Icon(Icons.check_circle, color: colorScheme.primary, size: 32),
-                  ],
+                  ),
                 ),
-              ),
-            ),
-          );
-        },
+              );
+            },
+          ),
+        ),
       ),
     );
   }
@@ -703,21 +764,21 @@ class ThemeSelectionPage extends StatelessWidget {
   String _getThemeDescription(ThemeType type) {
     switch (type) {
       case ThemeType.dreamyPurple:
-        return '夢幻紫羅蘭色調，浪漫優雅';
+        return '深紫、霧粉、AI 配對的主視覺。';
       case ThemeType.coralOrange:
-        return '珊瑚暖橘色調，活力溫暖';
+        return '保留深夜底色，加入暖橘霓虹感。';
       case ThemeType.sageGreen:
-        return '鼠尾草綠搭配奶油白，清新自然';
+        return '安靜、柔和，像夜裡的一口深呼吸。';
       case ThemeType.midnightBlue:
-        return '午夜深藍配星砂金，沉穩高貴';
+        return '更冷、更理性，適合藍紫星空氛圍。';
       case ThemeType.sakuraPink:
-        return '浪漫櫻花粉色，甜美動人';
+        return '霧粉光暈更重，情緒感更柔軟。';
       case ThemeType.oceanBreeze:
-        return '清爽海洋微風，寧靜舒適';
+        return '藍光與海風感，適合清爽深夜。';
       case ThemeType.mintGreen:
-        return '清新薄荷綠，充滿活力';
+        return '薄荷微光，乾淨但不失神秘感。';
       case ThemeType.sunsetGold:
-        return '溫暖夕陽金色，奢華質感';
+        return '日落金點綴，讓夜色多一點溫度。';
     }
   }
 }

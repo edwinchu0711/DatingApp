@@ -1,0 +1,687 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../services/auth_service.dart';
+import '../services/matchmaking_api_service.dart';
+import '../widgets/custom_widgets.dart';
+import 'main_page.dart';
+
+class PersonalityChatPage extends StatefulWidget {
+  final bool forceOnboarding;
+  final String? initialInterest;
+
+  const PersonalityChatPage({
+    super.key,
+    this.forceOnboarding = false,
+    this.initialInterest,
+  });
+
+  @override
+  State<PersonalityChatPage> createState() => _PersonalityChatPageState();
+}
+
+class _PersonalityChatPageState extends State<PersonalityChatPage> {
+  final AuthService _authService = AuthService();
+  final MatchmakingApiService _apiService = MatchmakingApiService();
+  final TextEditingController _controller = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
+  final List<_PersonalityMessage> _messages = [];
+
+  String? _userId;
+  bool _isLoading = true;
+  bool _isSending = false;
+  bool _isComplete = false;
+  bool _hasShownBigFiveCompletion = false;
+  String? _interest;
+  String _chatState = 'big_five';
+
+  @override
+  void initState() {
+    super.initState();
+    _initialize();
+  }
+
+  Future<void> _initialize() async {
+    final user = await _authService.getCurrentUser();
+    if (!mounted) return;
+    if (user == null) {
+      setState(() => _isLoading = false);
+      _showError('需要先登入，AI 才能幫你建立個性分析。');
+      return;
+    }
+    _userId = user.$id;
+    try {
+      final interest = await _resolveInterest(user.$id);
+      final analysis = await _apiService.getMatchingAnalysis(user.$id);
+      final chatState = !widget.forceOnboarding && analysis.isBigFiveComplete
+          ? 'deep_profile'
+          : 'big_five';
+      final messages = await _loadMessagesIfAvailable(user.$id, chatState);
+      if (!mounted) return;
+      setState(() {
+        _chatState = chatState;
+        _isComplete = analysis.isBigFiveComplete;
+        _interest = interest;
+        _messages.addAll(
+          messages.map(
+            (message) => _PersonalityMessage(
+              text: _softenAiCopy(message.content),
+              isMe: message.senderId == user.$id,
+            ),
+          ),
+        );
+        if (_messages.isEmpty) {
+          _messages.add(_PersonalityMessage(text: _openingLine, isMe: false));
+        }
+        _isLoading = false;
+      });
+      _scrollToEnd();
+      await _startFromInterestIfNeeded(user.$id);
+      await _startDeepProfileIfNeeded(user.$id);
+      await _addDeepProfileFollowUpIfNeeded(user.$id);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+      _showError(e.toString());
+    }
+  }
+
+  Future<List<ApiChatMessage>> _loadMessagesIfAvailable(
+    String userId,
+    String chatState,
+  ) async {
+    try {
+      final messages = await _apiService.getPersonalityMessages(
+        userId,
+        state: chatState,
+      );
+      if (messages.isNotEmpty) {
+        await _saveLocalMessages(
+          userId,
+          chatState,
+          messages
+              .map(
+                (message) => _PersonalityMessage(
+                  text: _softenAiCopy(message.content),
+                  isMe: message.senderId == userId,
+                ),
+              )
+              .toList(),
+        );
+      }
+      return messages;
+    } catch (e) {
+      debugPrint('Personality chat history unavailable: $e');
+      final localMessages = await _loadLocalMessages(userId, chatState);
+      return localMessages
+          .map(
+            (message) => ApiChatMessage(
+              senderId: message.isMe ? userId : '${chatState}_assistant',
+              content: message.text,
+            ),
+          )
+          .toList();
+    }
+  }
+
+  Future<void> _saveLocalMessages(
+    String userId,
+    String chatState,
+    List<_PersonalityMessage> messages,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final data = messages
+        .map((message) => {'text': message.text, 'isMe': message.isMe})
+        .toList();
+    await prefs.setString(
+      _localHistoryKey(userId, chatState),
+      jsonEncode(data),
+    );
+  }
+
+  Future<List<_PersonalityMessage>> _loadLocalMessages(
+    String userId,
+    String chatState,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_localHistoryKey(userId, chatState));
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map(
+            (item) => _PersonalityMessage(
+              text: item['text']?.toString() ?? '',
+              isMe: item['isMe'] == true,
+            ),
+          )
+          .where((message) => message.text.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  String _localHistoryKey(String userId, String chatState) {
+    return 'personality_chat_history_${userId}_$chatState';
+  }
+
+  Future<String?> _resolveInterest(String userId) async {
+    final interest = widget.initialInterest?.trim();
+    if (interest != null && interest.isNotEmpty) return interest;
+
+    try {
+      final profile = await _authService.getUserProfile(userId);
+      final profileInterest = profile.data['interest']?.toString().trim();
+      return profileInterest?.isNotEmpty == true ? profileInterest : null;
+    } catch (e) {
+      debugPrint('Unable to load profile interest: $e');
+      return null;
+    }
+  }
+
+  Future<void> _startFromInterestIfNeeded(String userId) async {
+    if (_chatState != 'big_five') return;
+    final interest = _interest?.trim();
+    if (interest == null || interest.isEmpty) return;
+    final hasUserMessage = _messages.any((message) => message.isMe);
+    if (hasUserMessage || _isSending) return;
+
+    await _sendPersonalityMessage(
+      overrideText: '我最近在意的是「$interest」。請用像朋友聊天的方式，幫我從 Big Five 開始建立個性分析。',
+      initialInterest: interest,
+      showUserMessage: false,
+    );
+  }
+
+  Future<void> _startDeepProfileIfNeeded(
+    String userId, {
+    bool force = false,
+  }) async {
+    if (_chatState != 'deep_profile') return;
+    final hasMessages = _messages.any((message) => message.isMe);
+    if ((!force && hasMessages) || _isSending) return;
+
+    await _sendPersonalityMessage(
+      overrideText:
+          '我們用更像朋友的方式聊聊深層偏好。請主動問我一個具體、好回答的問題，幫我更新 deep profile，回覆最後一定要用問句收尾。',
+      showUserMessage: false,
+    );
+  }
+
+  Future<void> _addDeepProfileFollowUpIfNeeded(String userId) async {
+    if (_chatState != 'deep_profile' || _isSending || _messages.isEmpty) {
+      return;
+    }
+    final last = _messages.last;
+    if (last.isMe || !_looksLikeQuestion(last.text)) {
+      setState(() {
+        _messages.add(
+          const _PersonalityMessage(
+            text: '我想再多懂你一點。最近有沒有哪個瞬間，讓你覺得「這就是我想要的相處方式」？',
+            isMe: false,
+          ),
+        );
+      });
+      await _saveLocalMessages(userId, _chatState, _messages);
+      _scrollToEnd();
+    }
+  }
+
+  Future<void> _sendCurrentMessage() async {
+    await _sendPersonalityMessage();
+  }
+
+  Future<void> _sendPersonalityMessage({
+    String? overrideText,
+    String? initialInterest,
+    bool showUserMessage = true,
+  }) async {
+    final userId = _userId;
+    final text = overrideText ?? _controller.text.trim();
+    if (userId == null || text.isEmpty || _isSending) return;
+    if (overrideText == null) _controller.clear();
+    setState(() {
+      if (showUserMessage) {
+        _messages.add(_PersonalityMessage(text: text, isMe: true));
+      }
+      _isSending = true;
+    });
+    _scrollToEnd();
+    try {
+      final response = await _apiService.sendPersonalityMessage(
+        userId: userId,
+        message: text,
+        initialInterest: initialInterest,
+        state: _chatState,
+      );
+      if (!mounted) return;
+      await _appendAiReplyTyping(_softenAiCopy(response.reply));
+      if (_chatState == 'deep_profile' && !_looksLikeQuestion(response.reply)) {
+        await _appendAiReplyTyping('我想接著問一個比較具體的：在一段關係裡，什麼樣的小事會讓你覺得很被理解？');
+      }
+      if (!mounted) return;
+      setState(() => _isComplete = response.isComplete);
+      await _saveLocalMessages(userId, _chatState, _messages);
+      if (!mounted) return;
+      final completedBigFive = response.isComplete && _chatState == 'big_five';
+      if (completedBigFive) {
+        if (widget.forceOnboarding) {
+          await _showBigFiveCompleteDialog();
+        } else {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('謝謝你，讓我們又更了解你一點。')));
+        }
+      }
+      _scrollToEnd();
+    } catch (e) {
+      if (mounted) _showError(e.toString());
+    } finally {
+      if (mounted) setState(() => _isSending = false);
+    }
+  }
+
+  Future<void> _showBigFiveCompleteDialog() async {
+    if (_hasShownBigFiveCompletion || !mounted) return;
+    _hasShownBigFiveCompletion = true;
+
+    final action = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('你的第一版個性分析完成了'),
+          content: const Text('AI 已經抓到你的基本偏好。你可以繼續聊深一點，或先回到配對頁看看。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, 'deep_profile'),
+              child: const Text('繼續讓 AI 更懂我'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(dialogContext, 'main'),
+              child: const Text('回到配對頁'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (!mounted) return;
+    if (action == 'main') {
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (context) => const MainPage()),
+        (route) => false,
+      );
+      return;
+    }
+
+    setState(() {
+      _chatState = 'deep_profile';
+      _isComplete = true;
+      _isSending = false;
+      _messages.clear();
+      _messages.add(
+        const _PersonalityMessage(
+          text: '好，我們往更深一點聊。不用像填問卷，說一個你真的會被打動的瞬間就好。',
+          isMe: false,
+        ),
+      );
+    });
+    await _startDeepProfileIfNeeded(_userId!, force: true);
+  }
+
+  Future<void> _appendAiReplyTyping(String text) async {
+    setState(
+      () => _messages.add(const _PersonalityMessage(text: '', isMe: false)),
+    );
+    final index = _messages.length - 1;
+    final buffer = StringBuffer();
+    for (final rune in text.runes) {
+      if (!mounted) return;
+      buffer.write(String.fromCharCode(rune));
+      setState(() {
+        _messages[index] = _PersonalityMessage(
+          text: buffer.toString(),
+          isMe: false,
+        );
+      });
+      _scrollToEnd();
+      await Future<void>.delayed(const Duration(milliseconds: 18));
+    }
+  }
+
+  String get _openingLine {
+    if (_chatState == 'deep_profile') {
+      return '我想更懂你一點。那種讓你突然覺得「欸，生活其實還蠻值得」的瞬間，通常會是什麼？';
+    }
+    return '我們不用像填問卷。先跟我說說：你通常會被什麼樣的人、什麼樣的相處節奏吸引？';
+  }
+
+  String _softenAiCopy(String text) {
+    if (text.contains('感覺你是一位很懂得品味生活細節的人')) {
+      return '我感覺你不是那種隨便被打動的人。那種讓你突然覺得「欸，生活其實還蠻值得」的瞬間，通常會是什麼？';
+    }
+    return text
+        .replaceAll('問卷', '聊天')
+        .replaceAll('推薦理由', 'AI 覺得你們很適合聊聊')
+        .trim();
+  }
+
+  bool _looksLikeQuestion(String text) {
+    final trimmed = text.trim();
+    return trimmed.endsWith('?') ||
+        trimmed.endsWith('？') ||
+        trimmed.contains('嗎') ||
+        trimmed.contains('什麼') ||
+        trimmed.contains('哪') ||
+        trimmed.contains('怎麼');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final title = _chatState == 'deep_profile' ? '深夜 AI 對話' : '讓 AI 更懂你';
+    return PopScope(
+      canPop: !widget.forceOnboarding || _isComplete,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop && widget.forceOnboarding && !_isComplete) {
+          _showError('先完成第一版個性分析，AI 才能幫你配得更準。');
+        }
+      },
+      child: Scaffold(
+        extendBodyBehindAppBar: true,
+        appBar: PreferredSize(
+          preferredSize: const Size.fromHeight(78),
+          child: SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              child: GlassCard(
+                radius: 24,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                child: Row(
+                  children: [
+                    if (!widget.forceOnboarding || _isComplete)
+                      IconButton(
+                        icon: const Icon(Icons.arrow_back, color: Colors.white),
+                        onPressed: () => Navigator.pop(context),
+                      )
+                    else
+                      const SizedBox(width: 48),
+                    const GlowAvatar(
+                      size: 42,
+                      fallbackIcon: Icons.psychology_alt,
+                      glowColor: DreamyColors.primary,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            title,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          const Text(
+                            '像懂你的朋友，不像問卷',
+                            style: TextStyle(
+                              color: DreamyColors.textMuted,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        body: DreamyBackground(
+          child: Column(
+            children: [
+              const SizedBox(height: 92),
+              if (widget.forceOnboarding)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: GlassCard(
+                    radius: 20,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    child: Text(
+                      '完成這段對話後，AI 會開始替你調整推薦。',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                ),
+              Expanded(
+                child: _isLoading
+                    ? const Center(child: TypingIndicator(label: 'AI 正在讀取你的資料'))
+                    : ListView.builder(
+                        controller: _scrollController,
+                        padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
+                        itemCount: _messages.length + (_isSending ? 1 : 0),
+                        itemBuilder: (context, index) {
+                          if (index == _messages.length) {
+                            return const _ThinkingBubble();
+                          }
+                          final message = _messages[index];
+                          return _AnimatedBubble(
+                            text: message.text,
+                            isMe: message.isMe,
+                          );
+                        },
+                      ),
+              ),
+              _buildInputArea(),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInputArea() {
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.08),
+          border: Border(
+            top: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+          ),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _controller,
+                  enabled: !_isLoading && !_isSending,
+                  onSubmitted: (_) => _sendCurrentMessage(),
+                  minLines: 1,
+                  maxLines: 5,
+                  cursorColor: DreamyColors.accent,
+                  style: const TextStyle(color: DreamyColors.textPrimary),
+                  decoration: InputDecoration(
+                    hintText: '慢慢說，我在聽...',
+                    filled: true,
+                    fillColor: Colors.white.withValues(alpha: 0.09),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              GlowButton(
+                onPressed: _isSending ? null : _sendCurrentMessage,
+                height: 48,
+                radius: 24,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: const Icon(Icons.send_rounded, color: Colors.white),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _scrollToEnd() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scrollController.hasClients) return;
+      _scrollController.animateTo(
+        _scrollController.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 250),
+        curve: Curves.easeOut,
+      );
+    });
+  }
+
+  void _showError(String message) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _scrollController.dispose();
+    _apiService.dispose();
+    super.dispose();
+  }
+}
+
+class _AnimatedBubble extends StatelessWidget {
+  final String text;
+  final bool isMe;
+
+  const _AnimatedBubble({required this.text, required this.isMe});
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 8, end: 0),
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+      builder: (context, value, child) {
+        return Opacity(
+          opacity: (1 - value / 8).clamp(0, 1).toDouble(),
+          child: Transform.translate(offset: Offset(0, value), child: child),
+        );
+      },
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 18),
+        child: Row(
+          mainAxisAlignment: isMe
+              ? MainAxisAlignment.end
+              : MainAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            if (!isMe) ...[
+              const GlowAvatar(
+                size: 36,
+                fallbackIcon: Icons.auto_awesome,
+                glowColor: DreamyColors.accent,
+              ),
+              const SizedBox(width: 10),
+            ],
+            Flexible(
+              child: Container(
+                constraints: BoxConstraints(
+                  maxWidth: MediaQuery.of(context).size.width * 0.74,
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                decoration: BoxDecoration(
+                  gradient: isMe
+                      ? const LinearGradient(
+                          colors: [DreamyColors.primary, DreamyColors.hotPink],
+                        )
+                      : null,
+                  color: isMe ? null : Colors.white.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.only(
+                    topLeft: const Radius.circular(22),
+                    topRight: const Radius.circular(22),
+                    bottomLeft: Radius.circular(isMe ? 22 : 6),
+                    bottomRight: Radius.circular(isMe ? 6 : 22),
+                  ),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.12),
+                  ),
+                  boxShadow: isMe
+                      ? [
+                          BoxShadow(
+                            color: DreamyColors.primary.withValues(alpha: 0.28),
+                            blurRadius: 22,
+                            offset: const Offset(0, 10),
+                          ),
+                        ]
+                      : null,
+                ),
+                child: Text(
+                  text,
+                  style: const TextStyle(
+                    color: DreamyColors.textPrimary,
+                    fontSize: 16,
+                    height: 1.5,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ThinkingBubble extends StatelessWidget {
+  const _ThinkingBubble();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Padding(
+      padding: EdgeInsets.only(left: 46, bottom: 18),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: GlassCard(
+          padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          radius: 22,
+          child: TypingIndicator(label: 'AI 正在想怎麼更貼近你'),
+        ),
+      ),
+    );
+  }
+}
+
+class _PersonalityMessage {
+  final String text;
+  final bool isMe;
+
+  const _PersonalityMessage({required this.text, required this.isMe});
+}
