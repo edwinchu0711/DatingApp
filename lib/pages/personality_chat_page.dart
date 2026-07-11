@@ -385,7 +385,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
 
   @override
   Widget build(BuildContext context) {
-    final title = _chatState == 'deep_profile' ? '深夜 AI 對話' : '讓 AI 更懂你';
+    final title = _chatState == 'deep_profile' ? '深夜 AI 對話' : '讓阿月更懂你';
     return PopScope(
       canPop: !widget.forceOnboarding || _isComplete,
       onPopInvokedWithResult: (didPop, result) {
@@ -394,6 +394,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
         }
       },
       child: Scaffold(
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         extendBodyBehindAppBar: true,
         appBar: PreferredSize(
           preferredSize: const Size.fromHeight(78),
@@ -407,11 +408,30 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
                   horizontal: 10,
                   vertical: 8,
                 ),
+                color: DreamyColors.isLight(context)
+                    ? Colors.white.withValues(alpha: 0.9)
+                    : DreamyColors.surface2(context).withValues(alpha: 0.85),
+                blur: true,
+                border: Border.all(
+                  color: DreamyColors.textPrimaryColor(context).withValues(
+                    alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
+                  ),
+                  width: 0.5,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.06),
+                    blurRadius: 8,
+                  ),
+                ],
                 child: Row(
                   children: [
                     if (!widget.forceOnboarding || _isComplete)
                       IconButton(
-                        icon: const Icon(Icons.arrow_back, color: Colors.white),
+                        icon: Icon(
+                          Icons.arrow_back,
+                          color: DreamyColors.textPrimaryColor(context),
+                        ),
                         onPressed: () => Navigator.pop(context),
                       )
                     else
@@ -431,10 +451,10 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
                             title,
                             style: Theme.of(context).textTheme.titleMedium,
                           ),
-                          const Text(
+                          Text(
                             '像懂你的朋友，不像問卷',
                             style: TextStyle(
-                              color: DreamyColors.textMuted,
+                              color: DreamyColors.textSubColor(context),
                               fontSize: 12,
                             ),
                           ),
@@ -447,48 +467,46 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
             ),
           ),
         ),
-        body: DreamyBackground(
-          child: Column(
-            children: [
-              const SizedBox(height: 92),
-              if (widget.forceOnboarding)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: GlassCard(
-                    radius: 20,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
-                    ),
-                    child: Text(
-                      '完成這段對話後，AI 會開始替你調整推薦。',
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
+        body: Column(
+          children: [
+            const SizedBox(height: 92),
+            if (widget.forceOnboarding)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: GlassCard(
+                  radius: 20,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  child: Text(
+                    '完成這段對話後，AI 會開始替你調整推薦。',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ),
-              Expanded(
-                child: _isLoading
-                    ? const Center(child: TypingIndicator(label: 'AI 正在讀取你的資料'))
-                    : ListView.builder(
-                        controller: _scrollController,
-                        padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
-                        itemCount: _messages.length + (_isSending ? 1 : 0),
-                        itemBuilder: (context, index) {
-                          if (index == _messages.length) {
-                            return const _ThinkingBubble();
-                          }
-                          final message = _messages[index];
-                          return _AnimatedBubble(
-                            text: message.text,
-                            isMe: message.isMe,
-                          );
-                        },
-                      ),
               ),
-              _buildInputArea(),
-            ],
-          ),
+            Expanded(
+              child: _isLoading
+                  ? const Center(child: TypingIndicator(label: 'AI 正在讀取你的資料'))
+                  : ListView.builder(
+                      controller: _scrollController,
+                      padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
+                      itemCount: _messages.length + (_isSending ? 1 : 0),
+                      itemBuilder: (context, index) {
+                        if (index == _messages.length) {
+                          return const _ThinkingBubble();
+                        }
+                        final message = _messages[index];
+                        return _AnimatedBubble(
+                          text: message.text,
+                          isMe: message.isMe,
+                        );
+                      },
+                    ),
+            ),
+            _buildInputArea(),
+          ],
         ),
       ),
     );
@@ -500,10 +518,24 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
       child: Container(
         padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.08),
+          color: DreamyColors.isLight(context)
+              ? Colors.white.withValues(alpha: 0.95)
+              : DreamyColors.surface2(context).withValues(alpha: 0.9),
           border: Border(
-            top: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+            top: BorderSide(
+              color: DreamyColors.textPrimaryColor(
+                context,
+              ).withValues(alpha: DreamyColors.isLight(context) ? 0.08 : 0.15),
+              width: 0.5,
+            ),
           ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.08),
+              blurRadius: 12,
+              offset: const Offset(0, -2),
+            ),
+          ],
         ),
         child: SafeArea(
           top: false,
@@ -516,12 +548,19 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
                   onSubmitted: (_) => _sendCurrentMessage(),
                   minLines: 1,
                   maxLines: 5,
-                  cursorColor: DreamyColors.accent,
-                  style: const TextStyle(color: DreamyColors.textPrimary),
+                  cursorColor: DreamyColors.textPrimaryColor(context),
+                  style: TextStyle(
+                    color: DreamyColors.textPrimaryColor(context),
+                  ),
                   decoration: InputDecoration(
                     hintText: '慢慢說，我在聽...',
                     filled: true,
-                    fillColor: Colors.white.withValues(alpha: 0.09),
+                    fillColor: DreamyColors.surface2(context),
+                    hintStyle: TextStyle(
+                      color: DreamyColors.aiBubbleText(
+                        context,
+                      ).withValues(alpha: 0.3),
+                    ),
                     contentPadding: const EdgeInsets.symmetric(
                       horizontal: 16,
                       vertical: 12,
@@ -539,7 +578,10 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
                 height: 48,
                 radius: 24,
                 padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: const Icon(Icons.send_rounded, color: Colors.white),
+                child: Icon(
+                  Icons.send_rounded,
+                  color: DreamyColors.textPrimaryColor(context),
+                ),
               ),
             ],
           ),
@@ -618,12 +660,9 @@ class _AnimatedBubble extends StatelessWidget {
                   vertical: 12,
                 ),
                 decoration: BoxDecoration(
-                  gradient: isMe
-                      ? const LinearGradient(
-                          colors: [DreamyColors.primary, DreamyColors.hotPink],
-                        )
-                      : null,
-                  color: isMe ? null : Colors.white.withValues(alpha: 0.10),
+                  color: isMe
+                      ? DreamyColors.bubbleUser(context)
+                      : DreamyColors.bubbleAI(context),
                   borderRadius: BorderRadius.only(
                     topLeft: const Radius.circular(22),
                     topRight: const Radius.circular(22),
@@ -631,22 +670,25 @@ class _AnimatedBubble extends StatelessWidget {
                     bottomRight: Radius.circular(isMe ? 6 : 22),
                   ),
                   border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.12),
+                    color: DreamyColors.aiBubbleText(
+                      context,
+                    ).withValues(alpha: 0.08),
+                    width: 0.5,
                   ),
-                  boxShadow: isMe
-                      ? [
-                          BoxShadow(
-                            color: DreamyColors.primary.withValues(alpha: 0.28),
-                            blurRadius: 22,
-                            offset: const Offset(0, 10),
-                          ),
-                        ]
-                      : null,
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: isMe ? 0.04 : 0.08),
+                      blurRadius: isMe ? 0 : 4,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
                 ),
                 child: Text(
                   text,
-                  style: const TextStyle(
-                    color: DreamyColors.textPrimary,
+                  style: TextStyle(
+                    color: isMe
+                        ? DreamyColors.userBubbleText(context)
+                        : DreamyColors.aiBubbleText(context),
                     fontSize: 16,
                     height: 1.5,
                   ),

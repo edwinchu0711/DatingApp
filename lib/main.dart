@@ -90,7 +90,8 @@ class _AuthCheckState extends State<AuthCheck> {
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
-      return const Scaffold(
+      return Scaffold(
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         body: DreamyBackground(
           child: Center(child: TypingIndicator(label: '正在進入深夜配對空間')),
         ),

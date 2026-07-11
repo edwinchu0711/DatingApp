@@ -3,13 +3,12 @@ import 'package:flutter/material.dart';
 import '../services/auth_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../widgets/custom_widgets.dart';
+import 'chat_room_page.dart';
 import 'match_chat_page.dart';
 import 'personality_chat_page.dart';
 
 class MatchingPage extends StatefulWidget {
-  final VoidCallback? onOpenMatchResults;
-
-  const MatchingPage({super.key, this.onOpenMatchResults});
+  const MatchingPage({super.key});
 
   @override
   State<MatchingPage> createState() => _MatchingPageState();
@@ -27,6 +26,10 @@ class _MatchingPageState extends State<MatchingPage> {
     isBigFiveComplete: false,
     proactiveFrequency: 'none',
   );
+  String? _userId;
+  List<MatchInvitation> _invitations = [];
+  Map<String, String> _invitationDisplayNames = {};
+  final Set<String> _pendingInvitationActions = {};
   bool _isLoadingAnalysis = true;
 
   @override
@@ -44,9 +47,20 @@ class _MatchingPageState extends State<MatchingPage> {
     }
     try {
       final analysis = await _matchmakingService.getMatchingAnalysis(user.$id);
+      final invitations = await _matchmakingService.getNotifications(user.$id);
+      final displayNames = <String, String>{};
+      for (final invitation in invitations) {
+        displayNames[invitation.fromUserId] = await _resolveDisplayName(
+          invitation.fromUserId,
+          invitation.fromUserName,
+        );
+      }
       if (!mounted) return;
       setState(() {
+        _userId = user.$id;
         _analysis = analysis;
+        _invitations = invitations;
+        _invitationDisplayNames = displayNames;
         _isLoadingAnalysis = false;
       });
     } catch (e) {
@@ -56,15 +70,24 @@ class _MatchingPageState extends State<MatchingPage> {
     }
   }
 
-  Future<void> _openPage(Widget page) async {
-    final shouldOpenResults = await Navigator.push<bool>(
-      context,
-      _dreamRoute<bool>(page),
-    );
-    await _loadAnalysis();
-    if (shouldOpenResults == true && mounted) {
-      widget.onOpenMatchResults?.call();
+  Future<String> _resolveDisplayName(String userId, String backendName) async {
+    final normalizedBackendName = backendName.trim();
+    if (normalizedBackendName.isNotEmpty && normalizedBackendName != userId) {
+      return normalizedBackendName;
     }
+    try {
+      final profile = await _authService.getUserProfile(userId);
+      final profileName = profile.data['name']?.toString().trim();
+      if (profileName != null && profileName.isNotEmpty) return profileName;
+    } catch (_) {
+      // Seed users can live only in the matching backend.
+    }
+    return normalizedBackendName.isNotEmpty ? normalizedBackendName : userId;
+  }
+
+  Future<void> _openPage(Widget page) async {
+    await Navigator.push<void>(context, _dreamRoute<void>(page));
+    await _loadAnalysis();
   }
 
   Route<T> _dreamRoute<T>(Widget page) {
@@ -86,13 +109,14 @@ class _MatchingPageState extends State<MatchingPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       extendBodyBehindAppBar: true,
       body: DreamyBackground(
         child: SafeArea(
           child: RefreshIndicator(
             onRefresh: _loadAnalysis,
-            color: DreamyColors.accent,
-            backgroundColor: DreamyColors.indigo,
+            color: DreamyColors.brand(context),
+            backgroundColor: DreamyColors.surface2(context),
             child: ListView(
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.fromLTRB(16, 24, 16, 108),
@@ -101,25 +125,24 @@ class _MatchingPageState extends State<MatchingPage> {
                   '今晚想讓 AI 更懂哪一部分的你？',
                   style: Theme.of(context).textTheme.headlineSmall,
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  '聊幾句就好，AI 會把情緒、節奏和喜歡的人慢慢校準。',
-                  style: Theme.of(context).textTheme.bodyMedium,
-                ),
                 const SizedBox(height: 22),
                 _buildEntranceCard(
                   icon: Icons.auto_awesome,
-                  title: 'Match Maker',
-                  subtitle: '和 AI 聊三句，找尋此刻最懂你的人',
+                  title: '找阿月配對',
+                  subtitle: '聊聊你的此刻',
                   onTap: () => _openPage(const MatchChatPage()),
                 ),
                 const SizedBox(height: 14),
                 _buildEntranceCard(
                   icon: Icons.psychology_alt_outlined,
-                  title: '讓 AI 更懂你',
-                  subtitle: '讓 AI 更懂你的情緒、節奏與喜歡的人',
+                  title: '讓阿月更懂你',
+                  subtitle: '慢慢認識你',
                   onTap: () => _openPage(const PersonalityChatPage()),
                 ),
+                if (!_isLoadingAnalysis && _invitations.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  _buildInvitationSection(),
+                ],
                 const SizedBox(height: 28),
                 _buildProfileSummary(),
                 if (!_isLoadingAnalysis &&
@@ -173,14 +196,260 @@ class _MatchingPageState extends State<MatchingPage> {
                 child: child,
               );
             },
-            child: const Icon(
+            child: Icon(
               Icons.arrow_forward_rounded,
-              color: DreamyColors.accent,
+              color: DreamyColors.brand(context),
             ),
           ),
         ],
       ),
     );
+  }
+
+  Widget _buildInvitationSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('收到的配對邀請', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 10),
+        ..._invitations.asMap().entries.map(
+          (entry) => Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _buildInvitationBar(entry.value, entry.key),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildInvitationBar(MatchInvitation invitation, int index) {
+    final name =
+        _invitationDisplayNames[invitation.fromUserId] ??
+        invitation.fromUserName.trim();
+    final displayName = name.isNotEmpty ? name : invitation.fromUserId;
+    final isPending = _pendingInvitationActions.contains(invitation.matchId);
+    final tags = invitation.distinctiveTags.take(2).toList();
+
+    return GlassCard(
+      radius: 20,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      onTap: isPending ? null : () => _showInvitationDialog(invitation, index),
+      child: Row(
+        children: [
+          const GlowAvatar(
+            size: 42,
+            fallbackIcon: Icons.favorite,
+            glowColor: DreamyColors.accent,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  displayName,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  invitation.receiverReason.isNotEmpty
+                      ? invitation.receiverReason
+                      : '有人想和你聊聊。',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+                if (tags.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: tags.map((tag) => VibeTag(tag)).toList(),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          isPending
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(
+                  Icons.chevron_right_rounded,
+                  color: DreamyColors.accent,
+                ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showInvitationDialog(MatchInvitation invitation, int index) {
+    var isPending = false;
+    String? decision;
+    final candidate = _candidateFromInvitation(invitation);
+
+    return showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (stateContext, setDialogState) {
+            Future<void> respond(bool accepted) async {
+              if (isPending) return;
+              setDialogState(() => isPending = true);
+              final response = await _respondToInvitation(invitation, accepted);
+              if (!mounted || !dialogContext.mounted) return;
+              if (response == null) {
+                setDialogState(() => isPending = false);
+                return;
+              }
+              final shouldOpenChat = accepted && response.isAccepted;
+              setDialogState(() {
+                decision = accepted ? '已接受邀請' : '已婉拒';
+                isPending = false;
+              });
+              await Future<void>.delayed(const Duration(milliseconds: 450));
+              if (dialogContext.mounted) Navigator.pop(dialogContext);
+              if (shouldOpenChat && mounted) {
+                await _openAcceptedChat(invitation, response);
+              }
+            }
+
+            return Dialog(
+              insetPadding: const EdgeInsets.symmetric(
+                horizontal: 24,
+                vertical: 24,
+              ),
+              backgroundColor: Colors.transparent,
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: 360,
+                    maxHeight: MediaQuery.of(stateContext).size.height * 0.78,
+                  ),
+                  child: SingleChildScrollView(
+                    child: MatchRevealCard(
+                      candidate: candidate,
+                      index: index,
+                      decision: decision,
+                      isPending: isPending,
+                      acceptLabel: '接受邀請',
+                      onDecline: () => respond(false),
+                      onAccept: () => respond(true),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  MatchCandidate _candidateFromInvitation(MatchInvitation invitation) {
+    final name =
+        _invitationDisplayNames[invitation.fromUserId] ??
+        invitation.fromUserName.trim();
+    return MatchCandidate(
+      matchId: invitation.matchId,
+      userId: invitation.fromUserId,
+      displayName: name.isNotEmpty ? name : invitation.fromUserId,
+      contrastLabel: invitation.context.isNotEmpty
+          ? invitation.context
+          : invitation.bigFiveSummary,
+      recommendationReason: invitation.receiverReason.isNotEmpty
+          ? invitation.receiverReason
+          : invitation.reason,
+      distinctiveTags: invitation.distinctiveTags,
+    );
+  }
+
+  Future<MatchActionResponse?> _respondToInvitation(
+    MatchInvitation invitation,
+    bool accepted,
+  ) async {
+    final userId = _userId;
+    if (userId == null) return null;
+    setState(() => _pendingInvitationActions.add(invitation.matchId));
+    try {
+      MatchActionResponse response;
+      if (accepted) {
+        response = await _matchmakingService.acceptMatch(
+          userId: userId,
+          matchId: invitation.matchId,
+        );
+      } else {
+        await _matchmakingService.declineMatch(
+          userId: userId,
+          matchId: invitation.matchId,
+        );
+        response = const MatchActionResponse(
+          status: 'success',
+          newStatus: 'declined',
+        );
+      }
+      if (!mounted) return response;
+      setState(() {
+        _invitations = _invitations
+            .where((item) => item.matchId != invitation.matchId)
+            .toList();
+      });
+      return response;
+    } catch (e) {
+      if (mounted) _showError(e.toString());
+      return null;
+    } finally {
+      if (mounted) {
+        setState(() => _pendingInvitationActions.remove(invitation.matchId));
+      }
+    }
+  }
+
+  Future<void> _openAcceptedChat(
+    MatchInvitation invitation,
+    MatchActionResponse response,
+  ) async {
+    final currentUserId = _userId;
+    if (currentUserId == null) return;
+
+    final otherId = response.otherId.isNotEmpty
+        ? response.otherId
+        : invitation.fromUserId;
+    var otherName = response.otherName.trim().isNotEmpty
+        ? response.otherName.trim()
+        : (_invitationDisplayNames[otherId] ?? invitation.fromUserName).trim();
+    String? photoId;
+
+    try {
+      final profile = await _authService.getUserProfile(otherId);
+      final profileName = profile.data['name']?.toString().trim();
+      final profilePhotoId = profile.data['photo_id']?.toString().trim();
+      if (profileName != null && profileName.isNotEmpty) {
+        otherName = profileName;
+      }
+      if (profilePhotoId != null && profilePhotoId.isNotEmpty) {
+        photoId = profilePhotoId;
+      }
+    } catch (_) {
+      // Seed users can live only in the matching backend.
+    }
+
+    if (!mounted) return;
+    await Navigator.push<void>(
+      context,
+      _dreamRoute<void>(
+        ChatRoomPage(
+          currentUserId: currentUserId,
+          otherUserId: otherId,
+          otherUserName: otherName.isNotEmpty ? otherName : otherId,
+          otherUserPhotoId: photoId,
+        ),
+      ),
+    );
+    if (mounted) await _loadAnalysis();
   }
 
   Widget _buildProfileSummary() {
@@ -214,6 +483,17 @@ class _MatchingPageState extends State<MatchingPage> {
                 : _analysis.currentContext,
             style: Theme.of(context).textTheme.bodyMedium,
           ),
+          if (_analysis.profileMemories.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: _analysis.profileMemories
+                  .take(8)
+                  .map((memory) => VibeTag(_memoryTagLabel(memory)))
+                  .toList(),
+            ),
+          ],
           const SizedBox(height: 16),
           if (tags.isEmpty)
             Text(
@@ -257,9 +537,7 @@ class _MatchingPageState extends State<MatchingPage> {
 
   Widget _buildOptimizationItem(OptimizationItem item) {
     final title = item.trait.isEmpty ? '新的偏好線索' : item.trait;
-    final reason = item.reason.isEmpty
-        ? '和 Match Maker 多聊一點，AI 會更知道怎麼推薦。'
-        : item.reason;
+    final reason = item.reason.isEmpty ? '和阿月多聊一點，推薦會更貼近你。' : item.reason;
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Row(
@@ -276,6 +554,20 @@ class _MatchingPageState extends State<MatchingPage> {
         ],
       ),
     );
+  }
+
+  String _memoryTagLabel(ProfileMemoryItem memory) {
+    final label = memory.label.trim();
+    switch (memory.stance) {
+      case 'dislike':
+        return '不喜歡 $label';
+      case 'avoid':
+        return '避開 $label';
+      case 'require':
+        return '需要 $label';
+      default:
+        return label;
+    }
   }
 
   List<String> _keywordsFromText(String text) {

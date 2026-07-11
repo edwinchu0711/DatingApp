@@ -1,5 +1,10 @@
+import 'dart:convert';
+
 import 'package:appwrite/appwrite.dart';
 import 'package:appwrite/models.dart' as models;
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+
 import 'appwrite_config.dart';
 
 class ChatMessage {
@@ -19,30 +24,69 @@ class ChatMessage {
     required this.timestamp,
   });
 
-  factory ChatMessage.fromDocument(models.Document doc) {
+  factory ChatMessage.fromApiJson(
+    Map<String, dynamic> json, {
+    required String currentUserId,
+    required String contactId,
+  }) {
+    final senderId = json['sender_id']?.toString() ?? '';
+    final rawTimestamp = json['timestamp'];
+    final timestamp = rawTimestamp is num
+        ? DateTime.fromMillisecondsSinceEpoch((rawTimestamp * 1000).round())
+        : DateTime.tryParse(rawTimestamp?.toString() ?? '') ?? DateTime.now();
+
     return ChatMessage(
-      id: doc.$id,
-      senderId: doc.data['sender_id'],
-      receiverId: doc.data['receiver_id'],
-      roomId: doc.data['room_id'],
-      content: doc.data['content'],
-      timestamp: DateTime.parse(doc.$createdAt),
+      id: json['id']?.toString() ??
+          '${json['room_id']}_${senderId}_${timestamp.microsecondsSinceEpoch}',
+      senderId: senderId,
+      receiverId: senderId == currentUserId ? contactId : currentUserId,
+      roomId: json['room_id']?.toString() ?? '',
+      content: json['content']?.toString() ?? '',
+      timestamp: timestamp,
+    );
+  }
+
+  factory ChatMessage.local({
+    required String senderId,
+    required String receiverId,
+    required String roomId,
+    required String content,
+  }) {
+    return ChatMessage(
+      id: 'local_${DateTime.now().microsecondsSinceEpoch}',
+      senderId: senderId,
+      receiverId: receiverId,
+      roomId: roomId,
+      content: content,
+      timestamp: DateTime.now(),
     );
   }
 }
 
 class ChatService {
+  static const String configuredBaseUrl = String.fromEnvironment(
+    'MATCHMAKER_API_URL',
+    defaultValue: '',
+  );
+
   final Databases _databases = Databases(AppwriteConfig.getClient());
   final Realtime _realtime = Realtime(AppwriteConfig.getClient());
+  final http.Client _client;
 
-  /// Generate a unique room ID by sorting user IDs alphabetically
+  ChatService({http.Client? client}) : _client = client ?? http.Client();
+
+  static String get _baseUrl {
+    if (configuredBaseUrl.isNotEmpty) {
+      return configuredBaseUrl.replaceFirst(RegExp(r'/$'), '');
+    }
+    return 'http://127.0.0.1:8000';
+  }
+
   String getRoomId(String currentUserId, String otherUserId) {
-    final List<String> ids = [currentUserId, otherUserId];
-    ids.sort();
+    final ids = [currentUserId, otherUserId]..sort();
     return '${ids[0]}_${ids[1]}';
   }
 
-  /// Get all registered user profiles (except the current user)
   Future<List<models.Document>> getUsers(String currentUserId) async {
     try {
       final response = await _databases.listDocuments(
@@ -50,43 +94,51 @@ class ChatService {
         collectionId: AppwriteConfig.collectionId,
         queries: [
           Query.notEqual('\$id', currentUserId),
-          Query.limit(50), // Fetch up to 50 users for now
+          Query.limit(50),
         ],
       );
       return response.documents;
     } catch (e) {
-      print('❌ getUsers Error: $e');
+      debugPrint('getUsers Error: $e');
       rethrow;
     }
   }
 
-  /// Get message history for a specific room
-  Future<List<ChatMessage>> getMessages(String roomId) async {
+  Future<List<ChatMessage>> getMessages({
+    required String currentUserId,
+    required String contactId,
+  }) async {
     try {
-      final response = await _databases.listDocuments(
-        databaseId: AppwriteConfig.databaseId,
-        collectionId: AppwriteConfig.chatCollectionId,
-        queries: [
-          Query.equal('room_id', roomId),
-          Query.orderDesc('\$createdAt'), // Get latest messages first
-          Query.limit(100),
-        ],
-      );
-      
-      return response.documents
-          .map((doc) => ChatMessage.fromDocument(doc))
+      final uri = Uri.parse('$_baseUrl/api/messages/$contactId')
+          .replace(queryParameters: {'user_id': currentUserId});
+      final response = await _client.get(uri).timeout(
+            const Duration(seconds: 45),
+          );
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw Exception('Failed to load messages (${response.statusCode})');
+      }
+      final json =
+          jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      final rawMessages = json['messages'];
+      if (rawMessages is! List) return [];
+      return rawMessages
+          .whereType<Map<String, dynamic>>()
+          .map(
+            (item) => ChatMessage.fromApiJson(
+              item,
+              currentUserId: currentUserId,
+              contactId: contactId,
+            ),
+          )
+          .toList()
+          .reversed
           .toList();
     } catch (e) {
-      if (e is AppwriteException && e.code == 404) {
-        // Collection or attribute might not exist yet, return empty list gracefully
-        return [];
-      }
-      print('❌ getMessages Error: $e');
+      debugPrint('getMessages Error: $e');
       rethrow;
     }
   }
 
-  /// Send a new message
   Future<ChatMessage> sendMessage({
     required String senderId,
     required String receiverId,
@@ -94,28 +146,41 @@ class ChatService {
   }) async {
     final roomId = getRoomId(senderId, receiverId);
     try {
-      final doc = await _databases.createDocument(
-        databaseId: AppwriteConfig.databaseId,
-        collectionId: AppwriteConfig.chatCollectionId,
-        documentId: ID.unique(),
-        data: {
-          'sender_id': senderId,
-          'receiver_id': receiverId,
-          'room_id': roomId,
-          'content': content,
-        },
+      final response = await _client
+          .post(
+            Uri.parse('$_baseUrl/api/direct_chat'),
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'user_id': senderId,
+              'contact_id': receiverId,
+              'message': content,
+            }),
+          )
+          .timeout(const Duration(seconds: 45));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw Exception('Failed to send message (${response.statusCode})');
+      }
+      final body = response.body.isEmpty
+          ? <String, dynamic>{}
+          : jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      if (body['is_blocked'] == true) {
+        throw Exception('Message blocked by risk policy');
+      }
+      return ChatMessage.local(
+        senderId: senderId,
+        receiverId: receiverId,
+        roomId: roomId,
+        content: content,
       );
-      return ChatMessage.fromDocument(doc);
     } catch (e) {
-      print('❌ sendMessage Error: $e');
+      debugPrint('sendMessage Error: $e');
       rethrow;
     }
   }
 
-  /// Subscribe to real-time message updates
   RealtimeSubscription subscribeToMessages() {
     return _realtime.subscribe([
-      'databases.${AppwriteConfig.databaseId}.collections.${AppwriteConfig.chatCollectionId}.documents'
+      'databases.${AppwriteConfig.databaseId}.collections.${AppwriteConfig.chatCollectionId}.documents',
     ]);
   }
 }

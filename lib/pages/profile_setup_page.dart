@@ -115,6 +115,7 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       extendBodyBehindAppBar: true,
       appBar: AppBar(
         title: const Text('建立個性分析'),
@@ -201,12 +202,14 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                         GlowButton(
                           onPressed: _isLoading ? null : _saveProfile,
                           child: _isLoading
-                              ? const SizedBox(
+                              ? SizedBox(
                                   height: 20,
                                   width: 20,
                                   child: CircularProgressIndicator(
                                     strokeWidth: 2,
-                                    color: Colors.white,
+                                    color: DreamyColors.brandForeground(
+                                      context,
+                                    ),
                                   ),
                                 )
                               : const Text('開始建立分析'),
@@ -226,8 +229,8 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
   Widget _buildGenderDropdown() {
     return DropdownButtonFormField<String>(
       initialValue: _selectedGender,
-      dropdownColor: DreamyColors.indigo,
-      style: const TextStyle(color: DreamyColors.textPrimary),
+      dropdownColor: DreamyColors.surface2(context),
+      style: TextStyle(color: DreamyColors.textPrimaryColor(context)),
       decoration: const InputDecoration(
         labelText: '性別 *',
         prefixIcon: Icon(Icons.people_outline),
@@ -244,8 +247,8 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
   Widget _buildRegionDropdown() {
     return DropdownButtonFormField<String>(
       initialValue: _selectedRegion,
-      dropdownColor: DreamyColors.indigo,
-      style: const TextStyle(color: DreamyColors.textPrimary),
+      dropdownColor: DreamyColors.surface2(context),
+      style: TextStyle(color: DreamyColors.textPrimaryColor(context)),
       decoration: const InputDecoration(
         labelText: '地區 *',
         prefixIcon: Icon(Icons.location_on_outlined),

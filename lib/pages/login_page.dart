@@ -160,6 +160,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: DreamyBackground(
         child: SafeArea(
           child: Center(
@@ -177,26 +178,12 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                         height: 116,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          gradient: RadialGradient(
-                            colors: [
-                              DreamyColors.accent.withValues(alpha: 0.34),
-                              DreamyColors.primary.withValues(alpha: 0.18),
-                              Colors.white.withValues(alpha: 0.045),
-                            ],
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: DreamyColors.accent.withValues(
-                                alpha: 0.35,
-                              ),
-                              blurRadius: 42,
-                              spreadRadius: 4,
-                            ),
-                          ],
+                          color: DreamyColors.brand(context),
+                          boxShadow: DreamyColors.brandShadowFor(context),
                         ),
-                        child: const Icon(
+                        child: Icon(
                           Icons.favorite,
-                          color: Colors.white,
+                          color: DreamyColors.brandForeground(context),
                           size: 58,
                         ),
                       ),
@@ -254,12 +241,14 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                             key: const Key('login_button'),
                             onPressed: _isLoading ? null : _login,
                             child: _isLoading
-                                ? const SizedBox(
+                                ? SizedBox(
                                     height: 20,
                                     width: 20,
                                     child: CircularProgressIndicator(
                                       strokeWidth: 2,
-                                      color: Colors.white,
+                                      color: DreamyColors.brandForeground(
+                                        context,
+                                      ),
                                     ),
                                   )
                                 : const Text('登入'),
@@ -271,21 +260,19 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                     Row(
                       children: [
                         Expanded(
-                          child: Divider(
-                            color: Colors.white.withValues(alpha: 0.08),
-                          ),
+                          child: Divider(color: DreamyColors.border(context)),
                         ),
-                        const Padding(
+                        Padding(
                           padding: EdgeInsets.symmetric(horizontal: 14),
                           child: Text(
                             '或',
-                            style: TextStyle(color: DreamyColors.textMuted),
+                            style: TextStyle(
+                              color: DreamyColors.textSubColor(context),
+                            ),
                           ),
                         ),
                         Expanded(
-                          child: Divider(
-                            color: Colors.white.withValues(alpha: 0.08),
-                          ),
+                          child: Divider(color: DreamyColors.border(context)),
                         ),
                       ],
                     ),
@@ -309,8 +296,10 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           color: _pingSuccess
-                              ? DreamyColors.cyan
-                              : DreamyColors.accent,
+                              ? DreamyColors.brand(context)
+                              : DreamyColors.textPrimaryColor(
+                                  context,
+                                ).withValues(alpha: 0.7),
                           fontSize: 13,
                         ),
                       ),
@@ -320,9 +309,11 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                       alignment: WrapAlignment.center,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        const Text(
+                        Text(
                           '還沒有帳號？',
-                          style: TextStyle(color: DreamyColors.textMuted),
+                          style: TextStyle(
+                            color: DreamyColors.textSubColor(context),
+                          ),
                         ),
                         TextButton(
                           key: const Key('register_button'),

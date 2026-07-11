@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../services/auth_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../widgets/custom_widgets.dart';
+import 'chat_room_page.dart';
 import 'match_results_page.dart';
 
 class MatchChatPage extends StatefulWidget {
@@ -25,6 +26,9 @@ class _MatchChatPageState extends State<MatchChatPage> {
   String? _userId;
   bool _isInitializing = true;
   bool _isSending = false;
+  bool _isOpeningAcceptedChat = false;
+  final Set<String> _pendingCardActions = {};
+  final Set<String> _finishedCardActions = {};
   int _sessionUserMessageCount = 0;
   bool _hasOpenedMatchResults = false;
 
@@ -55,6 +59,8 @@ class _MatchChatPageState extends State<MatchChatPage> {
               (message) => _ChatEntry(
                 text: _softenAiCopy(message.content),
                 isMe: message.senderId == user.$id,
+                isMediatorCard: message.messageType == 'mediator_card',
+                metadata: message.metadata,
               ),
             ),
           );
@@ -96,7 +102,22 @@ class _MatchChatPageState extends State<MatchChatPage> {
         message: text,
       );
       if (!mounted) return;
-      await _appendAiReplyTyping(_softenAiCopy(response.reply));
+      if (response.reply.trim().isNotEmpty) {
+        await _appendAiReplyTyping(_softenAiCopy(response.reply));
+      }
+      final mediatorCard = response.mediatorCard;
+      if (mediatorCard != null) {
+        setState(() {
+          _messages.add(
+            _ChatEntry(
+              text: mediatorCard.text,
+              isMe: false,
+              isMediatorCard: true,
+              metadata: mediatorCard.metadata,
+            ),
+          );
+        });
+      }
       _scrollToEnd();
       await _openResultsAfterThirdMessageIfNeeded();
     } catch (e) {
@@ -110,7 +131,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
     _proactiveTimer?.cancel();
     _checkProactiveMessage();
     _proactiveTimer = Timer.periodic(
-      const Duration(seconds: 30),
+      const Duration(seconds: 5),
       (_) => _checkProactiveMessage(),
     );
   }
@@ -121,10 +142,161 @@ class _MatchChatPageState extends State<MatchChatPage> {
     try {
       final response = await _matchmakingService.proactiveCheck(userId);
       if (!mounted || !response.hasNew || response.message.isEmpty) return;
+      if (response.type == 'match_connected' && response.otherId.isNotEmpty) {
+        await _openAcceptedChatFromEvent(response.otherId);
+        return;
+      }
+      if (response.surface == 'relationship_private') {
+        return;
+      }
+      if (_isMatchProposalResponse(response)) {
+        setState(() {
+          _messages.add(
+            _ChatEntry(
+              text: response.message,
+              isMe: false,
+              isMediatorCard: true,
+              metadata: response.metadata,
+            ),
+          );
+        });
+        _scrollToEnd();
+        return;
+      }
       await _appendAiReplyTyping(_softenAiCopy(response.message));
     } catch (_) {
       // Proactive checks should not interrupt the chat UI.
     }
+  }
+
+  bool _isMatchProposalResponse(ProactiveCheckResponse response) {
+    if (response.type == 'match_proposal' ||
+        response.type == 'incoming_match_interest') {
+      return true;
+    }
+    final eventType = response.metadata['event_type']?.toString();
+    if (eventType == 'match_proposal' ||
+        eventType == 'incoming_match_interest') {
+      return true;
+    }
+    final matches = response.metadata['matches'];
+    return matches is List && matches.isNotEmpty;
+  }
+
+  Future<void> _respondToMediatorCard(
+    Map<String, dynamic> metadata,
+    bool accepted,
+  ) async {
+    final userId = _userId;
+    final matchId = metadata['match_id']?.toString() ?? '';
+    if (userId == null || matchId.isEmpty) return;
+    if (_pendingCardActions.contains(matchId) ||
+        _finishedCardActions.contains(matchId)) {
+      return;
+    }
+
+    setState(() => _pendingCardActions.add(matchId));
+    try {
+      if (accepted) {
+        final response = await _matchmakingService.acceptMatch(
+          userId: userId,
+          matchId: matchId,
+        );
+        if (!mounted) return;
+        setState(() {
+          _finishedCardActions.add(matchId);
+          _messages.add(
+            _ChatEntry(
+              text: response.isAccepted
+                  ? '你已接受邀請，聊天室已經開好了。'
+                  : '你已接受提案，阿月會把邀請送給對方。',
+              isMe: false,
+            ),
+          );
+        });
+        _scrollToEnd();
+        if (response.isAccepted && response.otherId.isNotEmpty) {
+          await _openAcceptedChatFromEvent(response.otherId);
+        }
+      } else {
+        await _matchmakingService.declineMatch(
+          userId: userId,
+          matchId: matchId,
+        );
+        if (!mounted) return;
+        setState(() {
+          _finishedCardActions.add(matchId);
+          _messages.add(const _ChatEntry(text: '已婉拒這張牽線提案。', isMe: false));
+        });
+        _scrollToEnd();
+      }
+    } catch (e) {
+      if (mounted) _showError(e.toString());
+    } finally {
+      if (mounted) setState(() => _pendingCardActions.remove(matchId));
+    }
+  }
+
+  Future<void> _openAcceptedChatFromEvent(String otherId) async {
+    if (_isOpeningAcceptedChat) return;
+    final currentUserId = _userId;
+    if (currentUserId == null) return;
+    _isOpeningAcceptedChat = true;
+
+    var otherName = otherId;
+    String? photoId;
+    try {
+      final contacts = await _matchmakingService.getContacts(currentUserId);
+      for (final contact in contacts) {
+        if (contact.id == otherId) {
+          if (contact.name.isNotEmpty) otherName = contact.name;
+          break;
+        }
+      }
+      final profile = await _authService.getUserProfile(otherId);
+      final profileName = profile.data['name']?.toString().trim();
+      final profilePhotoId = profile.data['photo_id']?.toString().trim();
+      if (profileName != null && profileName.isNotEmpty)
+        otherName = profileName;
+      if (profilePhotoId != null && profilePhotoId.isNotEmpty) {
+        photoId = profilePhotoId;
+      }
+    } catch (_) {
+      // Seed users can live only in the matching backend.
+    }
+
+    if (!mounted) {
+      _isOpeningAcceptedChat = false;
+      return;
+    }
+    await Navigator.push<void>(
+      context,
+      _dreamRoute<void>(
+        ChatRoomPage(
+          currentUserId: currentUserId,
+          otherUserId: otherId,
+          otherUserName: otherName,
+          otherUserPhotoId: photoId,
+        ),
+      ),
+    );
+    _isOpeningAcceptedChat = false;
+  }
+
+  Route<T> _dreamRoute<T>(Widget page) {
+    return PageRouteBuilder<T>(
+      pageBuilder: (context, animation, secondaryAnimation) => page,
+      transitionsBuilder: (context, animation, secondaryAnimation, child) {
+        final offset = Tween(
+          begin: const Offset(1, 0),
+          end: Offset.zero,
+        ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation);
+        return FadeTransition(
+          opacity: animation,
+          child: SlideTransition(position: offset, child: child),
+        );
+      },
+    );
   }
 
   Future<void> _appendAiReplyTyping(String text) async {
@@ -149,18 +321,13 @@ class _MatchChatPageState extends State<MatchChatPage> {
     _hasOpenedMatchResults = true;
     final started = MatchResultsPage.requestSharedMatch();
     if (!mounted) return;
-    await _showAutoMatchStartedDialog();
-    if (!mounted) return;
-    if (started) {
-      Navigator.pop(context, true);
+    if (!started) {
+      _showError('配對服務尚未準備好，請回到配對頁再試一次。');
       return;
     }
-    await Navigator.pushReplacement(
-      context,
-      MaterialPageRoute<void>(
-        builder: (context) => const MatchResultsPage(autoStart: true),
-      ),
-    );
+    await _showAutoMatchStartedDialog();
+    if (!mounted) return;
+    Navigator.pop(context);
   }
 
   Future<void> _showAutoMatchStartedDialog() {
@@ -168,12 +335,12 @@ class _MatchChatPageState extends State<MatchChatPage> {
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('已自動配對....'),
-        content: const Text('已自動配對，正在為你整理推薦結果....'),
+        title: const Text('已開始配對'),
+        content: const Text('AI 正在替你整理推薦。你可以先切換到其他畫面，完成後會直接顯示結果。'),
         actions: [
           ElevatedButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('查看結果'),
+            child: const Text('知道了'),
           ),
         ],
       ),
@@ -191,6 +358,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       extendBodyBehindAppBar: true,
       appBar: PreferredSize(
         preferredSize: const Size.fromHeight(78),
@@ -201,10 +369,29 @@ class _MatchChatPageState extends State<MatchChatPage> {
             child: GlassCard(
               radius: 24,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              color: DreamyColors.isLight(context)
+                  ? Colors.white.withValues(alpha: 0.9)
+                  : DreamyColors.surface2(context).withValues(alpha: 0.85),
+              blur: true,
+              border: Border.all(
+                color: DreamyColors.textPrimaryColor(context).withValues(
+                  alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
+                ),
+                width: 0.5,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.06),
+                  blurRadius: 8,
+                ),
+              ],
               child: Row(
                 children: [
                   IconButton(
-                    icon: const Icon(Icons.arrow_back, color: Colors.white),
+                    icon: Icon(
+                      Icons.arrow_back,
+                      color: DreamyColors.textPrimaryColor(context),
+                    ),
                     onPressed: () => Navigator.pop(context),
                   ),
                   const GlowAvatar(
@@ -219,13 +406,13 @@ class _MatchChatPageState extends State<MatchChatPage> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          'Match Maker',
+                          '找阿月配對',
                           style: Theme.of(context).textTheme.titleMedium,
                         ),
-                        const Text(
+                        Text(
                           '深夜 AI 顧問',
                           style: TextStyle(
-                            color: DreamyColors.textMuted,
+                            color: DreamyColors.textSubColor(context),
                             fontSize: 12,
                           ),
                         ),
@@ -238,32 +425,39 @@ class _MatchChatPageState extends State<MatchChatPage> {
           ),
         ),
       ),
-      body: DreamyBackground(
-        child: Column(
-          children: [
-            const SizedBox(height: 92),
-            Expanded(
-              child: _isInitializing
-                  ? const Center(child: TypingIndicator(label: 'AI 正在抵達聊天室'))
-                  : ListView.builder(
-                      controller: _scrollController,
-                      padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
-                      itemCount: _messages.length + (_isSending ? 1 : 0),
-                      itemBuilder: (context, index) {
-                        if (index == _messages.length) {
-                          return const _ThinkingBubble();
-                        }
-                        final message = _messages[index];
-                        return _ChatBubble(
-                          text: message.text,
-                          isMe: message.isMe,
-                        );
-                      },
-                    ),
-            ),
-            _buildBottomInputArea(),
-          ],
-        ),
+      body: Column(
+        children: [
+          const SizedBox(height: 92),
+          Expanded(
+            child: _isInitializing
+                ? const Center(child: TypingIndicator(label: 'AI 正在抵達聊天室'))
+                : ListView.builder(
+                    controller: _scrollController,
+                    padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
+                    itemCount: _messages.length + (_isSending ? 1 : 0),
+                    itemBuilder: (context, index) {
+                      if (index == _messages.length) {
+                        return const _ThinkingBubble();
+                      }
+                      final message = _messages[index];
+                      return _ChatBubble(
+                        text: message.text,
+                        isMe: message.isMe,
+                        isMediatorCard: message.isMediatorCard,
+                        metadata: message.metadata,
+                        isActionPending: _pendingCardActions.contains(
+                          message.metadata['match_id']?.toString() ?? '',
+                        ),
+                        isActionFinished: _finishedCardActions.contains(
+                          message.metadata['match_id']?.toString() ?? '',
+                        ),
+                        onCardAction: _respondToMediatorCard,
+                      );
+                    },
+                  ),
+          ),
+          _buildBottomInputArea(),
+        ],
       ),
     );
   }
@@ -275,10 +469,24 @@ class _MatchChatPageState extends State<MatchChatPage> {
       child: Container(
         padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.05),
+          color: DreamyColors.isLight(context)
+              ? Colors.white.withValues(alpha: 0.95)
+              : DreamyColors.surface2(context).withValues(alpha: 0.9),
           border: Border(
-            top: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+            top: BorderSide(
+              color: DreamyColors.textPrimaryColor(
+                context,
+              ).withValues(alpha: DreamyColors.isLight(context) ? 0.08 : 0.15),
+              width: 0.5,
+            ),
           ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.08),
+              blurRadius: 12,
+              offset: const Offset(0, -2),
+            ),
+          ],
         ),
         child: SafeArea(
           top: false,
@@ -292,12 +500,19 @@ class _MatchChatPageState extends State<MatchChatPage> {
                   maxLines: 5,
                   textInputAction: TextInputAction.send,
                   onSubmitted: (_) => _sendMessage(),
-                  cursorColor: DreamyColors.accent,
-                  style: const TextStyle(color: DreamyColors.textPrimary),
+                  cursorColor: DreamyColors.textPrimaryColor(context),
+                  style: TextStyle(
+                    color: DreamyColors.textPrimaryColor(context),
+                  ),
                   decoration: InputDecoration(
                     hintText: '說一點最近的你...',
                     filled: true,
-                    fillColor: Colors.white.withValues(alpha: 0.055),
+                    fillColor: DreamyColors.surface2(context),
+                    hintStyle: TextStyle(
+                      color: DreamyColors.aiBubbleText(
+                        context,
+                      ).withValues(alpha: 0.3),
+                    ),
                     contentPadding: const EdgeInsets.symmetric(
                       horizontal: 16,
                       vertical: 12,
@@ -315,7 +530,10 @@ class _MatchChatPageState extends State<MatchChatPage> {
                 height: 48,
                 radius: 24,
                 padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: const Icon(Icons.send_rounded, color: Colors.white),
+                child: Icon(
+                  Icons.send_rounded,
+                  color: DreamyColors.textPrimaryColor(context),
+                ),
               ),
             ],
           ),
@@ -354,18 +572,40 @@ class _MatchChatPageState extends State<MatchChatPage> {
 class _ChatEntry {
   final String text;
   final bool isMe;
+  final bool isMediatorCard;
+  final Map<String, dynamic> metadata;
 
-  const _ChatEntry({required this.text, required this.isMe});
+  const _ChatEntry({
+    required this.text,
+    required this.isMe,
+    this.isMediatorCard = false,
+    this.metadata = const {},
+  });
 }
 
 class _ChatBubble extends StatelessWidget {
   final String text;
   final bool isMe;
+  final bool isMediatorCard;
+  final Map<String, dynamic> metadata;
+  final bool isActionPending;
+  final bool isActionFinished;
+  final Future<void> Function(Map<String, dynamic> metadata, bool accepted)?
+  onCardAction;
 
-  const _ChatBubble({required this.text, required this.isMe});
+  const _ChatBubble({
+    required this.text,
+    required this.isMe,
+    this.isMediatorCard = false,
+    this.metadata = const {},
+    this.isActionPending = false,
+    this.isActionFinished = false,
+    this.onCardAction,
+  });
 
   @override
   Widget build(BuildContext context) {
+    if (isMediatorCard) return _buildMediatorCard(context);
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 8, end: 0),
       duration: const Duration(milliseconds: 240),
@@ -402,12 +642,9 @@ class _ChatBubble extends StatelessWidget {
                   vertical: 12,
                 ),
                 decoration: BoxDecoration(
-                  gradient: isMe
-                      ? const LinearGradient(
-                          colors: [DreamyColors.primary, DreamyColors.hotPink],
-                        )
-                      : null,
-                  color: isMe ? null : Colors.white.withValues(alpha: 0.055),
+                  color: isMe
+                      ? DreamyColors.bubbleUser(context)
+                      : DreamyColors.bubbleAI(context),
                   borderRadius: BorderRadius.only(
                     topLeft: const Radius.circular(22),
                     topRight: const Radius.circular(22),
@@ -415,22 +652,25 @@ class _ChatBubble extends StatelessWidget {
                     bottomRight: Radius.circular(isMe ? 6 : 22),
                   ),
                   border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.08),
+                    color: DreamyColors.aiBubbleText(
+                      context,
+                    ).withValues(alpha: 0.08),
+                    width: 0.5,
                   ),
-                  boxShadow: isMe
-                      ? [
-                          BoxShadow(
-                            color: DreamyColors.primary.withValues(alpha: 0.28),
-                            blurRadius: 22,
-                            offset: const Offset(0, 10),
-                          ),
-                        ]
-                      : null,
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: isMe ? 0.04 : 0.08),
+                      blurRadius: isMe ? 0 : 4,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
                 ),
                 child: Text(
                   text,
-                  style: const TextStyle(
-                    color: DreamyColors.textPrimary,
+                  style: TextStyle(
+                    color: isMe
+                        ? DreamyColors.userBubbleText(context)
+                        : DreamyColors.aiBubbleText(context),
                     fontSize: 16,
                     height: 1.5,
                   ),
@@ -441,6 +681,154 @@ class _ChatBubble extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Widget _buildMediatorCard(BuildContext context) {
+    final proposal = _firstProposal();
+    String proposalText(String key) {
+      final value = proposal == null ? null : proposal[key];
+      return value?.toString() ?? '';
+    }
+
+    final proposalRole = metadata['proposal_role']?.toString() ?? '';
+    final eventType = metadata['event_type']?.toString() ?? '';
+    final isReceiver =
+        proposalRole == 'receiver' || eventType == 'incoming_match_interest';
+    final matchedName = proposalText('matched_user_name').trim();
+    final matchedId = proposalText('matched_user_id').trim();
+    final candidateId = matchedName.isNotEmpty
+        ? matchedName
+        : matchedId.isNotEmpty
+        ? matchedId
+        : metadata['other_id']?.toString() ?? '';
+    final primaryReason = isReceiver
+        ? proposalText('receiver_reason')
+        : proposalText('recommendation_reason');
+    final fallbackReason = isReceiver
+        ? proposalText('recommendation_reason')
+        : proposalText('receiver_reason');
+    final reason = primaryReason.trim().isNotEmpty
+        ? primaryReason
+        : fallbackReason.trim().isNotEmpty
+        ? fallbackReason
+        : text;
+
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 8, end: 0),
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+      builder: (context, value, child) {
+        return Opacity(
+          opacity: (1 - value / 8).clamp(0, 1).toDouble(),
+          child: Transform.translate(offset: Offset(0, value), child: child),
+        );
+      },
+      child: Padding(
+        padding: const EdgeInsets.only(left: 46, right: 18, bottom: 18),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Container(
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.of(context).size.width * 0.82,
+            ),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: DreamyColors.brand(context).withValues(alpha: 0.26),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: DreamyColors.textPrimaryColor(
+                  context,
+                ).withValues(alpha: 0.18),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      Icons.auto_awesome_rounded,
+                      size: 16,
+                      color: DreamyColors.textPrimaryColor(context),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '阿月牽線提案',
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                  ],
+                ),
+                if (candidateId.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    candidateId,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ],
+                const SizedBox(height: 8),
+                Text(
+                  reason.trim().isNotEmpty ? reason : text,
+                  style: TextStyle(
+                    color: DreamyColors.textPrimaryColor(context),
+                    height: 1.45,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                if (isActionFinished)
+                  Text(
+                    '已處理',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: DreamyColors.textPrimaryColor(
+                        context,
+                      ).withValues(alpha: 0.62),
+                    ),
+                  )
+                else
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: isActionPending || onCardAction == null
+                              ? null
+                              : () => onCardAction!(metadata, false),
+                          child: const Text('婉拒'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: ElevatedButton(
+                          onPressed: isActionPending || onCardAction == null
+                              ? null
+                              : () => onCardAction!(metadata, true),
+                          child: isActionPending
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Text('接受'),
+                        ),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Map<String, dynamic>? _firstProposal() {
+    final matches = metadata['matches'];
+    if (matches is List && matches.isNotEmpty) {
+      final first = matches.first;
+      if (first is Map<String, dynamic>) return first;
+    }
+    return null;
   }
 }
 

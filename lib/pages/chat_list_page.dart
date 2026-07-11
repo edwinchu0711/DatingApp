@@ -82,31 +82,35 @@ class _ChatListPageState extends State<ChatListPage> {
       // Seed users can live only in the matching backend.
     }
 
-    final roomId = _chatService.getRoomId(currentUserId, contact.id);
-    final messages = await _chatService.getMessages(roomId);
+    final messages = await _chatService.getMessages(
+      currentUserId: currentUserId,
+      contactId: contact.id,
+    );
     final latestMessage = messages.isNotEmpty
         ? messages.first.content
         : (contact.context.isNotEmpty ? contact.context : '你們已經對上頻率，開場不用太完美。');
 
     return _ChatListContact(
       id: contact.id,
-      name: dreamyFallbackName(name, _contacts.length),
+      name: name.trim().isNotEmpty ? name.trim() : contact.id,
       photoId: photoId,
       latestMessage: latestMessage,
       unread: false,
+      mediatorUnreadCount: contact.mediatorUnreadCount,
     );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       extendBodyBehindAppBar: true,
       body: DreamyBackground(
         child: SafeArea(
           child: RefreshIndicator(
             onRefresh: _loadUsers,
-            color: DreamyColors.accent,
-            backgroundColor: DreamyColors.indigo,
+            color: DreamyColors.brand(context),
+            backgroundColor: DreamyColors.surface2(context),
             child: _isLoading
                 ? const Center(child: TypingIndicator(label: '正在讀取同頻聊天室'))
                 : _contacts.isEmpty
@@ -147,6 +151,8 @@ class _ChatListPageState extends State<ChatListPage> {
                                   otherUserId: contact.id,
                                   otherUserName: contact.name,
                                   otherUserPhotoId: contact.photoId,
+                                  mediatorUnreadCount:
+                                      contact.mediatorUnreadCount,
                                 ),
                               ),
                             );
@@ -172,8 +178,9 @@ class _ChatListPageState extends State<ChatListPage> {
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
-                                        color: DreamyColors.textSecondary
-                                            .withValues(alpha: 0.68),
+                                        color: DreamyColors.textSubColor(
+                                          context,
+                                        ).withValues(alpha: 0.8),
                                       ),
                                     ),
                                   ],
@@ -183,20 +190,15 @@ class _ChatListPageState extends State<ChatListPage> {
                                 Container(
                                   width: 10,
                                   height: 10,
-                                  decoration: const BoxDecoration(
+                                  decoration: BoxDecoration(
                                     shape: BoxShape.circle,
-                                    gradient: LinearGradient(
-                                      colors: [
-                                        DreamyColors.accent,
-                                        DreamyColors.hotPink,
-                                      ],
-                                    ),
+                                    color: DreamyColors.brand(context),
                                   ),
                                 )
                               else
-                                const Icon(
+                                Icon(
                                   Icons.chevron_right,
-                                  color: DreamyColors.textMuted,
+                                  color: DreamyColors.textSubColor(context),
                                 ),
                             ],
                           ),
@@ -257,6 +259,7 @@ class _ChatListContact {
   final String? photoId;
   final String latestMessage;
   final bool unread;
+  final int mediatorUnreadCount;
 
   const _ChatListContact({
     required this.id,
@@ -264,5 +267,6 @@ class _ChatListContact {
     required this.photoId,
     required this.latestMessage,
     required this.unread,
+    required this.mediatorUnreadCount,
   });
 }

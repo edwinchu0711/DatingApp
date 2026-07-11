@@ -127,7 +127,7 @@ class _RegisterPageState extends State<RegisterPage> {
       );
 
       if (mounted) {
-        _showSnackBar('帳號建立完成，接著讓 AI 更懂你。');
+        _showSnackBar('帳號建立完成，接著讓阿月更懂你。');
         Navigator.pushReplacement(
           context,
           MaterialPageRoute(
@@ -154,6 +154,7 @@ class _RegisterPageState extends State<RegisterPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       extendBodyBehindAppBar: true,
       appBar: AppBar(),
       body: DreamyBackground(
@@ -288,12 +289,14 @@ class _RegisterPageState extends State<RegisterPage> {
                           key: const Key('register_button'),
                           onPressed: _isLoading ? null : _register,
                           child: _isLoading
-                              ? const SizedBox(
+                              ? SizedBox(
                                   height: 20,
                                   width: 20,
                                   child: CircularProgressIndicator(
                                     strokeWidth: 2,
-                                    color: Colors.white,
+                                    color: DreamyColors.brandForeground(
+                                      context,
+                                    ),
                                   ),
                                 )
                               : const Text('建立帳號'),
@@ -314,8 +317,8 @@ class _RegisterPageState extends State<RegisterPage> {
     return DropdownButtonFormField<String>(
       key: const Key('gender_dropdown'),
       initialValue: _selectedGender,
-      dropdownColor: DreamyColors.indigo,
-      style: const TextStyle(color: DreamyColors.textPrimary),
+      dropdownColor: DreamyColors.surface2(context),
+      style: TextStyle(color: DreamyColors.textPrimaryColor(context)),
       decoration: const InputDecoration(
         labelText: '性別',
         prefixIcon: Icon(Icons.people_outline),
@@ -332,8 +335,8 @@ class _RegisterPageState extends State<RegisterPage> {
     return DropdownButtonFormField<String>(
       key: const Key('region_dropdown'),
       initialValue: _selectedRegion,
-      dropdownColor: DreamyColors.indigo,
-      style: const TextStyle(color: DreamyColors.textPrimary),
+      dropdownColor: DreamyColors.surface2(context),
+      style: TextStyle(color: DreamyColors.textPrimaryColor(context)),
       decoration: const InputDecoration(
         labelText: '地區',
         prefixIcon: Icon(Icons.location_on_outlined),

@@ -4,7 +4,7 @@ class AppwriteConfig {
   // For Android emulator, use 10.0.2.2 to connect to host machine
   // For physical device, use the actual IP address of the host
   static const String endpoint = 'https://appwrite.misproject.us.ci/v1';
-  static const String projectId = '69bcd7ed002b81443788';
+  static const String projectId = '6a44de590010fa46afbd';
   static const String databaseId = 'dating_db';
   static const String collectionId = 'user_profiles';
   static const String chatCollectionId = 'chat_messages';

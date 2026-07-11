@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show File;
 import 'dart:math' as math;
 import 'dart:ui';
@@ -5,21 +6,217 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 
 import '../services/matchmaking_api_service.dart';
-import '../theme/app_theme.dart';
 
 class DreamyColors {
-  static const midnight = AppTheme.midnight;
-  static const midnight2 = AppTheme.midnight2;
-  static const indigo = AppTheme.indigo;
-  static const deepPurple = AppTheme.deepPurple;
-  static const primary = AppTheme.primary;
-  static const primaryDark = AppTheme.primaryDark;
-  static const accent = AppTheme.accent;
-  static const hotPink = AppTheme.hotPink;
-  static const cyan = AppTheme.cyan;
-  static const textPrimary = AppTheme.textPrimary;
-  static const textSecondary = AppTheme.textSecondary;
-  static const textMuted = AppTheme.textMuted;
+  static const kBackground = Color(0xFF0D0D0D);
+  static const kSurface = Color(0xFF141414);
+  static const kSurface2 = Color(0xFF1A1A1A);
+  static const kBrand = Color(0xFFFFF9A6);
+  static const kTextPrimary = Color(0xFFFFFFFF);
+  static const kTextDark = Color(0xFF0D0D0D);
+  static const kBubbleUser = Color(0xFFE8E8E8);
+  static const kBubbleAI = Color(0xFF1E1E1E);
+
+  static const kLightBackground = Color(0xFFFFFFFF);
+  static const kLightSurface = Color(0xFFF5F5F5);
+  static const kLightSurface2 = Color(0xFFEFEFEF);
+  static const kLightBrand = Color(0xFFFFF9A6);
+  static const kLightTextPrimary = Color(0xFF0D0D0D);
+  static const kLightTextSub = Color(0x800D0D0D);
+  static const kLightBubbleAI = Color(0xFFFFF9A6);
+  static const kLightBubbleUser = Color(0xFF1A1A1A);
+
+  static const kNightBlueBackground = Color(0xFF0D1117);
+  static const kNightBlueSurface = Color(0xFF161B22);
+  static const kNightBlueSurface2 = Color(0xFF21262D);
+  static const kNightBluePrimary = Color(0xFF58A6FF);
+  static const kNightBlueSecondary = Color(0xFF238636);
+  static const kNightBlueTextPrimary = Color(0xFFC9D1D9);
+  static const kNightBlueTextSecondary = Color(0xFF8B949E);
+  static const kNightBlueBorder = Color(0xFF30363D);
+  static const kNightBlueBubbleUser = Color(0xFF1F6FEB);
+  static const kNightBlueBubbleAI = Color(0xFF21262D);
+
+  static const kRetroBackground = Color(0xFFFFF8F0);
+  static const kRetroSurface = Color(0xFFFFFDF9);
+  static const kRetroSurface2 = Color(0xFFFFEFE2);
+  static const kRetroPeach = Color(0xFFE89567);
+  static const kRetroMint = Color(0xFF4CC8A5);
+  static const kRetroTextPrimary = Color(0xFF55433A);
+  static const kRetroTextSecondary = Color(0xFF9C7F70);
+  static const kRetroBorder = Color(0xFFE7C7B3);
+  static const kRetroBubbleUser = Color(0xFFE89567);
+  static const kRetroBubbleAI = Color(0xFFFFFCF8);
+
+  static const midnight = kLightBackground;
+  static const midnight2 = kLightSurface;
+  static const indigo = kLightSurface2;
+  static const deepPurple = kLightSurface2;
+  static const primary = kLightBrand;
+  static const primaryDark = kLightBrand;
+  static const accent = kLightBrand;
+  static const hotPink = kLightBrand;
+  static const cyan = kLightBrand;
+  static const textPrimary = kLightTextPrimary;
+  static const textSecondary = kLightTextSub;
+  static const textMuted = Color(0x610D0D0D);
+
+  static const brandShadow = BoxShadow(
+    color: Color(0x1A000000),
+    blurRadius: 6,
+    offset: Offset(0, 2),
+  );
+
+  static bool isRetro(BuildContext context) =>
+      Theme.of(context).colorScheme.primary == kRetroPeach;
+
+  static bool isLight(BuildContext context) =>
+      !isRetro(context) && Theme.of(context).brightness == Brightness.light;
+
+  static bool isNightBlue(BuildContext context) =>
+      Theme.of(context).colorScheme.primary == kNightBluePrimary;
+
+  static Color background(BuildContext context) => isRetro(context)
+      ? kRetroBackground
+      : isLight(context)
+      ? kLightBackground
+      : isNightBlue(context)
+      ? kNightBlueBackground
+      : kBackground;
+
+  static Color surface(BuildContext context) => isRetro(context)
+      ? kRetroSurface
+      : isLight(context)
+      ? kLightSurface
+      : isNightBlue(context)
+      ? kNightBlueSurface
+      : kSurface;
+
+  static Color surface2(BuildContext context) => isRetro(context)
+      ? kRetroSurface2
+      : isLight(context)
+      ? kLightSurface2
+      : isNightBlue(context)
+      ? kNightBlueSurface2
+      : kSurface2;
+
+  static Color brand(BuildContext context) => isRetro(context)
+      ? kRetroPeach
+      : isLight(context)
+      ? kLightBrand
+      : isNightBlue(context)
+      ? kNightBluePrimary
+      : kBrand;
+
+  static Color textPrimaryColor(BuildContext context) => isRetro(context)
+      ? kRetroTextPrimary
+      : isLight(context)
+      ? kLightTextPrimary
+      : isNightBlue(context)
+      ? kNightBlueTextPrimary
+      : kTextPrimary;
+
+  static Color textSubColor(BuildContext context) => isRetro(context)
+      ? kRetroTextSecondary
+      : isLight(context)
+      ? kLightTextSub
+      : isNightBlue(context)
+      ? kNightBlueTextSecondary
+      : kTextPrimary.withValues(alpha: 0.72);
+
+  static Color bubbleAI(BuildContext context) => isRetro(context)
+      ? kRetroBubbleAI
+      : isLight(context)
+      ? kLightBubbleAI
+      : isNightBlue(context)
+      ? kNightBlueBubbleAI
+      : kBubbleAI;
+
+  static Color bubbleUser(BuildContext context) => isRetro(context)
+      ? kRetroBubbleUser
+      : isLight(context)
+      ? kLightBubbleUser
+      : isNightBlue(context)
+      ? kNightBlueBubbleUser
+      : kBubbleUser;
+
+  static Color userBubbleText(BuildContext context) => isRetro(context)
+      ? Colors.white
+      : isLight(context) || isNightBlue(context)
+      ? Colors.white
+      : kTextDark;
+
+  static Color aiBubbleText(BuildContext context) => isRetro(context)
+      ? kRetroTextPrimary
+      : isLight(context)
+      ? kLightTextPrimary
+      : isNightBlue(context)
+      ? kNightBlueTextPrimary
+      : kTextPrimary;
+
+  static Color avatarFill(BuildContext context) => isRetro(context)
+      ? kRetroPeach
+      : isLight(context)
+      ? kLightTextPrimary
+      : isNightBlue(context)
+      ? kNightBluePrimary
+      : kBrand;
+
+  static Color avatarIcon(BuildContext context) => isRetro(context)
+      ? Colors.white
+      : isLight(context)
+      ? kLightBrand
+      : isNightBlue(context)
+      ? Colors.white
+      : kTextDark;
+
+  static Color border(BuildContext context) => isRetro(context)
+      ? kRetroBorder
+      : isNightBlue(context)
+      ? kNightBlueBorder
+      : textPrimaryColor(
+          context,
+        ).withValues(alpha: isLight(context) ? 0.12 : 0.07);
+
+  static Color brandForeground(BuildContext context) => isRetro(context)
+      ? kRetroTextPrimary
+      : isNightBlue(context)
+      ? Colors.white
+      : isLight(context)
+      ? kLightTextPrimary
+      : kTextDark;
+
+  static List<BoxShadow> cardShadow(BuildContext context) {
+    if (!isLight(context)) {
+      return const [
+        BoxShadow(
+          color: Colors.transparent,
+          blurRadius: 0,
+          offset: Offset.zero,
+        ),
+      ];
+    }
+    return [
+      BoxShadow(
+        color: Colors.black.withValues(alpha: 0.06),
+        blurRadius: 16,
+        offset: const Offset(0, 4),
+      ),
+    ];
+  }
+
+  static List<BoxShadow> brandShadowFor(BuildContext context) {
+    if (!isLight(context)) {
+      return const [
+        BoxShadow(
+          color: Colors.transparent,
+          blurRadius: 0,
+          offset: Offset.zero,
+        ),
+      ];
+    }
+    return const [brandShadow];
+  }
 }
 
 class DreamyBackground extends StatefulWidget {
@@ -40,210 +237,42 @@ class DreamyBackground extends StatefulWidget {
   State<DreamyBackground> createState() => _DreamyBackgroundState();
 }
 
-class _DreamyBackgroundState extends State<DreamyBackground>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 12),
-    )..repeat();
-  }
-
+class _DreamyBackgroundState extends State<DreamyBackground> {
   @override
   Widget build(BuildContext context) {
-    return ColoredBox(
-      color: DreamyColors.midnight,
-      child: Stack(
-        children: [
-          const Positioned.fill(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    DreamyColors.midnight,
-                    DreamyColors.midnight2,
-                    DreamyColors.indigo,
-                    DreamyColors.deepPurple,
-                  ],
-                ),
-              ),
-            ),
-          ),
-          AnimatedBuilder(
-            animation: _controller,
-            builder: (context, child) {
-              final t = _controller.value * math.pi * 2;
-              return Stack(
-                children: [
-                  _GlowBlob(
-                    size: 300,
-                    color: DreamyColors.primary,
-                    top: -90 + math.sin(t) * 16,
-                    left: -100 + math.cos(t) * 12,
-                    opacity: 0.30,
-                  ),
-                  _GlowBlob(
-                    size: 360,
-                    color: DreamyColors.cyan,
-                    right: -150 + math.sin(t * 0.8) * 18,
-                    bottom: 30 + math.cos(t * 0.8) * 18,
-                    opacity: 0.18,
-                  ),
-                  _GlowBlob(
-                    size: 260,
-                    color: DreamyColors.accent,
-                    top:
-                        MediaQuery.of(context).size.height * 0.34 +
-                        math.cos(t * 0.6) * 18,
-                    right: -70 + math.sin(t * 0.6) * 10,
-                    opacity: 0.16,
-                  ),
-                ],
-              );
-            },
-          ),
-          if (widget.includeWave)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: CustomPaint(
-                size: const Size(double.infinity, 150),
-                painter: DreamyWavePainter(),
-              ),
-            ),
-          if (widget.topBlur) const _TopBlurVeil(),
-          Positioned.fill(
-            child: Padding(
-              padding: widget.padding ?? EdgeInsets.zero,
-              child: widget.child,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-}
-
-class _TopBlurVeil extends StatelessWidget {
-  const _TopBlurVeil();
-
-  @override
-  Widget build(BuildContext context) {
-    return Positioned(
-      left: 0,
-      right: 0,
-      top: 0,
-      height: MediaQuery.of(context).padding.top + 104,
-      child: IgnorePointer(
-        child: ClipRect(
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    DreamyColors.midnight.withValues(alpha: 0.28),
-                    DreamyColors.midnight.withValues(alpha: 0.10),
-                    Colors.transparent,
-                  ],
-                ),
-              ),
-            ),
-          ),
+    return Container(
+      color: DreamyColors.background(context),
+      child: CustomPaint(
+        painter: DreamyColors.isRetro(context) ? _RetroDotPainter() : null,
+        child: Padding(
+          padding: widget.padding ?? EdgeInsets.zero,
+          child: widget.child,
         ),
       ),
     );
   }
 }
 
-class _GlowBlob extends StatelessWidget {
-  final double size;
-  final Color color;
-  final double opacity;
-  final double? top;
-  final double? left;
-  final double? right;
-  final double? bottom;
-
-  const _GlowBlob({
-    required this.size,
-    required this.color,
-    required this.opacity,
-    this.top,
-    this.left,
-    this.right,
-    this.bottom,
-  });
+class _RetroDotPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = DreamyColors.kRetroPeach.withValues(alpha: 0.48);
+    const spacing = 18.0;
+    for (var y = spacing / 2; y < size.height; y += spacing) {
+      for (var x = spacing / 2; x < size.width; x += spacing) {
+        canvas.drawCircle(Offset(x, y), 0.8, paint);
+      }
+    }
+  }
 
   @override
-  Widget build(BuildContext context) {
-    return Positioned(
-      top: top,
-      left: left,
-      right: right,
-      bottom: bottom,
-      child: IgnorePointer(
-        child: ImageFiltered(
-          imageFilter: ImageFilter.blur(sigmaX: 46, sigmaY: 46),
-          child: Container(
-            width: size,
-            height: size,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: RadialGradient(
-                colors: [
-                  color.withValues(alpha: opacity),
-                  color.withValues(alpha: opacity * 0.34),
-                  Colors.transparent,
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  bool shouldRepaint(covariant _RetroDotPainter oldDelegate) => false;
 }
 
 class DreamyWavePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..shader = const LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [Color(0x22FFFFFF), Color(0x05000000)],
-      ).createShader(Offset.zero & size)
-      ..style = PaintingStyle.fill;
-
-    final path = Path()..moveTo(0, size.height * 0.58);
-    for (var x = 0.0; x <= size.width; x += 12) {
-      final y =
-          size.height * 0.58 +
-          math.sin(x / size.width * math.pi * 2.2) * 18 +
-          math.sin(x / size.width * math.pi * 4.3) * 7;
-      path.lineTo(x, y);
-    }
-    path
-      ..lineTo(size.width, size.height)
-      ..lineTo(0, size.height)
-      ..close();
-    canvas.drawPath(path, paint);
+    return;
   }
 
   @override
@@ -257,6 +286,9 @@ class GlassCard extends StatelessWidget {
   final double opacity;
   final VoidCallback? onTap;
   final Border? border;
+  final Color? color;
+  final List<BoxShadow>? boxShadow;
+  final bool blur;
 
   const GlassCard({
     super.key,
@@ -266,33 +298,35 @@ class GlassCard extends StatelessWidget {
     this.opacity = 0.052,
     this.onTap,
     this.border,
+    this.color,
+    this.boxShadow,
+    this.blur = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    final card = ClipRRect(
-      borderRadius: BorderRadius.circular(radius),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
-        child: Container(
-          padding: padding,
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: opacity),
-            borderRadius: BorderRadius.circular(radius),
-            border:
-                border ??
-                Border.all(color: Colors.white.withValues(alpha: 0.10)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.18),
-                blurRadius: 46,
-                offset: const Offset(0, 20),
-              ),
-            ],
-          ),
-          child: child,
-        ),
+    final effectiveRadius = DreamyColors.isRetro(context)
+        ? math.min(radius, 10.0)
+        : radius;
+    final content = Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: color ?? DreamyColors.surface(context),
+        borderRadius: BorderRadius.circular(effectiveRadius),
+        border: border ?? Border.all(color: DreamyColors.border(context)),
+        boxShadow: boxShadow ?? DreamyColors.cardShadow(context),
       ),
+      child: child,
+    );
+
+    final card = ClipRRect(
+      borderRadius: BorderRadius.circular(effectiveRadius),
+      child: blur
+          ? BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+              child: content,
+            )
+          : content,
     );
 
     if (onTap == null) return card;
@@ -369,12 +403,15 @@ class GlowButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final effectiveRadius = DreamyColors.isRetro(context)
+        ? math.min(radius, 8.0)
+        : radius;
     final content = Row(
       mainAxisSize: MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         if (icon != null) ...[
-          Icon(icon, color: DreamyColors.textPrimary, size: 19),
+          Icon(icon, color: DreamyColors.brandForeground(context), size: 19),
           const SizedBox(width: 8),
         ],
         Flexible(child: child),
@@ -384,50 +421,38 @@ class GlowButton extends StatelessWidget {
     return PressableScale(
       onTap: onPressed,
       pressedScale: 0.96,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(radius),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-          child: Container(
-            height: height,
-            padding: padding,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(radius),
-              gradient: outlined
-                  ? null
-                  : LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [
-                        DreamyColors.primary.withValues(alpha: 0.30),
-                        DreamyColors.hotPink.withValues(alpha: 0.22),
-                      ],
-                    ),
-              color: outlined ? Colors.white.withValues(alpha: 0.045) : null,
-              border: Border.all(
-                color: outlined
-                    ? Colors.white.withValues(alpha: 0.13)
-                    : Colors.white.withValues(alpha: 0.08),
-              ),
-              boxShadow: outlined
-                  ? null
-                  : [
-                      BoxShadow(
-                        color: DreamyColors.primary.withValues(alpha: 0.14),
-                        blurRadius: 28,
-                        offset: const Offset(0, 12),
-                      ),
-                    ],
+      child: Container(
+        height: height,
+        padding: padding,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(effectiveRadius),
+          color: outlined ? Colors.transparent : DreamyColors.brand(context),
+          border: Border.all(
+            color: outlined
+                ? DreamyColors.textPrimaryColor(context).withValues(
+                    alpha: DreamyColors.isLight(context) ? 0.30 : 0.40,
+                  )
+                : DreamyColors.brand(context),
+            width: 1,
+          ),
+          boxShadow: outlined ? null : DreamyColors.brandShadowFor(context),
+        ),
+        child: DefaultTextStyle(
+          style: TextStyle(
+            color: outlined
+                ? DreamyColors.textPrimaryColor(context)
+                : DreamyColors.brandForeground(context),
+            fontSize: 15,
+            fontWeight: outlined ? FontWeight.w400 : FontWeight.w500,
+          ),
+          child: IconTheme(
+            data: IconThemeData(
+              color: outlined
+                  ? DreamyColors.textPrimaryColor(context)
+                  : DreamyColors.brandForeground(context),
             ),
-            child: DefaultTextStyle(
-              style: const TextStyle(
-                color: DreamyColors.textPrimary,
-                fontSize: 15,
-                fontWeight: FontWeight.w800,
-              ),
-              child: content,
-            ),
+            child: content,
           ),
         ),
       ),
@@ -481,16 +506,16 @@ class GlassInput extends StatelessWidget {
       maxLength: maxLength,
       enabled: enabled,
       onFieldSubmitted: onSubmitted,
-      cursorColor: DreamyColors.accent,
-      style: const TextStyle(
-        color: DreamyColors.textPrimary,
+      cursorColor: DreamyColors.textPrimaryColor(context),
+      style: TextStyle(
+        color: DreamyColors.textPrimaryColor(context),
         fontSize: 16,
         fontWeight: FontWeight.w600,
       ),
       decoration: InputDecoration(
         labelText: label,
         hintText: hint,
-        counterStyle: const TextStyle(color: DreamyColors.textMuted),
+        counterStyle: TextStyle(color: DreamyColors.textSubColor(context)),
         prefixIcon: Icon(prefixIcon),
         suffixIcon: suffixIcon == null
             ? null
@@ -549,33 +574,6 @@ class AnimatedInputField extends StatelessWidget {
   }
 }
 
-class GradientButton extends StatelessWidget {
-  final VoidCallback? onPressed;
-  final Widget child;
-  final List<Color>? gradientColors;
-  final double height;
-  final double borderRadius;
-
-  const GradientButton({
-    super.key,
-    required this.onPressed,
-    required this.child,
-    this.gradientColors,
-    this.height = 56,
-    this.borderRadius = 20,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return GlowButton(
-      onPressed: onPressed,
-      height: height,
-      radius: borderRadius,
-      child: child,
-    );
-  }
-}
-
 class FloatingNavBar extends StatelessWidget {
   final int selectedIndex;
   final ValueChanged<int> onSelected;
@@ -590,84 +588,91 @@ class FloatingNavBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isRetro = DreamyColors.isRetro(context);
     return SafeArea(
       top: false,
       minimum: const EdgeInsets.fromLTRB(24, 0, 24, 16),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(28),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30),
-          child: Container(
-            height: 64,
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.055),
-              borderRadius: BorderRadius.circular(28),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.24),
-                  blurRadius: 34,
-                  offset: const Offset(0, 16),
+      child: Container(
+        height: 64,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        decoration: BoxDecoration(
+          color: DreamyColors.isLight(context)
+              ? Colors.white.withValues(alpha: 0.95)
+              : DreamyColors.surface2(context).withValues(
+                  alpha: DreamyColors.isNightBlue(context) ? 0.96 : 0.88,
                 ),
-              ],
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: List.generate(items.length, (index) {
-                final item = items[index];
-                final active = selectedIndex == index;
-                return Expanded(
-                  child: PressableScale(
-                    onTap: () => onSelected(index),
-                    pressedScale: 0.94,
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 260),
-                      curve: Curves.easeOutBack,
-                      margin: const EdgeInsets.symmetric(horizontal: 4),
-                      height: 48,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(22),
-                        gradient: active
-                            ? LinearGradient(
-                                colors: [
-                                  Colors.white.withValues(alpha: 0.12),
-                                  DreamyColors.primary.withValues(alpha: 0.12),
-                                  DreamyColors.hotPink.withValues(alpha: 0.09),
-                                ],
-                              )
-                            : null,
-                        border: active
-                            ? Border.all(
-                                color: Colors.white.withValues(alpha: 0.12),
-                              )
-                            : null,
-                        boxShadow: active
-                            ? [
-                                BoxShadow(
-                                  color: DreamyColors.primary.withValues(
-                                    alpha: 0.12,
-                                  ),
-                                  blurRadius: 20,
-                                  offset: const Offset(0, 8),
-                                ),
-                              ]
-                            : null,
-                      ),
-                      child: Tooltip(
-                        message: item.label,
-                        child: Icon(
-                          active ? item.activeIcon : item.icon,
-                          color: active ? Colors.white : DreamyColors.textMuted,
-                          size: 25,
-                        ),
-                      ),
+          borderRadius: BorderRadius.circular(isRetro ? 10 : 28),
+          border: Border.all(
+            color: isRetro || DreamyColors.isNightBlue(context)
+                ? DreamyColors.border(context)
+                : DreamyColors.textPrimaryColor(context).withValues(
+                    alpha: DreamyColors.isLight(context) ? 0.08 : 0.10,
+                  ),
+          ),
+          boxShadow: DreamyColors.isLight(context)
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.08),
+                    blurRadius: 20,
+                    offset: const Offset(0, 4),
+                  ),
+                ]
+              : const [BoxShadow(color: Colors.transparent, blurRadius: 0)],
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceAround,
+          children: List.generate(items.length, (index) {
+            final item = items[index];
+            final active = selectedIndex == index;
+            return Expanded(
+              child: PressableScale(
+                onTap: () => onSelected(index),
+                pressedScale: 0.94,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 260),
+                  curve: Curves.easeOutBack,
+                  margin: const EdgeInsets.symmetric(horizontal: 4),
+                  height: 48,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(isRetro ? 7 : 20),
+                    color: active
+                        ? DreamyColors.brand(context).withValues(
+                            alpha: isRetro
+                                ? 0.18
+                                : DreamyColors.isLight(context)
+                                ? 0.9
+                                : DreamyColors.isNightBlue(context)
+                                ? 0.16
+                                : 0.16,
+                          )
+                        : Colors.transparent,
+                    boxShadow: active && DreamyColors.isLight(context)
+                        ? [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.08),
+                              blurRadius: 4,
+                            ),
+                          ]
+                        : null,
+                  ),
+                  child: Tooltip(
+                    message: item.label,
+                    child: Icon(
+                      active ? item.activeIcon : item.icon,
+                      color: active
+                          ? (DreamyColors.isLight(context)
+                                ? DreamyColors.kLightTextPrimary
+                                : DreamyColors.brand(context))
+                          : DreamyColors.textSubColor(context).withValues(
+                              alpha: DreamyColors.isLight(context) ? 0.55 : 0.7,
+                            ),
+                      size: 25,
                     ),
                   ),
-                );
-              }),
-            ),
-          ),
+                ),
+              ),
+            );
+          }),
         ),
       ),
     );
@@ -704,31 +709,29 @@ class GlowAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isRetro = DreamyColors.isRetro(context);
     return Container(
       width: size,
       height: size,
       padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: LinearGradient(colors: [glowColor, DreamyColors.accent]),
-        boxShadow: [
-          BoxShadow(
-            color: glowColor.withValues(alpha: 0.38),
-            blurRadius: 20,
-            spreadRadius: 1,
-          ),
-        ],
+        shape: isRetro ? BoxShape.rectangle : BoxShape.circle,
+        borderRadius: isRetro ? BorderRadius.circular(7) : null,
+        border: isRetro ? Border.all(color: DreamyColors.border(context)) : null,
+        color: DreamyColors.avatarFill(context),
+        boxShadow: DreamyColors.brandShadowFor(context),
       ),
-      child: ClipOval(
+      child: ClipRRect(
+        borderRadius: isRetro ? BorderRadius.circular(5) : BorderRadius.circular(size),
         child: Container(
-          color: DreamyColors.indigo,
+          color: DreamyColors.avatarFill(context),
           child:
               child ??
               (image != null
                   ? Image(image: image!, fit: BoxFit.cover)
                   : Icon(
                       fallbackIcon,
-                      color: DreamyColors.textPrimary,
+                      color: DreamyColors.avatarIcon(context),
                       size: size * 0.46,
                     )),
         ),
@@ -740,31 +743,48 @@ class GlowAvatar extends StatelessWidget {
 class VibeTag extends StatelessWidget {
   final String label;
   final IconData? icon;
+  final bool filled;
 
-  const VibeTag(this.label, {super.key, this.icon});
+  const VibeTag(this.label, {super.key, this.icon, this.filled = false});
 
   @override
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: DreamyColors.primary.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.09)),
+        color: filled ? DreamyColors.brand(context) : Colors.transparent,
+        borderRadius: BorderRadius.circular(
+          DreamyColors.isRetro(context) ? 6 : 999,
+        ),
+        border: Border.all(
+          color: filled
+              ? DreamyColors.brand(context)
+              : DreamyColors.border(context),
+          width: 1,
+        ),
+        boxShadow: filled ? DreamyColors.brandShadowFor(context) : null,
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[
-            Icon(icon, color: DreamyColors.accent, size: 14),
+            Icon(
+              icon,
+              color: filled
+                  ? DreamyColors.brandForeground(context)
+                  : DreamyColors.textPrimaryColor(context),
+              size: 14,
+            ),
             const SizedBox(width: 6),
           ],
           Text(
             label,
-            style: const TextStyle(
-              color: DreamyColors.textPrimary,
+            style: TextStyle(
+              color: filled
+                  ? DreamyColors.brandForeground(context)
+                  : DreamyColors.textPrimaryColor(context),
               fontSize: 12,
-              fontWeight: FontWeight.w700,
+              fontWeight: filled ? FontWeight.w500 : FontWeight.w400,
             ),
           ),
         ],
@@ -835,6 +855,248 @@ class TypingIndicator extends StatefulWidget {
   State<TypingIndicator> createState() => _TypingIndicatorState();
 }
 
+const List<String> loadingLabels = [
+  '我們都不是最好的人，卻是彼此之間剛剛好的人',
+  '和一個人相遇，就是一種運氣',
+  '一生戎馬走了半生，只為遇見一個難能可貴的你',
+];
+
+class FlowerBloomLoading extends StatefulWidget {
+  const FlowerBloomLoading({super.key});
+
+  @override
+  State<FlowerBloomLoading> createState() => _FlowerBloomLoadingState();
+}
+
+class _FlowerBloomLoadingState extends State<FlowerBloomLoading>
+    with TickerProviderStateMixin {
+  late final AnimationController _bloomController;
+  late final AnimationController _idleController;
+  Timer? _labelTimer;
+  int _labelIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _bloomController = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 12),
+    )..forward();
+    _idleController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 9666),
+    )..repeat();
+    _labelTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (!mounted) return;
+      setState(() => _labelIndex = (_labelIndex + 1) % loadingLabels.length);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          width: 148,
+          height: 168,
+          child: AnimatedBuilder(
+            animation: Listenable.merge([_bloomController, _idleController]),
+            builder: (context, child) {
+              return CustomPaint(
+                painter: FlowerBloomPainter(
+                  bloom: _bloomController.value,
+                  idle: _bloomController.isCompleted
+                      ? _idleController.value * math.pi * 2
+                      : 0,
+                  isLight: DreamyColors.isLight(context),
+                  isNightBlue: DreamyColors.isNightBlue(context),
+                ),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 18),
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 420),
+          child: Text(
+            loadingLabels[_labelIndex],
+            key: ValueKey(_labelIndex),
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: DreamyColors.textPrimaryColor(
+                context,
+              ).withValues(alpha: DreamyColors.isLight(context) ? 0.38 : 0.42),
+              fontSize: 12,
+              letterSpacing: 1.4,
+              fontWeight: FontWeight.w300,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  void dispose() {
+    _labelTimer?.cancel();
+    _bloomController.dispose();
+    _idleController.dispose();
+    super.dispose();
+  }
+}
+
+class FlowerBloomPainter extends CustomPainter {
+  final double bloom;
+  final double idle;
+  final bool isLight;
+  final bool isNightBlue;
+
+  FlowerBloomPainter({
+    required this.bloom,
+    required this.idle,
+    required this.isLight,
+    required this.isNightBlue,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height * 0.58);
+    final stemBase = Offset(size.width / 2, size.height - 8);
+    final stemTop = center + const Offset(0, 10);
+    final breathe = 1 + math.sin(idle) * 0.012;
+
+    final stemProgress = (bloom / 0.25).clamp(0.0, 1.0);
+    final stemPath = Path()
+      ..moveTo(stemBase.dx, stemBase.dy)
+      ..cubicTo(
+        stemBase.dx - 16,
+        stemBase.dy - 42,
+        stemTop.dx + 18,
+        stemTop.dy + 38,
+        stemTop.dx,
+        stemTop.dy,
+      );
+    final stemMetric = stemPath.computeMetrics().first;
+    final stemPaint = Paint()
+      ..color =
+          (isLight
+                  ? DreamyColors.kLightTextPrimary
+                  : isNightBlue
+                  ? DreamyColors.kNightBlueTextPrimary
+                  : DreamyColors.kBrand)
+              .withValues(alpha: isLight ? 0.25 : 0.6)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round;
+    canvas.drawPath(
+      stemMetric.extractPath(0, stemMetric.length * stemProgress),
+      stemPaint,
+    );
+
+    _drawLeaf(canvas, center + const Offset(-6, 38), -1, _phase(0.18, 0.32));
+    _drawLeaf(canvas, center + const Offset(8, 28), 1, _phase(0.27, 0.41));
+
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.scale(breathe);
+    for (var i = 0; i < 6; i++) {
+      final open = Curves.easeInOutCubic.transform(
+        ((bloom - 0.18 - i * 0.028) / (0.87 - 0.18)).clamp(0.0, 1.0),
+      );
+      _drawPetal(canvas, i * (math.pi * 2 / 6), open);
+    }
+
+    final centerProgress = Curves.easeOutCubic.transform(_phase(0.80, 0.96));
+    final ringPaint = Paint()
+      ..color = (isLight ? DreamyColors.kLightTextPrimary : Colors.white)
+          .withValues(alpha: (isLight ? 0.7 : 0.88) * centerProgress)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4;
+    canvas.drawCircle(Offset.zero, 9, ringPaint);
+    final dotPaint = Paint()
+      ..color =
+          (isLight
+                  ? DreamyColors.kLightBrand
+                  : isNightBlue
+                  ? DreamyColors.kNightBluePrimary
+                  : DreamyColors.kBrand)
+              .withValues(alpha: centerProgress);
+    canvas.drawCircle(Offset.zero, 4.5, dotPaint);
+    canvas.restore();
+  }
+
+  double _phase(double start, double end) {
+    return ((bloom - start) / (end - start)).clamp(0.0, 1.0);
+  }
+
+  void _drawLeaf(Canvas canvas, Offset origin, int direction, double progress) {
+    if (progress <= 0) return;
+    final scale = Curves.easeOutCubic.transform(progress);
+    final paint = Paint()
+      ..color =
+          (isLight
+                  ? DreamyColors.kLightTextPrimary
+                  : isNightBlue
+                  ? DreamyColors.kNightBlueTextPrimary
+                  : DreamyColors.kBrand)
+              .withValues(alpha: isLight ? 0.15 : 0.38)
+      ..style = PaintingStyle.fill;
+    canvas.save();
+    canvas.translate(origin.dx, origin.dy);
+    canvas.scale(scale * direction, scale);
+    final path = Path()
+      ..moveTo(0, 0)
+      ..cubicTo(12, -10, 28, -10, 36, 2)
+      ..cubicTo(24, 10, 10, 10, 0, 0)
+      ..close();
+    canvas.drawPath(path, paint);
+    canvas.restore();
+  }
+
+  void _drawPetal(Canvas canvas, double angle, double openProgress) {
+    if (openProgress <= 0) return;
+    final w = 20 * (0.05 + 0.95 * openProgress);
+    final l = 46 * (0.52 + 0.48 * openProgress);
+    final paint = Paint()
+      ..color =
+          (isLight
+                  ? DreamyColors.kLightBrand
+                  : isNightBlue
+                  ? DreamyColors.kNightBluePrimary
+                  : DreamyColors.kBrand)
+              .withValues(
+                alpha: isLight
+                    ? 0.55 + 0.45 * openProgress
+                    : 0.28 + 0.72 * openProgress,
+              )
+      ..style = PaintingStyle.fill;
+
+    final path = Path()
+      ..moveTo(0, 0)
+      ..cubicTo(-w * .55, -l * .18, -w, -l * .46, -w * .55, -l * .73)
+      ..cubicTo(-w * .22, -l * .91, -w * .08, -l * .97, 0, -l)
+      ..cubicTo(w * .08, -l * .97, w * .22, -l * .91, w * .55, -l * .73)
+      ..cubicTo(w, -l * .46, w * .55, -l * .18, 0, 0)
+      ..close();
+    canvas.save();
+    canvas.rotate(angle);
+    if (isLight) {
+      canvas.drawShadow(path, Colors.black.withValues(alpha: 0.10), 3, false);
+    }
+    canvas.drawPath(path, paint);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant FlowerBloomPainter oldDelegate) {
+    return oldDelegate.bloom != bloom ||
+        oldDelegate.idle != idle ||
+        oldDelegate.isLight != isLight ||
+        oldDelegate.isNightBlue != isNightBlue;
+  }
+}
+
 class _TypingIndicatorState extends State<TypingIndicator>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
@@ -867,7 +1129,9 @@ class _TypingIndicatorState extends State<TypingIndicator>
               margin: const EdgeInsets.symmetric(horizontal: 3),
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: DreamyColors.accent.withValues(alpha: 0.9),
+                color: DreamyColors.isLight(context)
+                    ? DreamyColors.kLightTextPrimary.withValues(alpha: 0.4)
+                    : DreamyColors.brand(context),
               ),
             ),
           ),
@@ -875,7 +1139,7 @@ class _TypingIndicatorState extends State<TypingIndicator>
           const SizedBox(width: 8),
           Text(
             widget.label!,
-            style: const TextStyle(color: DreamyColors.textSecondary),
+            style: TextStyle(color: DreamyColors.textSubColor(context)),
           ),
         ],
       ],
@@ -937,9 +1201,9 @@ class _SparkleEffectState extends State<SparkleEffect>
                 opacity: (1 - v).clamp(0, 1).toDouble(),
                 child: Transform.scale(
                   scale: 0.7 + v * 1.4,
-                  child: const Icon(
+                  child: Icon(
                     Icons.auto_awesome,
-                    color: DreamyColors.accent,
+                    color: DreamyColors.textPrimaryColor(context),
                     size: 42,
                   ),
                 ),
@@ -963,6 +1227,7 @@ class MatchRevealCard extends StatelessWidget {
   final int index;
   final String? decision;
   final bool isPending;
+  final String acceptLabel;
   final VoidCallback onDecline;
   final VoidCallback onAccept;
 
@@ -972,6 +1237,7 @@ class MatchRevealCard extends StatelessWidget {
     required this.index,
     this.decision,
     required this.isPending,
+    this.acceptLabel = '發送邀請',
     required this.onDecline,
     required this.onAccept,
   });
@@ -985,8 +1251,8 @@ class MatchRevealCard extends StatelessWidget {
                 ? candidate.contrastLabel
                 : '深夜共鳴型',
           ];
-    final name = dreamyFallbackName(candidate.userId, index);
-    final score = 87 + (index * 3 % 9);
+    final displayName = candidate.displayName.trim();
+    final name = displayName.isNotEmpty ? displayName : candidate.userId;
 
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 22, end: 0),
@@ -999,78 +1265,94 @@ class MatchRevealCard extends StatelessWidget {
         );
       },
       child: GlassCard(
-        radius: 28,
-        opacity: 0.06,
-        border: Border.all(color: DreamyColors.primary.withValues(alpha: 0.16)),
-        child: Stack(
+        radius: 22,
+        padding: const EdgeInsets.all(18),
+        border: Border.all(
+          color: DreamyColors.textPrimaryColor(
+            context,
+          ).withValues(alpha: DreamyColors.isLight(context) ? 0.12 : 0.55),
+          width: 1,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const _GlowBlob(
-              size: 150,
-              color: DreamyColors.accent,
-              opacity: 0.24,
-              right: -40,
-              top: -40,
-            ),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            Row(
               children: [
-                Row(
-                  children: [
-                    VibeTag('$score% 契合度', icon: Icons.favorite),
-                    const Spacer(),
-                    const Icon(Icons.auto_awesome, color: DreamyColors.accent),
-                  ],
+                const VibeTag('AI 推薦', icon: Icons.auto_awesome, filled: true),
+                const Spacer(),
+                Icon(
+                  Icons.auto_awesome,
+                  color: DreamyColors.textPrimaryColor(
+                    context,
+                  ).withValues(alpha: 0.55),
                 ),
-                const SizedBox(height: 18),
-                Text(name, style: Theme.of(context).textTheme.headlineSmall),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: tags.map((tag) => VibeTag(tag)).toList(),
-                ),
-                const SizedBox(height: 18),
-                Text(
-                  '你們的頻率很接近',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  candidate.recommendationReason.isEmpty
-                      ? 'AI 覺得你們可能會聊到忘記時間，從生活節奏到情緒回應都有很自然的接點。'
-                      : candidate.recommendationReason,
-                  style: Theme.of(context).textTheme.bodyMedium,
-                ),
-                const SizedBox(height: 20),
-                if (decision != null)
-                  SparkleEffect(
-                    active:
-                        decision!.contains('送出') || decision!.contains('接受'),
-                    child: VibeTag(decision!, icon: Icons.check_circle),
-                  )
-                else if (isPending)
-                  const Center(child: TypingIndicator(label: '正在把心意送出去'))
-                else
-                  Row(
-                    children: [
-                      Expanded(
-                        child: GlowButton(
-                          onPressed: onDecline,
-                          outlined: true,
-                          child: const Text('婉拒'),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: GlowButton(
-                          onPressed: onAccept,
-                          child: const Text('發送邀請'),
-                        ),
-                      ),
-                    ],
-                  ),
               ],
             ),
+            const SizedBox(height: 18),
+            Text(name, style: Theme.of(context).textTheme.headlineSmall),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: tags.map((tag) => VibeTag(tag)).toList(),
+            ),
+            const SizedBox(height: 18),
+            Text(
+              '你們的頻率很接近',
+              style: TextStyle(
+                color: DreamyColors.textPrimaryColor(
+                  context,
+                ).withValues(alpha: DreamyColors.isLight(context) ? 0.45 : 1),
+                fontSize: 11,
+                letterSpacing: 1.2,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              candidate.recommendationReason.isEmpty
+                  ? 'AI 覺得你們可能會聊到忘記時間，從生活節奏到情緒回應都有很自然的接點。'
+                  : candidate.recommendationReason,
+              style: TextStyle(
+                color: DreamyColors.textPrimaryColor(
+                  context,
+                ).withValues(alpha: 0.7),
+                fontSize: 14,
+                height: 1.5,
+              ),
+            ),
+            const SizedBox(height: 20),
+            if (decision != null)
+              SparkleEffect(
+                active: decision!.contains('送出') || decision!.contains('接受'),
+                child: VibeTag(
+                  decision!,
+                  icon: Icons.check_circle,
+                  filled: true,
+                ),
+              )
+            else if (isPending)
+              const Center(child: TypingIndicator(label: '正在把心意送出去'))
+            else
+              Row(
+                children: [
+                  Expanded(
+                    child: GlowButton(
+                      onPressed: onDecline,
+                      outlined: true,
+                      child: const Text('婉拒'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: GlowButton(
+                      onPressed: onAccept,
+                      child: Text(acceptLabel),
+                    ),
+                  ),
+                ],
+              ),
           ],
         ),
       ),
@@ -1112,7 +1394,7 @@ class ProfilePhoto extends StatelessWidget {
       child = Icon(
         Icons.person,
         size: size * 0.42,
-        color: DreamyColors.textPrimary,
+        color: DreamyColors.brand(context),
       );
     }
 

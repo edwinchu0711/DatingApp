@@ -18,9 +18,9 @@ class _MainPageState extends State<MainPage> {
 
   late final List<Widget> _pages = [
     const ChatListPage(),
-    MatchingPage(onOpenMatchResults: () => _onItemTapped(2)),
-    MatchResultsPage(key: MatchResultsPage.sharedKey),
+    const MatchingPage(),
     const SettingsPage(),
+    MatchResultsPage(key: MatchResultsPage.sharedKey),
   ];
 
   void _onItemTapped(int index) {
@@ -31,7 +31,7 @@ class _MainPageState extends State<MainPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       extendBody: true,
-      backgroundColor: Colors.transparent,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: Stack(
         children: [
           Positioned.fill(
@@ -54,11 +54,6 @@ class _MainPageState extends State<MainPage> {
                   icon: Icons.favorite_border,
                   activeIcon: Icons.favorite,
                   label: '配對',
-                ),
-                FloatingNavItem(
-                  icon: Icons.style_outlined,
-                  activeIcon: Icons.style,
-                  label: '結果',
                 ),
                 FloatingNavItem(
                   icon: Icons.person_outline,

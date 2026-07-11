@@ -143,6 +143,7 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       extendBodyBehindAppBar: true,
       body: DreamyBackground(
         child: _isLoading
@@ -212,9 +213,9 @@ class _SettingsPageState extends State<SettingsPage> {
             icon: Icons.person_outline,
             title: '編輯個人資料',
             subtitle: '讓 AI 看見更立體的你',
-            trailing: const Icon(
+            trailing: Icon(
               Icons.chevron_right,
-              color: DreamyColors.textMuted,
+              color: DreamyColors.textSubColor(context),
             ),
             onTap: () => Navigator.push(
               context,
@@ -240,8 +241,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 : DropdownButtonHideUnderline(
                     child: DropdownButton<String>(
                       value: _proactiveFrequency,
-                      dropdownColor: DreamyColors.indigo,
-                      style: const TextStyle(color: DreamyColors.textPrimary),
+                      dropdownColor: DreamyColors.surface2(context),
+                      style: TextStyle(
+                        color: DreamyColors.textPrimaryColor(context),
+                      ),
                       items: const [
                         DropdownMenuItem(value: 'none', child: Text('已暫停')),
                         DropdownMenuItem(value: '60', child: Text('1 分鐘')),
@@ -261,17 +264,19 @@ class _SettingsPageState extends State<SettingsPage> {
             trailing: Switch(
               value: true,
               onChanged: (_) {},
-              activeThumbColor: DreamyColors.accent,
-              activeTrackColor: DreamyColors.primary.withValues(alpha: 0.36),
+              activeThumbColor: DreamyColors.brand(context),
+              activeTrackColor: DreamyColors.brand(
+                context,
+              ).withValues(alpha: 0.36),
             ),
           ),
           _settingTile(
             icon: Icons.palette_outlined,
             title: '選擇主題',
             subtitle: '切換不同的深夜氛圍',
-            trailing: const Icon(
+            trailing: Icon(
               Icons.chevron_right,
-              color: DreamyColors.textMuted,
+              color: DreamyColors.textSubColor(context),
             ),
             onTap: () => Navigator.push(
               context,
@@ -284,9 +289,9 @@ class _SettingsPageState extends State<SettingsPage> {
             icon: Icons.warning_amber_outlined,
             title: '安全與隱私',
             subtitle: '管理帳號與互動安全',
-            trailing: const Icon(
+            trailing: Icon(
               Icons.chevron_right,
-              color: DreamyColors.textMuted,
+              color: DreamyColors.textSubColor(context),
             ),
             onTap: () {},
           ),
@@ -294,9 +299,9 @@ class _SettingsPageState extends State<SettingsPage> {
             icon: Icons.help_outline,
             title: '使用說明',
             subtitle: '了解 AI 如何校準推薦',
-            trailing: const Icon(
+            trailing: Icon(
               Icons.chevron_right,
-              color: DreamyColors.textMuted,
+              color: DreamyColors.textSubColor(context),
             ),
             onTap: () {},
           ),
@@ -325,9 +330,13 @@ class _SettingsPageState extends State<SettingsPage> {
         margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.055),
+          color: Theme.of(context).cardTheme.color,
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+          border: Border.all(
+            color: Theme.of(
+              context,
+            ).colorScheme.onSurface.withValues(alpha: 0.08),
+          ),
         ),
         child: Row(
           children: [
@@ -509,6 +518,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       extendBodyBehindAppBar: true,
       appBar: AppBar(title: const Text('編輯個人資料')),
       body: DreamyBackground(
@@ -588,12 +598,12 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                   child: GlowButton(
                     onPressed: _isLoading ? null : _saveProfile,
                     child: _isLoading
-                        ? const SizedBox(
+                        ? SizedBox(
                             width: 20,
                             height: 20,
                             child: CircularProgressIndicator(
                               strokeWidth: 2,
-                              color: Colors.white,
+                              color: DreamyColors.brandForeground(context),
                             ),
                           )
                         : const Text('儲存更新'),
@@ -635,8 +645,8 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   Widget _buildRegionDropdown() {
     return DropdownButtonFormField<String>(
       initialValue: _selectedRegion,
-      dropdownColor: DreamyColors.indigo,
-      style: const TextStyle(color: DreamyColors.textPrimary),
+      dropdownColor: DreamyColors.surface2(context),
+      style: TextStyle(color: DreamyColors.textPrimaryColor(context)),
       decoration: const InputDecoration(
         labelText: '地區',
         prefixIcon: Icon(Icons.location_on_outlined),
@@ -666,6 +676,7 @@ class ThemeSelectionPage extends StatelessWidget {
     final themeProvider = Provider.of<ThemeProvider>(context);
 
     return Scaffold(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       extendBodyBehindAppBar: true,
       appBar: AppBar(title: const Text('選擇主題')),
       body: DreamyBackground(
@@ -676,7 +687,6 @@ class ThemeSelectionPage extends StatelessWidget {
             itemBuilder: (context, index) {
               final type = ThemeType.values[index];
               final isSelected = themeProvider.currentTheme == type;
-              final previewColors = AppTheme.getThemePreviewColors(type);
               final themeName = themeNames[type] ?? '主題';
 
               return Padding(
@@ -689,11 +699,9 @@ class ThemeSelectionPage extends StatelessWidget {
                     boxShadow: isSelected
                         ? [
                             BoxShadow(
-                              color: DreamyColors.primary.withValues(
-                                alpha: 0.38,
-                              ),
-                              blurRadius: 28,
-                              offset: const Offset(0, 12),
+                              color: Colors.black.withValues(alpha: 0.08),
+                              blurRadius: 8,
+                              offset: const Offset(0, 2),
                             ),
                           ]
                         : null,
@@ -702,8 +710,12 @@ class ThemeSelectionPage extends StatelessWidget {
                     radius: 28,
                     border: Border.all(
                       color: isSelected
-                          ? DreamyColors.accent.withValues(alpha: 0.42)
-                          : Colors.white.withValues(alpha: 0.08),
+                          ? Theme.of(
+                              context,
+                            ).colorScheme.primary.withValues(alpha: 0.55)
+                          : Theme.of(
+                              context,
+                            ).colorScheme.onSurface.withValues(alpha: 0.12),
                       width: isSelected ? 1.6 : 1,
                     ),
                     onTap: () => themeProvider.setTheme(type),
@@ -714,15 +726,11 @@ class ThemeSelectionPage extends StatelessWidget {
                           height: 74,
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(20),
-                            gradient: LinearGradient(
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                              colors: previewColors,
-                            ),
+                            color: Theme.of(context).colorScheme.surface,
                           ),
                           child: Icon(
                             AppTheme.getThemeIcon(type),
-                            color: Colors.white,
+                            color: Theme.of(context).colorScheme.primary,
                             size: 34,
                           ),
                         ),
@@ -744,9 +752,9 @@ class ThemeSelectionPage extends StatelessWidget {
                           ),
                         ),
                         if (isSelected)
-                          const Icon(
+                          Icon(
                             Icons.check_circle,
-                            color: DreamyColors.accent,
+                            color: Theme.of(context).colorScheme.primary,
                             size: 30,
                           ),
                       ],
@@ -763,22 +771,14 @@ class ThemeSelectionPage extends StatelessWidget {
 
   String _getThemeDescription(ThemeType type) {
     switch (type) {
-      case ThemeType.dreamyPurple:
-        return '深紫、霧粉、AI 配對的主視覺。';
-      case ThemeType.coralOrange:
-        return '保留深夜底色，加入暖橘霓虹感。';
-      case ThemeType.sageGreen:
-        return '安靜、柔和，像夜裡的一口深呼吸。';
-      case ThemeType.midnightBlue:
-        return '更冷、更理性，適合藍紫星空氛圍。';
-      case ThemeType.sakuraPink:
-        return '霧粉光暈更重，情緒感更柔軟。';
-      case ThemeType.oceanBreeze:
-        return '藍光與海風感，適合清爽深夜。';
-      case ThemeType.mintGreen:
-        return '薄荷微光，乾淨但不失神秘感。';
-      case ThemeType.sunsetGold:
-        return '日落金點綴，讓夜色多一點溫度。';
+      case ThemeType.dark:
+        return '黑底、淺色文字與奶油黃重點，適合深夜使用。';
+      case ThemeType.light:
+        return '白底、淺灰卡片與黑色文字，保留奶油黃品牌重點。';
+      case ThemeType.nightBlue:
+        return '深藍黑底、藍色重點與 GitHub 風格細框線。';
+      case ThemeType.retroAyue:
+        return '米白點陣、蜜桃描邊與像素復古字體。';
     }
   }
 }
