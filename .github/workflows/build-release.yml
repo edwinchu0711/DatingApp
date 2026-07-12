@@ -1,0 +1,111 @@
+name: DatingApp-Build-and-Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本號碼 (例如: 1.0.0)'
+        required: true
+        type: string
+      release_notes:
+        description: '更新日誌 (例如: 修復登入 Bug、優化 UI)'
+        required: false
+        default: '日常維護與效能優化'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build & Release DatingApp
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 1. 自動抓取當前日期 (台北時間 UTC+8)
+      - name: Get Current Date
+        id: date
+        run: |
+          echo "RELEASE_DATE=$(TZ='Asia/Taipei' date +'%Y/%m/%d')" >> $GITHUB_OUTPUT
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      # ✅ 鎖定 Flutter 版本 (3.41.5)
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.5'
+          channel: 'stable'
+          architecture: x64
+          cache: true
+
+      - run: flutter pub get
+
+      # 2. 設定版本變數
+      - name: Set Version Metadata
+        id: set_version
+        run: |
+          VERSION="${{ github.event.inputs.version }}"
+          echo "VERSION=v$VERSION" >> $GITHUB_OUTPUT
+          echo "Building version: $VERSION"
+
+      # 3. 建立 Android APK (僅 v8a 版本)
+      - name: Build Android APK
+        run: flutter build apk --release --split-per-abi
+
+      # 4. 重新命名 v8a APK
+      - name: Rename APK
+        run: |
+          cd build/app/outputs/flutter-apk/
+          mv app-arm64-v8a-release.apk DatingApp-v8a.apk
+          echo "✅ APK (v8a) built successfully"
+
+      # 5. 安裝 Pods (iOS)
+      - name: Install Pods
+        run: pod install --repo-update
+        working-directory: ios
+
+      # 6. 建立 iOS (不簽名)
+      - name: Build iOS
+        run: flutter build ios --release --no-codesign
+
+      # 7. 打包 IPA
+      - name: Package IPA
+        run: |
+          mkdir Payload
+          mv Runner.app Payload/
+          zip -qq -r -9 DatingApp.ipa Payload
+        working-directory: build/ios/iphoneos
+
+      # 8. 準備產物目錄
+      - name: Stage Artifacts
+        run: |
+          mkdir -p dist
+          cp build/ios/iphoneos/DatingApp.ipa dist/
+          cp build/app/outputs/flutter-apk/DatingApp-v8a.apk dist/
+          ls -la dist/
+
+      # 9. 上傳到 Release (包含動態 Body)
+      - name: Upload to Release
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/*
+          file_glob: true
+          tag: ${{ steps.set_version.outputs.VERSION }}
+          overwrite: true
+          body: |
+            ## 📦 DatingApp 版本 ${{ github.event.inputs.version }}
+            
+            **📅 發布日期**: ${{ steps.date.outputs.RELEASE_DATE }}
+            
+            ### 📝 更新內容
+            ${{ github.event.inputs.release_notes }}
+            
+            
+            ---
+            *DatingApp 自動建置系統*
+            *版本號: ${{ github.event.inputs.version }} | Commit: ${{ github.sha }}*
