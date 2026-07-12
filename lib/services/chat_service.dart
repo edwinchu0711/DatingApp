@@ -102,7 +102,7 @@ class ChatService {
     if (configuredBaseUrl.isNotEmpty) {
       return configuredBaseUrl.replaceFirst(RegExp(r'/$'), '');
     }
-    return 'http://127.0.0.1:8000';
+    return 'https://service.misproject.us.ci';
   }
 
   String getRoomId(String currentUserId, String otherUserId) {

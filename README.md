@@ -218,7 +218,7 @@ http: ^1.6.0               # Match Maker API 通訊
 - Flutter SDK（>= 3.11.3）
 - Android SDK / iOS Xcode / Web / Desktop（依目標平台）
 - Appwrite 伺服器（本地端或雲端）
-- Match Maker 後端伺服器（預設 `http://127.0.0.1:8000`）
+- Match Maker 後端伺服器（預設 `https://service.misproject.us.ci`）
 
 ### 配置步驟
 
@@ -238,7 +238,7 @@ http: ^1.6.0               # Match Maker API 通訊
    - 確認 Appwrite 已建立 `dating_db` 資料庫與對應集合（users / chat_messages）。
 
 4. **配置 Match Maker 後端**
-   - 預設連線位址為 `http://127.0.0.1:8000`。
+   - 預設連線位址為 `https://service.misproject.us.ci`。
    - 可透過 Dart define 覆寫：`flutter run --dart-define=MATCHMAKER_API_URL=https://your-server.com`。
 
 5. **執行應用**

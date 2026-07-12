@@ -528,7 +528,7 @@ class MatchmakingApiService {
 
   static String get _defaultBaseUrl {
     if (configuredBaseUrl.isNotEmpty) return configuredBaseUrl;
-    return 'http://127.0.0.1:8000';
+    return 'https://service.misproject.us.ci';
   }
 
   Future<AssistantChatResponse> sendAssistantMessage({
