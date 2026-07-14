@@ -107,6 +107,7 @@ class _ChatListPageState extends State<ChatListPage> {
       extendBodyBehindAppBar: true,
       body: DreamyBackground(
         child: SafeArea(
+          bottom: false,
           child: RefreshIndicator(
             onRefresh: _loadUsers,
             color: DreamyColors.brand(context),

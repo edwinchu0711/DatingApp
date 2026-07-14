@@ -149,6 +149,7 @@ class _SettingsPageState extends State<SettingsPage> {
         child: _isLoading
             ? const Center(child: TypingIndicator(label: '正在讀取你的設定'))
             : SafeArea(
+                bottom: false,
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
                   children: [
@@ -204,6 +205,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _buildSettingsGroup() {
+    final themeProvider = Provider.of<ThemeProvider>(context);
     return GlassCard(
       radius: 28,
       padding: const EdgeInsets.symmetric(vertical: 8),
@@ -264,6 +266,21 @@ class _SettingsPageState extends State<SettingsPage> {
             trailing: Switch(
               value: true,
               onChanged: (_) {},
+              activeThumbColor: DreamyColors.brand(context),
+              activeTrackColor: DreamyColors.brand(
+                context,
+              ).withValues(alpha: 0.36),
+            ),
+          ),
+          _settingTile(
+            icon: Icons.blur_on_outlined,
+            title: '流體玻璃導覽列',
+            subtitle: '啟用毛玻璃背景與果凍滑動效果',
+            trailing: Switch(
+              value: themeProvider.enableLiquidGlass,
+              onChanged: (value) {
+                themeProvider.setLiquidGlassEnabled(value);
+              },
               activeThumbColor: DreamyColors.brand(context),
               activeTrackColor: DreamyColors.brand(
                 context,
