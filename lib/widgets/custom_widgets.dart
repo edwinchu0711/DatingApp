@@ -4,8 +4,11 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import '../services/matchmaking_api_service.dart';
+import '../theme/app_theme.dart';
 
 class DreamyColors {
   static const kBackground = Color(0xFF0D0D0D);
@@ -256,7 +259,8 @@ class _DreamyBackgroundState extends State<DreamyBackground> {
 class _RetroDotPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()..color = DreamyColors.kRetroPeach.withValues(alpha: 0.48);
+    final paint = Paint()
+      ..color = DreamyColors.kRetroPeach.withValues(alpha: 0.48);
     const spacing = 18.0;
     for (var y = spacing / 2; y < size.height; y += spacing) {
       for (var x = spacing / 2; x < size.width; x += spacing) {
@@ -589,90 +593,258 @@ class FloatingNavBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isRetro = DreamyColors.isRetro(context);
-    return SafeArea(
-      top: false,
-      minimum: const EdgeInsets.fromLTRB(24, 0, 24, 16),
-      child: Container(
-        height: 64,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-        decoration: BoxDecoration(
-          color: DreamyColors.isLight(context)
-              ? Colors.white.withValues(alpha: 0.95)
-              : DreamyColors.surface2(context).withValues(
-                  alpha: DreamyColors.isNightBlue(context) ? 0.96 : 0.88,
-                ),
-          borderRadius: BorderRadius.circular(isRetro ? 10 : 28),
-          border: Border.all(
-            color: isRetro || DreamyColors.isNightBlue(context)
-                ? DreamyColors.border(context)
-                : DreamyColors.textPrimaryColor(context).withValues(
-                    alpha: DreamyColors.isLight(context) ? 0.08 : 0.10,
+    final themeProvider = Provider.of<ThemeProvider>(context);
+    final enableLiquidGlass = themeProvider.enableLiquidGlass;
+
+    if (!enableLiquidGlass) {
+      return SafeArea(
+        top: false,
+        minimum: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+        child: Container(
+          height: 64,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          decoration: BoxDecoration(
+            color: DreamyColors.isLight(context)
+                ? Colors.white.withValues(alpha: 0.95)
+                : DreamyColors.surface2(context).withValues(
+                    alpha: DreamyColors.isNightBlue(context) ? 0.96 : 0.88,
                   ),
+            borderRadius: BorderRadius.circular(isRetro ? 10 : 28),
+            border: Border.all(
+              color: isRetro || DreamyColors.isNightBlue(context)
+                  ? DreamyColors.border(context)
+                  : DreamyColors.textPrimaryColor(context).withValues(
+                      alpha: DreamyColors.isLight(context) ? 0.08 : 0.10,
+                    ),
+            ),
+            boxShadow: DreamyColors.isLight(context)
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.08),
+                      blurRadius: 20,
+                      offset: const Offset(0, 4),
+                    ),
+                  ]
+                : const [BoxShadow(color: Colors.transparent, blurRadius: 0)],
           ),
-          boxShadow: DreamyColors.isLight(context)
-              ? [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.08),
-                    blurRadius: 20,
-                    offset: const Offset(0, 4),
-                  ),
-                ]
-              : const [BoxShadow(color: Colors.transparent, blurRadius: 0)],
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
-          children: List.generate(items.length, (index) {
-            final item = items[index];
-            final active = selectedIndex == index;
-            return Expanded(
-              child: PressableScale(
-                onTap: () => onSelected(index),
-                pressedScale: 0.94,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 260),
-                  curve: Curves.easeOutBack,
-                  margin: const EdgeInsets.symmetric(horizontal: 4),
-                  height: 48,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(isRetro ? 7 : 20),
-                    color: active
-                        ? DreamyColors.brand(context).withValues(
-                            alpha: isRetro
-                                ? 0.18
-                                : DreamyColors.isLight(context)
-                                ? 0.9
-                                : DreamyColors.isNightBlue(context)
-                                ? 0.16
-                                : 0.16,
-                          )
-                        : Colors.transparent,
-                    boxShadow: active && DreamyColors.isLight(context)
-                        ? [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.08),
-                              blurRadius: 4,
-                            ),
-                          ]
-                        : null,
-                  ),
-                  child: Tooltip(
-                    message: item.label,
-                    child: Icon(
-                      active ? item.activeIcon : item.icon,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: List.generate(items.length, (index) {
+              final item = items[index];
+              final active = selectedIndex == index;
+              return Expanded(
+                child: PressableScale(
+                  onTap: () => onSelected(index),
+                  pressedScale: 0.94,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 260),
+                    curve: Curves.easeOutBack,
+                    margin: const EdgeInsets.symmetric(horizontal: 4),
+                    height: 48,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(isRetro ? 7 : 20),
                       color: active
-                          ? (DreamyColors.isLight(context)
-                                ? DreamyColors.kLightTextPrimary
-                                : DreamyColors.brand(context))
-                          : DreamyColors.textSubColor(context).withValues(
-                              alpha: DreamyColors.isLight(context) ? 0.55 : 0.7,
-                            ),
-                      size: 25,
+                          ? DreamyColors.brand(context).withValues(
+                              alpha: isRetro
+                                  ? 0.18
+                                  : DreamyColors.isLight(context)
+                                  ? 0.9
+                                  : DreamyColors.isNightBlue(context)
+                                  ? 0.16
+                                  : 0.16,
+                            )
+                          : Colors.transparent,
+                      boxShadow: active && DreamyColors.isLight(context)
+                          ? [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.08),
+                                blurRadius: 4,
+                              ),
+                            ]
+                          : null,
+                    ),
+                    child: Tooltip(
+                      message: item.label,
+                      child: Icon(
+                        active ? item.activeIcon : item.icon,
+                        color: active
+                            ? (DreamyColors.isLight(context)
+                                  ? DreamyColors.kLightTextPrimary
+                                  : DreamyColors.brand(context))
+                            : DreamyColors.textSubColor(context).withValues(
+                                alpha: DreamyColors.isLight(context)
+                                    ? 0.55
+                                    : 0.7,
+                              ),
+                        size: 25,
+                      ),
                     ),
                   ),
                 ),
-              ),
-            );
-          }),
+              );
+            }),
+          ),
+        ),
+      );
+    }
+
+    final borderRadiusVal = isRetro ? 10.0 : 28.0;
+    final Color glassBgColor;
+    if (DreamyColors.isLight(context)) {
+      glassBgColor = Colors.white.withValues(alpha: 0.15);
+    } else if (DreamyColors.isNightBlue(context)) {
+      glassBgColor = DreamyColors.surface2(context).withValues(alpha: 0.25);
+    } else if (isRetro) {
+      glassBgColor = DreamyColors.surface2(context).withValues(alpha: 0.35);
+    } else {
+      glassBgColor = DreamyColors.surface2(context).withValues(alpha: 0.10);
+    }
+
+    final Border glassBorder = Border.all(
+      color: isRetro || DreamyColors.isNightBlue(context)
+          ? DreamyColors.border(context).withValues(alpha: 0.6)
+          : DreamyColors.textPrimaryColor(
+              context,
+            ).withValues(alpha: DreamyColors.isLight(context) ? 0.18 : 0.15),
+      width: 1.0,
+    );
+
+    final List<BoxShadow> glassShadows = DreamyColors.isLight(context)
+        ? [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.06),
+              blurRadius: 24,
+              offset: const Offset(0, 8),
+            ),
+            BoxShadow(
+              color: DreamyColors.brand(context).withValues(alpha: 0.05),
+              blurRadius: 16,
+              offset: const Offset(0, -2),
+            ),
+          ]
+        : [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.25),
+              blurRadius: 20,
+              offset: const Offset(0, 8),
+            ),
+            BoxShadow(
+              color: Colors.white.withValues(alpha: 0.03),
+              blurRadius: 1,
+              offset: const Offset(0, -1),
+            ),
+          ];
+
+    return SafeArea(
+      top: false,
+      minimum: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+      child: AdaptiveGlass(
+        quality: GlassQuality.premium,
+        shape: LiquidRoundedSuperellipse(borderRadius: borderRadiusVal),
+        settings: LiquidGlassSettings(
+          blur: 1,
+          glassColor: glassBgColor,
+          refractiveIndex: 1.05, // 調整此數值以控制背景放大的程度（折射率，例如 1.2 ~ 1.5）
+          thickness: 45, // 調整此數值以控制厚度感（這也會增強折射放大效果）
+          chromaticAberration: 0.02,
+          lightIntensity: 0.5,
+          specularSharpness: GlassSpecularSharpness.sharp,
+          shadow: glassShadows,
+          visibility: 1,
+        ),
+        child: Container(
+          height: 64,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          decoration: BoxDecoration(
+            border: glassBorder,
+            borderRadius: BorderRadius.circular(borderRadiusVal),
+          ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final totalWidth = constraints.maxWidth;
+              final tabWidth = totalWidth / items.length;
+
+              return Stack(
+                children: [
+                  AnimatedPositioned(
+                    duration: const Duration(milliseconds: 320),
+                    curve: Curves.easeOutBack,
+                    left: selectedIndex * tabWidth,
+                    width: tabWidth,
+                    top: 0,
+                    bottom: 0,
+                    child: Container(
+                      margin: const EdgeInsets.symmetric(horizontal: 4),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(isRetro ? 7 : 20),
+                        color: DreamyColors.brand(context).withValues(
+                          alpha: isRetro
+                              ? 0.18
+                              : DreamyColors.isLight(context)
+                              ? 0.22
+                              : 0.15,
+                        ),
+                        border: Border.all(
+                          color: DreamyColors.brand(
+                            context,
+                          ).withValues(alpha: isRetro ? 0.4 : 0.25),
+                          width: 1,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: DreamyColors.brand(context).withValues(
+                              alpha: DreamyColors.isLight(context)
+                                  ? 0.08
+                                  : 0.18,
+                            ),
+                            blurRadius: 8,
+                            spreadRadius: 1,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                    children: List.generate(items.length, (index) {
+                      final item = items[index];
+                      final active = selectedIndex == index;
+                      return Expanded(
+                        child: PressableScale(
+                          onTap: () => onSelected(index),
+                          pressedScale: 0.94,
+                          child: Container(
+                            height: 48,
+                            color: Colors.transparent,
+                            child: Center(
+                              child: Tooltip(
+                                message: item.label,
+                                child: Icon(
+                                  active ? item.activeIcon : item.icon,
+                                  color: active
+                                      ? (DreamyColors.isLight(context)
+                                            ? DreamyColors.kLightTextPrimary
+                                            : DreamyColors.brand(context))
+                                      : DreamyColors.textSubColor(
+                                          context,
+                                        ).withValues(
+                                          alpha: DreamyColors.isLight(context)
+                                              ? 0.55
+                                              : 0.7,
+                                        ),
+                                  size: 25,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
+                  ),
+                ],
+              );
+            },
+          ),
         ),
       ),
     );
@@ -717,12 +889,16 @@ class GlowAvatar extends StatelessWidget {
       decoration: BoxDecoration(
         shape: isRetro ? BoxShape.rectangle : BoxShape.circle,
         borderRadius: isRetro ? BorderRadius.circular(7) : null,
-        border: isRetro ? Border.all(color: DreamyColors.border(context)) : null,
+        border: isRetro
+            ? Border.all(color: DreamyColors.border(context))
+            : null,
         color: DreamyColors.avatarFill(context),
         boxShadow: DreamyColors.brandShadowFor(context),
       ),
       child: ClipRRect(
-        borderRadius: isRetro ? BorderRadius.circular(5) : BorderRadius.circular(size),
+        borderRadius: isRetro
+            ? BorderRadius.circular(5)
+            : BorderRadius.circular(size),
         child: Container(
           color: DreamyColors.avatarFill(context),
           child:

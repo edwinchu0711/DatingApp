@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' hide GlassCard;
 
 import '../services/auth_service.dart';
 import '../services/chat_service.dart';
@@ -117,7 +118,9 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
       // server messages we don't already know by id.
       final nonPending = _messages.where((m) => !m.isPending).toList();
       final knownIds = nonPending.map((m) => m.id).toSet();
-      final toPrepend = messages.where((m) => !knownIds.contains(m.id)).toList();
+      final toPrepend = messages
+          .where((m) => !knownIds.contains(m.id))
+          .toList();
       setState(() {
         _messages = [...stillPending, ...toPrepend, ...nonPending];
         _isLoading = false;
@@ -214,9 +217,9 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
             );
           });
         }
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('訊息因安全考量未送出')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('訊息因安全考量未送出')));
         return;
       }
 
@@ -319,96 +322,114 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           bottom: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-            child: GlassCard(
-              radius: 24,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              color: DreamyColors.isLight(context)
-                  ? Colors.white.withValues(alpha: 0.9)
-                  : DreamyColors.surface2(context).withValues(alpha: 0.85),
-              blur: true,
-              border: Border.all(
-                color: DreamyColors.textPrimaryColor(context).withValues(
-                  alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-                ),
-                width: 0.5,
+            child: AdaptiveGlass(
+              quality: GlassQuality.premium,
+
+              shape: LiquidRoundedSuperellipse(borderRadius: 24),
+              settings: LiquidGlassSettings(
+                blur: 1,
+                glassColor: DreamyColors.isLight(context)
+                    ? Colors.white.withValues(alpha: 0.15)
+                    : DreamyColors.surface2(context).withValues(alpha: 0.25),
+                refractiveIndex: 1.05,
+                thickness: 45,
+                chromaticAberration: 0.02,
+                lightIntensity: 0.5,
+                specularSharpness: GlassSpecularSharpness.sharp,
+                shadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.06),
+                    blurRadius: 8,
+                  ),
+                ],
+                visibility: 1,
               ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.06),
-                  blurRadius: 8,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
                 ),
-              ],
-              child: Row(
-                children: [
-                  IconButton(
-                    icon: Icon(
-                      Icons.arrow_back,
-                      color: DreamyColors.textPrimaryColor(context),
+                decoration: BoxDecoration(
+                  border: Border.all(
+                    color: DreamyColors.textPrimaryColor(context).withValues(
+                      alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
                     ),
-                    onPressed: () => Navigator.pop(context),
+                    width: 0.5,
                   ),
-                  _buildAvatar(42),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      widget.otherUserName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleMedium,
+                  borderRadius: BorderRadius.circular(24),
+                ),
+                child: Row(
+                  children: [
+                    IconButton(
+                      icon: Icon(
+                        Icons.arrow_back,
+                        color: DreamyColors.textPrimaryColor(context),
+                      ),
+                      onPressed: () => Navigator.pop(context),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Tooltip(
-                    message: '阿月悄悄話',
-                    child: InkWell(
-                      customBorder: const CircleBorder(),
-                      onTap: _openMediatorPrivateChat,
-                      child: Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: DreamyColors.textPrimaryColor(
-                              context,
-                            ).withValues(alpha: 0.22),
-                          ),
-                          color: DreamyColors.brand(
-                            context,
-                          ).withValues(alpha: 0.18),
-                        ),
-                        child: Stack(
-                          clipBehavior: Clip.none,
-                          alignment: Alignment.center,
-                          children: [
-                            Icon(
-                              Icons.dark_mode_rounded,
-                              size: 20,
-                              color: DreamyColors.textPrimaryColor(context),
+                    _buildAvatar(42),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        widget.otherUserName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Tooltip(
+                      message: '阿月悄悄話',
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: _openMediatorPrivateChat,
+                        child: Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: DreamyColors.textPrimaryColor(
+                                context,
+                              ).withValues(alpha: 0.22),
                             ),
-                            if (_hasMediatorUnread)
-                              Positioned(
-                                top: -2,
-                                right: -2,
-                                child: Container(
-                                  width: 10,
-                                  height: 10,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: const Color(0xFFE53935),
-                                    border: Border.all(
-                                      color: DreamyColors.surface(context),
-                                      width: 1.5,
+                            color: DreamyColors.brand(
+                              context,
+                            ).withValues(alpha: 0.18),
+                          ),
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            alignment: Alignment.center,
+                            children: [
+                              Icon(
+                                Icons.dark_mode_rounded,
+                                size: 20,
+                                color: DreamyColors.textPrimaryColor(context),
+                              ),
+                              if (_hasMediatorUnread)
+                                Positioned(
+                                  top: -2,
+                                  right: -2,
+                                  child: Container(
+                                    width: 10,
+                                    height: 10,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: const Color(0xFFE53935),
+                                      border: Border.all(
+                                        color: DreamyColors.surface(context),
+                                        width: 1.5,
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -416,7 +437,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
       ),
       body: Column(
         children: [
-          const SizedBox(height: 92),
+          const SizedBox(height: 40),
           Expanded(
             child: _isLoading
                 ? const Center(child: TypingIndicator(label: '正在打開聊天室'))
@@ -506,13 +527,13 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     final bubbleColor = isFailed
         ? DreamyColors.surface2(context).withValues(alpha: 0.6)
         : isMe
-            ? DreamyColors.bubbleUser(context)
-            : DreamyColors.bubbleAI(context);
+        ? DreamyColors.bubbleUser(context)
+        : DreamyColors.bubbleAI(context);
     final textColor = isFailed
         ? DreamyColors.textSubColor(context)
         : isMe
-            ? DreamyColors.userBubbleText(context)
-            : DreamyColors.aiBubbleText(context);
+        ? DreamyColors.userBubbleText(context)
+        : DreamyColors.aiBubbleText(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 18),
       child: Row(
@@ -563,7 +584,9 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                         color: textColor,
                         fontSize: 16,
                         height: 1.5,
-                        decoration: isFailed ? TextDecoration.lineThrough : null,
+                        decoration: isFailed
+                            ? TextDecoration.lineThrough
+                            : null,
                       ),
                     ),
                   ),

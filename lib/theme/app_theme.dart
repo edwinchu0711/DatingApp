@@ -476,10 +476,13 @@ class AppTheme {
 
 class ThemeProvider extends ChangeNotifier {
   static const String _themeKey = 'selected_theme';
+  static const String _liquidGlassKey = 'enable_liquid_glass';
 
   ThemeType _currentTheme = ThemeType.light;
+  bool _enableLiquidGlass = true;
 
   ThemeType get currentTheme => _currentTheme;
+  bool get enableLiquidGlass => _enableLiquidGlass;
 
   ThemeData get themeData => AppTheme.getThemeData(_currentTheme);
 
@@ -494,8 +497,9 @@ class ThemeProvider extends ChangeNotifier {
     final themeIndex = prefs.getInt(_themeKey);
     if (themeIndex != null && themeIndex < ThemeType.values.length) {
       _currentTheme = ThemeType.values[themeIndex];
-      notifyListeners();
     }
+    _enableLiquidGlass = prefs.getBool(_liquidGlassKey) ?? true;
+    notifyListeners();
   }
 
   Future<void> setTheme(ThemeType theme) async {
@@ -503,6 +507,14 @@ class ThemeProvider extends ChangeNotifier {
     _currentTheme = theme;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_themeKey, theme.index);
+    notifyListeners();
+  }
+
+  Future<void> setLiquidGlassEnabled(bool enabled) async {
+    if (_enableLiquidGlass == enabled) return;
+    _enableLiquidGlass = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_liquidGlassKey, enabled);
     notifyListeners();
   }
 

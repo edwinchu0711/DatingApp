@@ -113,6 +113,7 @@ class _MatchingPageState extends State<MatchingPage> {
       extendBodyBehindAppBar: true,
       body: DreamyBackground(
         child: SafeArea(
+          bottom: false,
           child: RefreshIndicator(
             onRefresh: _loadAnalysis,
             color: DreamyColors.brand(context),
