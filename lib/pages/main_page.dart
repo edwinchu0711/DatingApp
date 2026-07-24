@@ -29,9 +29,13 @@ class _MainPageState extends State<MainPage> {
 
   @override
   Widget build(BuildContext context) {
+    // Otter theme uses per-page watercolor DreamyBackground, so the outer
+    // scaffold must be transparent to let those show through. Other themes
+    // keep their solid scaffold color.
+    final isOtter = DreamyColors.isEtherealDrift(context);
     return Scaffold(
       extendBody: true,
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: isOtter ? Colors.transparent : Theme.of(context).scaffoldBackgroundColor,
       body: Stack(
         children: [
           Positioned.fill(
@@ -53,12 +57,12 @@ class _MainPageState extends State<MainPage> {
                 FloatingNavItem(
                   icon: Icons.favorite_border,
                   activeIcon: Icons.favorite,
-                  label: '配對',
+                  label: '心動對頻',
                 ),
                 FloatingNavItem(
                   icon: Icons.person_outline,
                   activeIcon: Icons.person,
-                  label: '我的',
+                  label: '個人頁面',
                 ),
               ],
             ),

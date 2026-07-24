@@ -9,6 +9,7 @@ import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import '../services/matchmaking_api_service.dart';
 import '../theme/app_theme.dart';
+import '../theme/ethereal_drift_tokens.dart';
 
 class DreamyColors {
   static const kBackground = Color(0xFF0D0D0D);
@@ -51,6 +52,18 @@ class DreamyColors {
   static const kRetroBubbleUser = Color(0xFFE89567);
   static const kRetroBubbleAI = Color(0xFFFFFCF8);
 
+  // ── Pixel SNES (pixel-style-guide.md) ─────────────────────────────
+  static const kPixelBackground = Color(0xFFF7EBDD);
+  static const kPixelSurface = Color(0xFFFDF6ED);
+  static const kPixelSurface2 = Color(0xFFF2C9A0);
+  static const kPixelPrimary = Color(0xFFE8935C);
+  static const kPixelPrimaryDark = Color(0xFFC97A45);
+  static const kPixelTextPrimary = Color(0xFF4A3B32);
+  static const kPixelTextSecondary = Color(0xFFA99184);
+  static const kPixelBorder = Color(0xFF4A3B32);
+  static const kPixelBubbleUser = Color(0xFFE8935C);
+  static const kPixelBubbleAI = Color(0xFFFDF6ED);
+
   static const midnight = kLightBackground;
   static const midnight2 = kLightSurface;
   static const indigo = kLightSurface2;
@@ -73,116 +86,262 @@ class DreamyColors {
   static bool isRetro(BuildContext context) =>
       Theme.of(context).colorScheme.primary == kRetroPeach;
 
+  static bool isPixelSnes(BuildContext context) =>
+      Theme.of(context).colorScheme.primary == kPixelPrimary;
+
+  /// True when the Otter (Ethereal Drift) theme is in light mode. Resolves
+  /// via the current [Theme]'s brightness so it reacts to the in-app
+  /// dark-mode toggle without rebuilding widgets that capture `kDrift*`.
+  static bool isOtterLight(BuildContext context) =>
+      isEtherealDrift(context) &&
+      Theme.of(context).brightness == Brightness.light;
+
   static bool isLight(BuildContext context) =>
-      !isRetro(context) && Theme.of(context).brightness == Brightness.light;
+      !isRetro(context) &&
+      !isPixelSnes(context) &&
+      !isEtherealDrift(context) &&
+      Theme.of(context).brightness == Brightness.light;
 
   static bool isNightBlue(BuildContext context) =>
       Theme.of(context).colorScheme.primary == kNightBluePrimary;
 
-  static Color background(BuildContext context) => isRetro(context)
+  static bool isEtherealDrift(BuildContext context) =>
+      Theme.of(context).colorScheme.primary == kDriftPrimary;
+
+  static Color background(BuildContext context) => isPixelSnes(context)
+      ? kPixelBackground
+      : isRetro(context)
       ? kRetroBackground
+      : isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftBackgroundLight
+            : kDriftBackground)
       : isLight(context)
       ? kLightBackground
       : isNightBlue(context)
       ? kNightBlueBackground
       : kBackground;
 
-  static Color surface(BuildContext context) => isRetro(context)
+  static Color surface(BuildContext context) => isPixelSnes(context)
+      ? kPixelSurface
+      : isRetro(context)
       ? kRetroSurface
+      : isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftSurfaceLight
+            : kDriftSurface)
       : isLight(context)
       ? kLightSurface
       : isNightBlue(context)
       ? kNightBlueSurface
       : kSurface;
 
-  static Color surface2(BuildContext context) => isRetro(context)
+  static Color surface2(BuildContext context) => isPixelSnes(context)
+      ? kPixelSurface2
+      : isRetro(context)
       ? kRetroSurface2
+      : isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftSurfaceContainerLight
+            : kDriftSurfaceContainer)
       : isLight(context)
       ? kLightSurface2
       : isNightBlue(context)
       ? kNightBlueSurface2
       : kSurface2;
 
-  static Color brand(BuildContext context) => isRetro(context)
+  static Color brand(BuildContext context) => isPixelSnes(context)
+      ? kPixelPrimary
+      : isRetro(context)
       ? kRetroPeach
+      : isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftPrimaryLight
+            : kDriftPrimary)
       : isLight(context)
       ? kLightBrand
       : isNightBlue(context)
       ? kNightBluePrimary
       : kBrand;
 
-  static Color textPrimaryColor(BuildContext context) => isRetro(context)
+  static Color textPrimaryColor(BuildContext context) => isPixelSnes(context)
+      ? kPixelTextPrimary
+      : isRetro(context)
       ? kRetroTextPrimary
+      : isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftOnSurfaceLight
+            : kDriftOnSurface)
       : isLight(context)
       ? kLightTextPrimary
       : isNightBlue(context)
       ? kNightBlueTextPrimary
       : kTextPrimary;
 
-  static Color textSubColor(BuildContext context) => isRetro(context)
+  static Color textSubColor(BuildContext context) => isPixelSnes(context)
+      ? kPixelTextSecondary
+      : isRetro(context)
       ? kRetroTextSecondary
+      : isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftOnSurfaceVariantLight
+            : kDriftOnSurfaceVariant)
       : isLight(context)
       ? kLightTextSub
       : isNightBlue(context)
       ? kNightBlueTextSecondary
       : kTextPrimary.withValues(alpha: 0.72);
 
-  static Color bubbleAI(BuildContext context) => isRetro(context)
+  static Color bubbleAI(BuildContext context) => isPixelSnes(context)
+      ? kPixelBubbleAI
+      : isRetro(context)
       ? kRetroBubbleAI
+      : isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftSurfaceContainerLight
+            : kDriftSurfaceContainer)
       : isLight(context)
       ? kLightBubbleAI
       : isNightBlue(context)
       ? kNightBlueBubbleAI
       : kBubbleAI;
 
-  static Color bubbleUser(BuildContext context) => isRetro(context)
+  static Color bubbleUser(BuildContext context) => isPixelSnes(context)
+      ? kPixelBubbleUser
+      : isRetro(context)
       ? kRetroBubbleUser
+      : isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftPrimaryContainerLight
+            : kDriftPrimaryContainer)
       : isLight(context)
       ? kLightBubbleUser
       : isNightBlue(context)
       ? kNightBlueBubbleUser
       : kBubbleUser;
 
-  static Color userBubbleText(BuildContext context) => isRetro(context)
+  static Color userBubbleText(BuildContext context) => isPixelSnes(context)
+      ? kPixelTextPrimary
+      : isRetro(context)
       ? Colors.white
+      : isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftOnPrimaryContainerLight
+            : kDriftOnPrimaryContainer)
       : isLight(context) || isNightBlue(context)
       ? Colors.white
       : kTextDark;
 
-  static Color aiBubbleText(BuildContext context) => isRetro(context)
+  static Color aiBubbleText(BuildContext context) => isPixelSnes(context)
+      ? kPixelTextPrimary
+      : isRetro(context)
       ? kRetroTextPrimary
+      : isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftOnSurfaceLight
+            : kDriftOnSurface)
       : isLight(context)
       ? kLightTextPrimary
       : isNightBlue(context)
       ? kNightBlueTextPrimary
       : kTextPrimary;
 
-  static Color avatarFill(BuildContext context) => isRetro(context)
+  static Color avatarFill(BuildContext context) => isPixelSnes(context)
+      ? kPixelPrimary
+      : isRetro(context)
       ? kRetroPeach
+      : isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftPrimaryContainerLight
+            : kDriftPrimaryContainer)
       : isLight(context)
       ? kLightTextPrimary
       : isNightBlue(context)
       ? kNightBluePrimary
       : kBrand;
 
-  static Color avatarIcon(BuildContext context) => isRetro(context)
+  static Color avatarIcon(BuildContext context) => isPixelSnes(context)
+      ? kPixelTextPrimary
+      : isRetro(context)
       ? Colors.white
+      : isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftOnPrimaryContainerLight
+            : kDriftOnPrimaryContainer)
       : isLight(context)
       ? kLightBrand
       : isNightBlue(context)
       ? Colors.white
       : kTextDark;
 
-  static Color border(BuildContext context) => isRetro(context)
+  static Color border(BuildContext context) => isPixelSnes(context)
+      ? kPixelBorder
+      : isRetro(context)
       ? kRetroBorder
+      : isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftOutlineVariantLight
+            : kDriftOutlineVariant)
       : isNightBlue(context)
       ? kNightBlueBorder
       : textPrimaryColor(
           context,
         ).withValues(alpha: isLight(context) ? 0.12 : 0.07);
 
-  static Color brandForeground(BuildContext context) => isRetro(context)
+  /// Otter primary container (user bubble / filled accents), brightness-aware.
+  static Color primaryContainer(BuildContext context) =>
+      isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftPrimaryContainerLight
+            : kDriftPrimaryContainer)
+      : brand(context);
+
+  /// Otter tertiary (Coral Heart — likes / matches), brightness-aware.
+  static Color tertiary(BuildContext context) => isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftTertiaryLight
+            : kDriftTertiary)
+      : brand(context);
+
+  /// Otter tertiary container, brightness-aware.
+  static Color tertiaryContainer(BuildContext context) =>
+      isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftTertiaryContainerLight
+            : kDriftTertiaryContainer)
+      : brand(context);
+
+  /// Otter primary fixed dim, brightness-aware.
+  static Color primaryFixedDim(BuildContext context) => isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftPrimaryFixedDimLight
+            : kDriftPrimaryFixedDim)
+      : brand(context);
+
+  /// Otter tertiary fixed dim, brightness-aware.
+  static Color tertiaryFixedDim(BuildContext context) =>
+      isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftTertiaryFixedDimLight
+            : kDriftTertiaryFixedDim)
+      : brand(context);
+
+  /// Otter on-primary-container (text on filled primary surfaces), brightness-aware.
+  static Color onPrimaryContainer(BuildContext context) =>
+      isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftOnPrimaryContainerLight
+            : kDriftOnPrimaryContainer)
+      : Colors.white;
+
+  static Color brandForeground(BuildContext context) => isPixelSnes(context)
+      ? kPixelTextPrimary
+      : isRetro(context)
       ? kRetroTextPrimary
+      : isEtherealDrift(context)
+      ? (Theme.of(context).brightness == Brightness.light
+            ? kDriftOnPrimaryLight
+            : kDriftOnPrimary)
       : isNightBlue(context)
       ? Colors.white
       : isLight(context)
@@ -190,12 +349,22 @@ class DreamyColors {
       : kTextDark;
 
   static List<BoxShadow> cardShadow(BuildContext context) {
-    if (!isLight(context)) {
+    if (isPixelSnes(context) ||
+        !isLight(context) && !isEtherealDrift(context)) {
       return const [
         BoxShadow(
           color: Colors.transparent,
           blurRadius: 0,
           offset: Offset.zero,
+        ),
+      ];
+    }
+    if (isEtherealDrift(context)) {
+      return [
+        BoxShadow(
+          color: OtterTokens.of(context).warmShadow,
+          blurRadius: 30,
+          offset: const Offset(0, 10),
         ),
       ];
     }
@@ -209,12 +378,22 @@ class DreamyColors {
   }
 
   static List<BoxShadow> brandShadowFor(BuildContext context) {
-    if (!isLight(context)) {
+    if (isPixelSnes(context) ||
+        (!isLight(context) && !isEtherealDrift(context))) {
       return const [
         BoxShadow(
           color: Colors.transparent,
           blurRadius: 0,
           offset: Offset.zero,
+        ),
+      ];
+    }
+    if (isEtherealDrift(context)) {
+      return [
+        BoxShadow(
+          color: OtterTokens.of(context).warmShadow,
+          blurRadius: 30,
+          offset: const Offset(0, 10),
         ),
       ];
     }
@@ -227,6 +406,8 @@ class DreamyBackground extends StatefulWidget {
   final bool includeWave;
   final bool topBlur;
   final EdgeInsetsGeometry? padding;
+  final String? imageAsset;
+  final double? imageOpacity;
 
   const DreamyBackground({
     super.key,
@@ -234,6 +415,8 @@ class DreamyBackground extends StatefulWidget {
     this.includeWave = true,
     this.topBlur = true,
     this.padding,
+    this.imageAsset,
+    this.imageOpacity,
   });
 
   @override
@@ -243,10 +426,45 @@ class DreamyBackground extends StatefulWidget {
 class _DreamyBackgroundState extends State<DreamyBackground> {
   @override
   Widget build(BuildContext context) {
+    // Otter (Ethereal Drift): watercolor river background in BOTH modes,
+    // with a tinted overlay so the illustration stays visible but content
+    // remains legible. Light mode uses a warm cream overlay; dark mode
+    // uses a Midnight Navy overlay so the same painting becomes a night
+    // scene. The toggle is read from ThemeProvider via Theme.brightness,
+    // so this widget rebuilds automatically when the user flips the
+    // in-app dark-mode switch.
+    if (DreamyColors.isEtherealDrift(context)) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      final double defaultOverlayAlpha = isDark ? 0.80 : 0.79;
+      final double overlayAlpha = widget.imageOpacity != null
+          ? (1.0 - widget.imageOpacity!).clamp(0.0, 1.0)
+          : defaultOverlayAlpha;
+      final Color overlay =
+          (isDark ? const Color(0xFF0E131F) : const Color(0xFFFFF8F0))
+              .withValues(alpha: overlayAlpha);
+      return Container(
+        decoration: BoxDecoration(
+          image: DecorationImage(
+            image: AssetImage(widget.imageAsset ?? kOtterBackgroundAsset),
+            fit: BoxFit.cover,
+            colorFilter: ColorFilter.mode(overlay, BlendMode.srcOver),
+          ),
+        ),
+        child: Padding(
+          padding: widget.padding ?? EdgeInsets.zero,
+          child: widget.child,
+        ),
+      );
+    }
+    final painter = DreamyColors.isPixelSnes(context)
+        ? _PixelSnesPainter()
+        : DreamyColors.isRetro(context)
+        ? _RetroDotPainter()
+        : null;
     return Container(
       color: DreamyColors.background(context),
       child: CustomPaint(
-        painter: DreamyColors.isRetro(context) ? _RetroDotPainter() : null,
+        painter: painter,
         child: Padding(
           padding: widget.padding ?? EdgeInsets.zero,
           child: widget.child,
@@ -271,6 +489,27 @@ class _RetroDotPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _RetroDotPainter oldDelegate) => false;
+}
+
+// 16-bit pixel grid background: 8px grid lines, subtle, no anti-aliasing.
+class _PixelSnesPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = DreamyColors.kPixelBorder.withValues(alpha: 0.05)
+      ..strokeWidth = 1
+      ..style = PaintingStyle.stroke;
+    const grid = 8.0;
+    for (var x = 0.0; x < size.width; x += grid) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
+    }
+    for (var y = 0.0; y < size.height; y += grid) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _PixelSnesPainter oldDelegate) => false;
 }
 
 class DreamyWavePainter extends CustomPainter {
@@ -309,7 +548,10 @@ class GlassCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final effectiveRadius = DreamyColors.isRetro(context)
+    final isPixel = DreamyColors.isPixelSnes(context);
+    final effectiveRadius = isPixel
+        ? 0.0
+        : DreamyColors.isRetro(context)
         ? math.min(radius, 10.0)
         : radius;
     final content = Container(
@@ -317,7 +559,12 @@ class GlassCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: color ?? DreamyColors.surface(context),
         borderRadius: BorderRadius.circular(effectiveRadius),
-        border: border ?? Border.all(color: DreamyColors.border(context)),
+        border:
+            border ??
+            Border.all(
+              color: DreamyColors.border(context),
+              width: isPixel ? 2 : 1,
+            ),
         boxShadow: boxShadow ?? DreamyColors.cardShadow(context),
       ),
       child: child,
@@ -325,7 +572,7 @@ class GlassCard extends StatelessWidget {
 
     final card = ClipRRect(
       borderRadius: BorderRadius.circular(effectiveRadius),
-      child: blur
+      child: blur && !isPixel
           ? BackdropFilter(
               filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
               child: content,
@@ -407,7 +654,10 @@ class GlowButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final effectiveRadius = DreamyColors.isRetro(context)
+    final isPixel = DreamyColors.isPixelSnes(context);
+    final effectiveRadius = isPixel
+        ? 0.0
+        : DreamyColors.isRetro(context)
         ? math.min(radius, 8.0)
         : radius;
     final content = Row(
@@ -433,12 +683,14 @@ class GlowButton extends StatelessWidget {
           borderRadius: BorderRadius.circular(effectiveRadius),
           color: outlined ? Colors.transparent : DreamyColors.brand(context),
           border: Border.all(
-            color: outlined
+            color: isPixel
+                ? DreamyColors.border(context)
+                : outlined
                 ? DreamyColors.textPrimaryColor(context).withValues(
                     alpha: DreamyColors.isLight(context) ? 0.30 : 0.40,
                   )
                 : DreamyColors.brand(context),
-            width: 1,
+            width: isPixel ? 2 : 1,
           ),
           boxShadow: outlined ? null : DreamyColors.brandShadowFor(context),
         ),
@@ -593,38 +845,162 @@ class FloatingNavBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isRetro = DreamyColors.isRetro(context);
+    final isPixel = DreamyColors.isPixelSnes(context);
+    final isDrift = DreamyColors.isEtherealDrift(context);
     final themeProvider = Provider.of<ThemeProvider>(context);
     final enableLiquidGlass = themeProvider.enableLiquidGlass;
 
-    if (!enableLiquidGlass) {
+    // Ethereal Drift: floating liquid glass pill navbar.
+    if (isDrift) {
       return SafeArea(
         top: false,
-        minimum: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+        minimum: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+        child: AdaptiveGlass(
+          quality: GlassQuality.premium,
+          shape: const LiquidRoundedSuperellipse(borderRadius: 26),
+          settings: LiquidGlassSettings(
+            blur: 1,
+            glassColor: Colors.white.withValues(alpha: 0.4),
+            refractiveIndex: 1.06,
+            thickness: 40,
+            chromaticAberration: 0.02,
+            lightIntensity: 0.6,
+            specularSharpness: GlassSpecularSharpness.sharp,
+            shadow: [
+              BoxShadow(
+                color: OtterTokens.of(context).warmShadowStrong,
+                blurRadius: 30,
+                offset: const Offset(0, 12),
+              ),
+              BoxShadow(
+                color: Colors.white.withValues(alpha: 0.6),
+                blurRadius: 10,
+                offset: const Offset(0, -2),
+              ),
+            ],
+            visibility: 1,
+          ),
+          child: Container(
+            height: 52,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(26),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.6),
+                width: 1.5,
+              ),
+            ),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final totalWidth = constraints.maxWidth;
+                final tabWidth = totalWidth / items.length;
+                final tokens = OtterTokens.of(context);
+
+                return Stack(
+                  children: [
+                    AnimatedPositioned(
+                      duration: const Duration(milliseconds: 300),
+                      curve: Curves.easeOutBack,
+                      left: selectedIndex * tabWidth,
+                      width: tabWidth,
+                      top: 0,
+                      bottom: 0,
+                      child: Container(
+                        margin: const EdgeInsets.symmetric(horizontal: 4),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(20),
+                          color: tokens.primaryContainer.withValues(alpha: 0.8),
+                          boxShadow: [
+                            BoxShadow(
+                              color: tokens.primaryContainer.withValues(
+                                alpha: 0.35,
+                              ),
+                              blurRadius: 12,
+                              spreadRadius: 1,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: List.generate(items.length, (index) {
+                        final item = items[index];
+                        final active = selectedIndex == index;
+                        return Expanded(
+                          child: PressableScale(
+                            onTap: () => onSelected(index),
+                            pressedScale: 0.92,
+                            child: Container(
+                              height: 42,
+                              color: Colors.transparent,
+                              child: Center(
+                                child: Tooltip(
+                                  message: item.label,
+                                  child: Icon(
+                                    active ? item.activeIcon : item.icon,
+                                    color: active
+                                        ? tokens.onPrimaryContainer
+                                        : tokens.onSurfaceVariant,
+                                    size: 24,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      );
+    }
+
+    // pixelSnes never uses liquid glass — hard-edged solid style.
+    if (!enableLiquidGlass || isPixel) {
+      return SafeArea(
+        top: false,
+        minimum: const EdgeInsets.fromLTRB(24, 0, 24, 12),
         child: Container(
-          height: 64,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          height: 52,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
           decoration: BoxDecoration(
-            color: DreamyColors.isLight(context)
+            color: isPixel
+                ? DreamyColors.kPixelSurface2
+                : DreamyColors.isLight(context)
                 ? Colors.white.withValues(alpha: 0.95)
                 : DreamyColors.surface2(context).withValues(
                     alpha: DreamyColors.isNightBlue(context) ? 0.96 : 0.88,
                   ),
-            borderRadius: BorderRadius.circular(isRetro ? 10 : 28),
+            borderRadius: BorderRadius.circular(
+              isPixel ? 0 : (isRetro ? 10 : 24),
+            ),
             border: Border.all(
-              color: isRetro || DreamyColors.isNightBlue(context)
+              color: isPixel
+                  ? DreamyColors.border(context)
+                  : isRetro || DreamyColors.isNightBlue(context)
                   ? DreamyColors.border(context)
                   : DreamyColors.textPrimaryColor(context).withValues(
                       alpha: DreamyColors.isLight(context) ? 0.08 : 0.10,
                     ),
+              width: isPixel ? 2 : 1,
             ),
-            boxShadow: DreamyColors.isLight(context)
-                ? [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.08),
-                      blurRadius: 20,
-                      offset: const Offset(0, 4),
-                    ),
-                  ]
+            boxShadow: isPixel || DreamyColors.isLight(context)
+                ? (isPixel
+                      ? const [
+                          BoxShadow(color: Colors.transparent, blurRadius: 0),
+                        ]
+                      : [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.08),
+                            blurRadius: 20,
+                            offset: const Offset(0, 4),
+                          ),
+                        ])
                 : const [BoxShadow(color: Colors.transparent, blurRadius: 0)],
           ),
           child: Row(
@@ -638,14 +1014,18 @@ class FloatingNavBar extends StatelessWidget {
                   pressedScale: 0.94,
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 260),
-                    curve: Curves.easeOutBack,
+                    curve: isPixel ? Curves.linear : Curves.easeOutBack,
                     margin: const EdgeInsets.symmetric(horizontal: 4),
-                    height: 48,
+                    height: 42,
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(isRetro ? 7 : 20),
+                      borderRadius: BorderRadius.circular(
+                        isPixel ? 0 : (isRetro ? 7 : 18),
+                      ),
                       color: active
                           ? DreamyColors.brand(context).withValues(
-                              alpha: isRetro
+                              alpha: isPixel
+                                  ? 1.0
+                                  : isRetro
                                   ? 0.18
                                   : DreamyColors.isLight(context)
                                   ? 0.9
@@ -654,7 +1034,14 @@ class FloatingNavBar extends StatelessWidget {
                                   : 0.16,
                             )
                           : Colors.transparent,
-                      boxShadow: active && DreamyColors.isLight(context)
+                      border: active && isPixel
+                          ? Border.all(
+                              color: DreamyColors.border(context),
+                              width: 2,
+                            )
+                          : null,
+                      boxShadow:
+                          active && !isPixel && DreamyColors.isLight(context)
                           ? [
                               BoxShadow(
                                 color: Colors.black.withValues(alpha: 0.08),
@@ -668,7 +1055,9 @@ class FloatingNavBar extends StatelessWidget {
                       child: Icon(
                         active ? item.activeIcon : item.icon,
                         color: active
-                            ? (DreamyColors.isLight(context)
+                            ? (isPixel
+                                  ? DreamyColors.kPixelTextPrimary
+                                  : DreamyColors.isLight(context)
                                   ? DreamyColors.kLightTextPrimary
                                   : DreamyColors.brand(context))
                             : DreamyColors.textSubColor(context).withValues(
@@ -676,7 +1065,7 @@ class FloatingNavBar extends StatelessWidget {
                                     ? 0.55
                                     : 0.7,
                               ),
-                        size: 25,
+                        size: 24,
                       ),
                     ),
                   ),
@@ -688,7 +1077,7 @@ class FloatingNavBar extends StatelessWidget {
       );
     }
 
-    final borderRadiusVal = isRetro ? 10.0 : 28.0;
+    final borderRadiusVal = isRetro ? 10.0 : 24.0;
     final Color glassBgColor;
     if (DreamyColors.isLight(context)) {
       glassBgColor = Colors.white.withValues(alpha: 0.15);
@@ -737,7 +1126,7 @@ class FloatingNavBar extends StatelessWidget {
 
     return SafeArea(
       top: false,
-      minimum: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+      minimum: const EdgeInsets.fromLTRB(24, 0, 24, 12),
       child: AdaptiveGlass(
         quality: GlassQuality.premium,
         shape: LiquidRoundedSuperellipse(borderRadius: borderRadiusVal),
@@ -753,8 +1142,8 @@ class FloatingNavBar extends StatelessWidget {
           visibility: 1,
         ),
         child: Container(
-          height: 64,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          height: 52,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
           decoration: BoxDecoration(
             border: glassBorder,
             borderRadius: BorderRadius.circular(borderRadiusVal),
@@ -776,7 +1165,7 @@ class FloatingNavBar extends StatelessWidget {
                     child: Container(
                       margin: const EdgeInsets.symmetric(horizontal: 4),
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(isRetro ? 7 : 20),
+                        borderRadius: BorderRadius.circular(isRetro ? 7 : 18),
                         color: DreamyColors.brand(context).withValues(
                           alpha: isRetro
                               ? 0.18
@@ -814,7 +1203,7 @@ class FloatingNavBar extends StatelessWidget {
                           onTap: () => onSelected(index),
                           pressedScale: 0.94,
                           child: Container(
-                            height: 48,
+                            height: 42,
                             color: Colors.transparent,
                             child: Center(
                               child: Tooltip(
@@ -832,7 +1221,7 @@ class FloatingNavBar extends StatelessWidget {
                                               ? 0.55
                                               : 0.7,
                                         ),
-                                  size: 25,
+                                  size: 24,
                                 ),
                               ),
                             ),
@@ -870,6 +1259,13 @@ class GlowAvatar extends StatelessWidget {
   final Widget? child;
   final Color glowColor;
 
+  /// When true (default), AI/spirit/bot/user avatars fall back to the A-Yue
+  /// otter mascot PNG under the Otter theme instead of a generic icon.
+  final bool useOtterMascot;
+
+  /// When false, disables circular clipping so otter/character illustrations aren't cut off.
+  final bool? clipCircle;
+
   const GlowAvatar({
     super.key,
     this.size = 56,
@@ -877,41 +1273,93 @@ class GlowAvatar extends StatelessWidget {
     this.fallbackIcon = Icons.person,
     this.child,
     this.glowColor = DreamyColors.primary,
+    this.useOtterMascot = true,
+    this.clipCircle,
   });
+
+  // AI / mediator / spirit-guide / user fallback icons that should be replaced by the
+  // otter mascot in the Otter theme.
+  static const _mascotIcons = <IconData>[
+    Icons.person,
+    Icons.auto_awesome,
+    Icons.psychology_alt,
+    Icons.dark_mode_rounded,
+    Icons.favorite,
+  ];
 
   @override
   Widget build(BuildContext context) {
     final isRetro = DreamyColors.isRetro(context);
+    final isPixel = DreamyColors.isPixelSnes(context);
+    final isDrift = DreamyColors.isEtherealDrift(context);
+    final useMascot =
+        useOtterMascot &&
+        isDrift &&
+        image == null &&
+        child == null &&
+        _mascotIcons.contains(fallbackIcon);
+
+    final shouldClip = clipCircle ?? !useMascot;
+
+    final content =
+        child ??
+        (image != null
+            ? Image(image: image!, fit: BoxFit.cover)
+            : useMascot
+            ? Image.asset(
+                kOtterMascot1Asset,
+                fit: BoxFit.contain,
+                width: size,
+                height: size,
+              )
+            : Icon(
+                fallbackIcon,
+                color: DreamyColors.avatarIcon(context),
+                size: size * 0.46,
+              ));
+
+    if (useMascot && !shouldClip) {
+      return SizedBox(width: size, height: size, child: content);
+    }
+
     return Container(
       width: size,
       height: size,
       padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
-        shape: isRetro ? BoxShape.rectangle : BoxShape.circle,
-        borderRadius: isRetro ? BorderRadius.circular(7) : null,
-        border: isRetro
+        shape: isPixel || isRetro || !shouldClip
+            ? BoxShape.rectangle
+            : BoxShape.circle,
+        borderRadius: isPixel
+            ? BorderRadius.circular(0)
+            : isRetro
+            ? BorderRadius.circular(7)
+            : !shouldClip
+            ? BorderRadius.circular(12)
+            : null,
+        border: isPixel
+            ? Border.all(color: DreamyColors.border(context), width: 2)
+            : isRetro
             ? Border.all(color: DreamyColors.border(context))
             : null,
-        color: DreamyColors.avatarFill(context),
-        boxShadow: DreamyColors.brandShadowFor(context),
+        color: useMascot
+            ? Colors.transparent
+            : DreamyColors.avatarFill(context),
+        boxShadow: useMascot ? const [] : DreamyColors.brandShadowFor(context),
       ),
-      child: ClipRRect(
-        borderRadius: isRetro
-            ? BorderRadius.circular(5)
-            : BorderRadius.circular(size),
-        child: Container(
-          color: DreamyColors.avatarFill(context),
-          child:
-              child ??
-              (image != null
-                  ? Image(image: image!, fit: BoxFit.cover)
-                  : Icon(
-                      fallbackIcon,
-                      color: DreamyColors.avatarIcon(context),
-                      size: size * 0.46,
-                    )),
-        ),
-      ),
+      child: shouldClip
+          ? ClipRRect(
+              borderRadius: isPixel
+                  ? BorderRadius.circular(0)
+                  : isRetro
+                  ? BorderRadius.circular(5)
+                  : BorderRadius.circular(size),
+              child: Container(
+                color: DreamyColors.avatarFill(context),
+                child: content,
+              ),
+            )
+          : content,
     );
   }
 }
@@ -926,17 +1374,21 @@ class VibeTag extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
         color: filled ? DreamyColors.brand(context) : Colors.transparent,
         borderRadius: BorderRadius.circular(
-          DreamyColors.isRetro(context) ? 6 : 999,
+          DreamyColors.isPixelSnes(context)
+              ? 0
+              : DreamyColors.isRetro(context)
+              ? 6
+              : 999,
         ),
         border: Border.all(
           color: filled
               ? DreamyColors.brand(context)
               : DreamyColors.border(context),
-          width: 1,
+          width: DreamyColors.isPixelSnes(context) ? 2 : 1,
         ),
         boxShadow: filled ? DreamyColors.brandShadowFor(context) : null,
       ),
@@ -1087,6 +1539,7 @@ class _FlowerBloomLoadingState extends State<FlowerBloomLoading>
                       : 0,
                   isLight: DreamyColors.isLight(context),
                   isNightBlue: DreamyColors.isNightBlue(context),
+                  isPixel: DreamyColors.isPixelSnes(context),
                 ),
               );
             },
@@ -1127,12 +1580,14 @@ class FlowerBloomPainter extends CustomPainter {
   final double idle;
   final bool isLight;
   final bool isNightBlue;
+  final bool isPixel;
 
   FlowerBloomPainter({
     required this.bloom,
     required this.idle,
     required this.isLight,
     required this.isNightBlue,
+    this.isPixel = false,
   });
 
   @override
@@ -1156,12 +1611,14 @@ class FlowerBloomPainter extends CustomPainter {
     final stemMetric = stemPath.computeMetrics().first;
     final stemPaint = Paint()
       ..color =
-          (isLight
+          (isPixel
+                  ? DreamyColors.kPixelTextSecondary
+                  : isLight
                   ? DreamyColors.kLightTextPrimary
                   : isNightBlue
                   ? DreamyColors.kNightBlueTextPrimary
                   : DreamyColors.kBrand)
-              .withValues(alpha: isLight ? 0.25 : 0.6)
+              .withValues(alpha: isPixel ? 0.6 : (isLight ? 0.25 : 0.6))
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.8
       ..strokeCap = StrokeCap.round;
@@ -1185,14 +1642,24 @@ class FlowerBloomPainter extends CustomPainter {
 
     final centerProgress = Curves.easeOutCubic.transform(_phase(0.80, 0.96));
     final ringPaint = Paint()
-      ..color = (isLight ? DreamyColors.kLightTextPrimary : Colors.white)
-          .withValues(alpha: (isLight ? 0.7 : 0.88) * centerProgress)
+      ..color =
+          (isPixel
+                  ? DreamyColors.kPixelTextPrimary
+                  : isLight
+                  ? DreamyColors.kLightTextPrimary
+                  : Colors.white)
+              .withValues(
+                alpha:
+                    (isPixel ? 0.7 : (isLight ? 0.7 : 0.88)) * centerProgress,
+              )
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.4;
     canvas.drawCircle(Offset.zero, 9, ringPaint);
     final dotPaint = Paint()
       ..color =
-          (isLight
+          (isPixel
+                  ? DreamyColors.kPixelPrimary
+                  : isLight
                   ? DreamyColors.kLightBrand
                   : isNightBlue
                   ? DreamyColors.kNightBluePrimary
@@ -1211,12 +1678,14 @@ class FlowerBloomPainter extends CustomPainter {
     final scale = Curves.easeOutCubic.transform(progress);
     final paint = Paint()
       ..color =
-          (isLight
+          (isPixel
+                  ? DreamyColors.kPixelTextSecondary
+                  : isLight
                   ? DreamyColors.kLightTextPrimary
                   : isNightBlue
                   ? DreamyColors.kNightBlueTextPrimary
                   : DreamyColors.kBrand)
-              .withValues(alpha: isLight ? 0.15 : 0.38)
+              .withValues(alpha: isPixel ? 0.38 : (isLight ? 0.15 : 0.38))
       ..style = PaintingStyle.fill;
     canvas.save();
     canvas.translate(origin.dx, origin.dy);
@@ -1236,13 +1705,17 @@ class FlowerBloomPainter extends CustomPainter {
     final l = 46 * (0.52 + 0.48 * openProgress);
     final paint = Paint()
       ..color =
-          (isLight
+          (isPixel
+                  ? DreamyColors.kPixelPrimary
+                  : isLight
                   ? DreamyColors.kLightBrand
                   : isNightBlue
                   ? DreamyColors.kNightBluePrimary
                   : DreamyColors.kBrand)
               .withValues(
-                alpha: isLight
+                alpha: isPixel
+                    ? 0.55 + 0.45 * openProgress
+                    : isLight
                     ? 0.55 + 0.45 * openProgress
                     : 0.28 + 0.72 * openProgress,
               )
@@ -1257,7 +1730,7 @@ class FlowerBloomPainter extends CustomPainter {
       ..close();
     canvas.save();
     canvas.rotate(angle);
-    if (isLight) {
+    if (isLight && !isPixel) {
       canvas.drawShadow(path, Colors.black.withValues(alpha: 0.10), 3, false);
     }
     canvas.drawPath(path, paint);
@@ -1269,7 +1742,8 @@ class FlowerBloomPainter extends CustomPainter {
     return oldDelegate.bloom != bloom ||
         oldDelegate.idle != idle ||
         oldDelegate.isLight != isLight ||
-        oldDelegate.isNightBlue != isNightBlue;
+        oldDelegate.isNightBlue != isNightBlue ||
+        oldDelegate.isPixel != isPixel;
   }
 }
 
@@ -1304,8 +1778,12 @@ class _TypingIndicatorState extends State<TypingIndicator>
               height: 7,
               margin: const EdgeInsets.symmetric(horizontal: 3),
               decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: DreamyColors.isLight(context)
+                shape: DreamyColors.isPixelSnes(context)
+                    ? BoxShape.rectangle
+                    : BoxShape.circle,
+                color: DreamyColors.isPixelSnes(context)
+                    ? DreamyColors.kPixelPrimary
+                    : DreamyColors.isLight(context)
                     ? DreamyColors.kLightTextPrimary.withValues(alpha: 0.4)
                     : DreamyColors.brand(context),
               ),
@@ -1578,7 +2056,12 @@ class ProfilePhoto extends StatelessWidget {
       onTap: onTap,
       child: GlowAvatar(
         size: size,
-        child: ClipOval(child: SizedBox.expand(child: child)),
+        child: DreamyColors.isPixelSnes(context)
+            ? ClipRRect(
+                borderRadius: BorderRadius.circular(0),
+                child: SizedBox.expand(child: child),
+              )
+            : ClipOval(child: SizedBox.expand(child: child)),
       ),
     );
   }
@@ -1610,4 +2093,437 @@ class DecorativeBackground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => const SizedBox.shrink();
+}
+
+// ── Ethereal Drift glassmorphism helpers ────────────────────────────
+
+/// Frosted glass panel: 60% white + 20px backdrop blur + thin white border.
+/// Use for floating navigation, header chips, bento cards.
+class DriftGlassPanel extends StatelessWidget {
+  final Widget child;
+  final EdgeInsetsGeometry? padding;
+  final double radius;
+  final double blurSigma;
+  final Color? fill;
+  final Border? border;
+  final List<BoxShadow>? boxShadow;
+
+  const DriftGlassPanel({
+    super.key,
+    required this.child,
+    this.padding,
+    this.radius = kDriftRadiusDefault,
+    this.blurSigma = 20,
+    this.fill,
+    this.border,
+    this.boxShadow,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = OtterTokens.of(context);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
+        child: Container(
+          padding: padding,
+          decoration: BoxDecoration(
+            color: fill ?? tokens.glassFill,
+            borderRadius: BorderRadius.circular(radius),
+            border:
+                border ??
+                Border.all(
+                  color: tokens.outlineVariant.withValues(alpha: 0.4),
+                  width: 1,
+                ),
+            boxShadow: boxShadow,
+          ),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+/// Pill-shaped CTA button with the sky-blue gradient + ambient shadow.
+class DriftGlassButton extends StatelessWidget {
+  final VoidCallback? onTap;
+  final Widget child;
+  final bool filled;
+  final double height;
+  final EdgeInsetsGeometry padding;
+
+  const DriftGlassButton({
+    super.key,
+    required this.onTap,
+    required this.child,
+    this.filled = true,
+    this.height = 56,
+    this.padding = const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = OtterTokens.of(context);
+    final shape = BorderRadius.circular(kDriftRadiusFull);
+    return PressableScale(
+      onTap: onTap,
+      pressedScale: 0.96,
+      child: ClipRRect(
+        borderRadius: shape,
+        child: Container(
+          height: height,
+          padding: padding,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            borderRadius: shape,
+            gradient: filled
+                ? LinearGradient(
+                    begin: Alignment.bottomLeft,
+                    end: Alignment.topRight,
+                    colors: [tokens.primaryContainer, tokens.primaryFixedDim],
+                  )
+                : null,
+            color: filled ? null : tokens.glassFill,
+            border: filled
+                ? null
+                : Border.all(
+                    color: tokens.outlineVariant.withValues(alpha: 0.5),
+                    width: 1,
+                  ),
+            boxShadow: [
+              BoxShadow(
+                color: tokens.warmShadow,
+                blurRadius: 30,
+                offset: const Offset(0, 10),
+              ),
+            ],
+          ),
+          child: DefaultTextStyle(
+            style: TextStyle(
+              color: filled ? tokens.onPrimaryContainer : tokens.primary,
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+            ),
+            child: IconTheme(
+              data: IconThemeData(
+                color: filled ? tokens.onPrimaryContainer : tokens.primary,
+              ),
+              child: child,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A circular glass action button (close / star / favorite-sized).
+class DriftGlassCircleButton extends StatelessWidget {
+  final VoidCallback? onTap;
+  final IconData icon;
+  final double size;
+  final bool filled;
+  final Color? iconColor;
+
+  const DriftGlassCircleButton({
+    super.key,
+    required this.onTap,
+    required this.icon,
+    this.size = 64,
+    this.filled = false,
+    this.iconColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = OtterTokens.of(context);
+    return PressableScale(
+      onTap: onTap,
+      pressedScale: 0.9,
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: filled
+              ? LinearGradient(
+                  begin: Alignment.bottomLeft,
+                  end: Alignment.topRight,
+                  colors: [tokens.primaryContainer, tokens.primaryFixedDim],
+                )
+              : null,
+          color: filled ? null : tokens.glassFill,
+          border: filled
+              ? null
+              : Border.all(
+                  color: tokens.outlineVariant.withValues(alpha: 0.5),
+                  width: 1,
+                ),
+          boxShadow: [
+            BoxShadow(
+              color: filled ? tokens.warmShadowStrong : tokens.warmShadow,
+              blurRadius: 50,
+              offset: const Offset(0, 20),
+            ),
+          ],
+        ),
+        child: Icon(
+          icon,
+          size: size * 0.5,
+          color:
+              iconColor ??
+              (filled ? tokens.onPrimaryContainer : tokens.onSurface),
+        ),
+      ),
+    );
+  }
+}
+
+/// A pill-shaped glass chip (location / interest / trait tag).
+class DriftGlassChip extends StatelessWidget {
+  final String label;
+  final IconData? icon;
+  final bool filled;
+
+  const DriftGlassChip(this.label, {super.key, this.icon, this.filled = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = OtterTokens.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(kDriftRadiusFull),
+        color: filled ? tokens.primaryContainer : tokens.glassFill,
+        border: Border.all(
+          color: filled
+              ? Colors.transparent
+              : tokens.outlineVariant.withValues(alpha: 0.5),
+          width: 1,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(
+              icon,
+              size: 14,
+              color: filled ? tokens.onPrimaryContainer : tokens.onSurface,
+            ),
+            const SizedBox(width: 4),
+          ],
+          Text(
+            label,
+            style: TextStyle(
+              color: filled ? tokens.onPrimaryContainer : tokens.onSurface,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.05,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Top-to-bottom sky-blue gradient fade used to make text readable over bleed photos.
+class DriftGradientFade extends StatelessWidget {
+  final Widget child;
+  final Alignment begin;
+  final Alignment end;
+  final List<double> stops;
+
+  const DriftGradientFade({
+    super.key,
+    required this.child,
+    this.begin = Alignment.bottomCenter,
+    this.end = Alignment.topCenter,
+    this.stops = const [0.0, 0.4, 1.0],
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: begin,
+          end: end,
+          colors: [
+            kDriftPrimary.withValues(alpha: 0.9),
+            kDriftPrimary.withValues(alpha: 0.4),
+            Colors.transparent,
+          ],
+          stops: stops,
+        ),
+      ),
+      child: child,
+    );
+  }
+}
+
+/// Tonal-diffusion card for solid backgrounds (NOT over photos).
+/// Uses surface-container-lowest on surface-container-low for natural "lift",
+/// a 1px outline-variant border, and an ambient sky-blue shadow.
+/// This is the Ethereal Drift equivalent of GlassCard for regular cards.
+class DriftCard extends StatelessWidget {
+  final Widget child;
+  final EdgeInsetsGeometry? padding;
+  final double radius;
+  final Color? fill;
+  final Border? border;
+  final List<BoxShadow>? boxShadow;
+  final VoidCallback? onTap;
+  final double pressedScale;
+
+  const DriftCard({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(20),
+    this.radius = kDriftRadiusLg,
+    this.fill,
+    this.border,
+    this.boxShadow,
+    this.onTap,
+    this.pressedScale = 0.97,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = OtterTokens.of(context);
+    final card = Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: fill ?? tokens.surfaceContainerLowest,
+        borderRadius: BorderRadius.circular(radius),
+        border:
+            border ??
+            Border.all(
+              color: tokens.outlineVariant.withValues(alpha: 0.5),
+              width: 1,
+            ),
+        boxShadow:
+            boxShadow ??
+            [
+              BoxShadow(
+                color: tokens.warmShadow,
+                blurRadius: 30,
+                offset: const Offset(0, 10),
+              ),
+            ],
+      ),
+      child: child,
+    );
+    if (onTap == null) return card;
+    return PressableScale(
+      onTap: onTap,
+      pressedScale: pressedScale,
+      child: card,
+    );
+  }
+}
+
+/// Tonal-diffusion list tile row for use inside DriftCard lists.
+/// Uses surface-container-low fill with outline-variant ghost border.
+class DriftTile extends StatelessWidget {
+  final Widget leading;
+  final String title;
+  final String subtitle;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+  final bool isLast;
+
+  const DriftTile({
+    super.key,
+    required this.leading,
+    required this.title,
+    required this.subtitle,
+    this.trailing,
+    this.onTap,
+    this.isLast = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = OtterTokens.of(context);
+    return PressableScale(
+      onTap: onTap,
+      pressedScale: 0.98,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        decoration: BoxDecoration(
+          color: tokens.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(kDriftRadiusDefault),
+          border: Border.all(
+            color: tokens.outlineVariant.withValues(alpha: 0.3),
+            width: 1,
+          ),
+        ),
+        child: Row(
+          children: [
+            leading,
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      color: tokens.onSurface,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      color: tokens.onSurfaceVariant,
+                      fontSize: 14,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (trailing != null) trailing!,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Pill-shaped interest chip with sky-blue border (mockup Interests style).
+class DriftInterestChip extends StatelessWidget {
+  final String label;
+  final bool alternate;
+
+  const DriftInterestChip(this.label, {super.key, this.alternate = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = OtterTokens.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(kDriftRadiusFull),
+        color: alternate
+            ? tokens.surfaceContainerLow
+            : tokens.surfaceContainerLowest,
+        border: Border.all(color: tokens.outlineVariant, width: 1),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: tokens.onSurface,
+          fontSize: 12.5,
+          fontWeight: FontWeight.w400,
+        ),
+      ),
+    );
+  }
 }

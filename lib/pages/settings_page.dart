@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../services/auth_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../theme/app_theme.dart';
+import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import 'login_page.dart';
 
@@ -142,6 +143,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (DreamyColors.isEtherealDrift(context)) return _buildDrift(context);
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       extendBodyBehindAppBar: true,
@@ -161,6 +163,356 @@ class _SettingsPageState extends State<SettingsPage> {
                   ],
                 ),
               ),
+      ),
+    );
+  }
+
+  // Ethereal Drift Profile layout (1:1 mockup, adapted to "my settings"):
+  // full-bleed hero photo with floating name/location, edit/camera actions,
+  // about me, my vibe bento, interests chips, settings group as glass cards.
+  Widget _buildDrift(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      extendBodyBehindAppBar: true,
+      body: DreamyBackground(
+        child: _isLoading
+            ? const Center(child: TypingIndicator(label: '正在讀取你的設定'))
+            : ListView(
+                padding: const EdgeInsets.only(bottom: 108),
+                children: [
+                  _buildDriftHero(context),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: kDriftContainerPaddingMobile,
+                      vertical: kDriftStackGapLg,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildDriftAbout(context),
+                        const SizedBox(height: kDriftSectionMargin),
+                        _buildDriftVibe(context),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+      ),
+    );
+  }
+
+  Widget _buildDriftHero(BuildContext context) {
+    final topPadding = MediaQuery.of(context).padding.top;
+    final photoId = _getPhotoId();
+    final name = (_userData?['name']?.toString().isNotEmpty == true
+        ? _userData!['name'].toString()
+        : '還沒命名的你');
+    final region = _userData?['region']?.toString().isNotEmpty == true
+        ? _userData!['region'].toString()
+        : '還沒選地區';
+    return SizedBox(
+      height: 310 + topPadding,
+      child: Stack(
+        children: [
+          // Bleed photo (or gradient fallback).
+          Positioned.fill(
+            child: photoId == null
+                ? Container(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          DreamyColors.primaryContainer(context),
+                          DreamyColors.tertiaryContainer(context),
+                        ],
+                      ),
+                    ),
+                    child: const Icon(
+                      Icons.person,
+                      size: 80,
+                      color: Colors.white,
+                    ),
+                  )
+                : FutureBuilder<List<int>>(
+                    future: _authService.getProfilePhotoBytes(photoId),
+                    builder: (context, snapshot) {
+                      if (snapshot.hasData) {
+                        return Image.memory(
+                          Uint8List.fromList(snapshot.data!),
+                          fit: BoxFit.cover,
+                          width: double.infinity,
+                          height: double.infinity,
+                        );
+                      }
+                      return Container(color: DreamyColors.surface2(context));
+                    },
+                  ),
+          ),
+          // Top scrim for status bar readability.
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
+            height: topPadding + 60,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.black.withValues(alpha: 0.45),
+                    Colors.transparent,
+                  ],
+                ),
+              ),
+            ),
+          ),
+          // Bottom fade into background.
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: 150,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    DreamyColors.background(context).withValues(alpha: 0),
+                    DreamyColors.background(context),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          // Top floating header.
+          Positioned(
+            top: topPadding + 16,
+            left: kDriftContainerPaddingMobile,
+            right: kDriftContainerPaddingMobile,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const SizedBox(width: 36),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: DreamyColors.isLight(context)
+                        ? Colors.white.withValues(alpha: 0.35)
+                        : DreamyColors.surface2(context).withValues(alpha: 0.4),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.4),
+                      width: 1,
+                    ),
+                  ),
+                  child: ShaderMask(
+                    shaderCallback: (bounds) => LinearGradient(
+                      colors: [
+                        DreamyColors.brand(context),
+                        DreamyColors.tertiary(context),
+                      ],
+                    ).createShader(bounds),
+                    child: const Text(
+                      '個人頁面',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 22,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 1.5,
+                      ),
+                    ),
+                  ),
+                ),
+                DriftGlassCircleButton(
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => DriftSettingsPage(
+                        userData: _userData,
+                        userId: _userId,
+                        proactiveFrequency: _proactiveFrequency,
+                        isSavingFrequency: _isSavingFrequency,
+                        onUpdateProactiveFrequency: _updateProactiveFrequency,
+                        onProfileUpdated: _loadUserData,
+                        onLogout: _logout,
+                      ),
+                    ),
+                  ),
+                  icon: Icons.settings_rounded,
+                  size: 36,
+                  iconColor: DreamyColors.textPrimaryColor(context),
+                ),
+              ],
+            ),
+          ),
+          // Floating name + region.
+          Positioned(
+            left: kDriftContainerPaddingMobile,
+            bottom: 12,
+            right: 110,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  name,
+                  style: TextStyle(color: DreamyColors.textPrimaryColor(context),
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.02,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.location_on,
+                      color: kDriftPrimary,
+                      size: 14,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      region,
+                      style: TextStyle(color: DreamyColors.textSubColor(context),
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          // Floating edit / camera actions.
+          Positioned(
+            right: kDriftContainerPaddingMobile,
+            bottom: 12,
+            child: Row(
+              children: [
+                DriftGlassCircleButton(
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => ProfileEditPage(
+                        userData: _userData,
+                        userId: _userId,
+                        onProfileUpdated: _loadUserData,
+                      ),
+                    ),
+                  ),
+                  icon: Icons.edit_rounded,
+                  size: 38,
+                ),
+                const SizedBox(width: 8),
+                DriftGlassCircleButton(
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => ProfileEditPage(
+                        userData: _userData,
+                        userId: _userId,
+                        onProfileUpdated: _loadUserData,
+                      ),
+                    ),
+                  ),
+                  icon: Icons.camera_alt_rounded,
+                  size: 44,
+                  filled: true,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDriftAbout(BuildContext context) {
+    final userinfo = _userData?['userinfo']?.toString();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'About Me',
+          style: TextStyle(
+            color: kDriftPrimary,
+            fontSize: 18,
+            fontWeight: FontWeight.w600,
+            letterSpacing: -0.01,
+          ),
+        ),
+        const SizedBox(height: kDriftStackGapMd),
+        Text(
+          (userinfo != null && userinfo.isNotEmpty)
+              ? userinfo
+              : '再寫一點只有懂你的人才會懂的事。',
+          style: TextStyle(color: DreamyColors.textPrimaryColor(context),
+            fontSize: 15,
+            height: 1.55,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDriftVibe(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'My Vibe',
+          style: TextStyle(
+            color: kDriftPrimary,
+            fontSize: 18,
+            fontWeight: FontWeight.w600,
+            letterSpacing: -0.01,
+          ),
+        ),
+        const SizedBox(height: kDriftStackGapMd),
+        GridView.count(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          crossAxisCount: 2,
+          mainAxisSpacing: 16,
+          crossAxisSpacing: 16,
+          childAspectRatio: 1.1,
+          children: [
+            _vibeTile(Icons.local_cafe_outlined, '深夜共鳴'),
+            _vibeTile(Icons.favorite_outline_rounded, 'AI 推薦'),
+            _vibeTile(
+              Icons.auto_awesome_outlined,
+              _frequencyLabel(_proactiveFrequency),
+            ),
+            _vibeTile(Icons.psychology_alt_outlined, 'AI 顧問'),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _vibeTile(IconData icon, String label) {
+    return DriftCard(
+      radius: kDriftRadiusLg,
+      padding: const EdgeInsets.all(16),
+      fill: DreamyColors.surface2(context),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(icon, color: kDriftPrimary, size: 28),
+          const SizedBox(height: 8),
+          Text(
+            label,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: DreamyColors.textPrimaryColor(context),
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -302,6 +654,24 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
           ),
+          if (DreamyColors.isEtherealDrift(context))
+            _settingTile(
+              icon: Icons.dark_mode_outlined,
+              title: '深色模式',
+              subtitle: themeProvider.otterDarkMode
+                  ? '深夜療癒（Midnight Navy）'
+                  : '日間水彩（暖米色）',
+              trailing: Switch(
+                value: themeProvider.otterDarkMode,
+                onChanged: (value) {
+                  themeProvider.setOtterDarkMode(value);
+                },
+                activeThumbColor: DreamyColors.brand(context),
+                activeTrackColor: DreamyColors.brand(
+                  context,
+                ).withValues(alpha: 0.36),
+              ),
+            ),
           _settingTile(
             icon: Icons.warning_amber_outlined,
             title: '安全與隱私',
@@ -392,7 +762,11 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _buildMainProfileAvatar() {
     final photoId = _getPhotoId();
     if (photoId == null) {
-      return const GlowAvatar(size: 92, fallbackIcon: Icons.person);
+      return const GlowAvatar(
+        size: 92,
+        fallbackIcon: Icons.person,
+        useOtterMascot: false,
+      );
     }
     return FutureBuilder<List<int>>(
       future: _authService.getProfilePhotoBytes(photoId),
@@ -401,9 +775,14 @@ class _SettingsPageState extends State<SettingsPage> {
           return GlowAvatar(
             size: 92,
             image: MemoryImage(Uint8List.fromList(snapshot.data!)),
+            useOtterMascot: false,
           );
         }
-        return const GlowAvatar(size: 92, fallbackIcon: Icons.person);
+        return const GlowAvatar(
+          size: 92,
+          fallbackIcon: Icons.person,
+          useOtterMascot: false,
+        );
       },
     );
   }
@@ -639,11 +1018,16 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
       return GlowAvatar(
         size: 124,
         child: Image.file(_newProfileImage!, fit: BoxFit.cover),
+        useOtterMascot: false,
       );
     }
     final photoId = widget.userData?['photo_id'];
     if (photoId == null || photoId.toString().isEmpty) {
-      return const GlowAvatar(size: 124, fallbackIcon: Icons.person);
+      return const GlowAvatar(
+        size: 124,
+        fallbackIcon: Icons.person,
+        useOtterMascot: false,
+      );
     }
     return FutureBuilder<List<int>>(
       future: _authService.getProfilePhotoBytes(photoId.toString()),
@@ -652,9 +1036,14 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
           return GlowAvatar(
             size: 124,
             image: MemoryImage(Uint8List.fromList(snapshot.data!)),
+            useOtterMascot: false,
           );
         }
-        return const GlowAvatar(size: 124, fallbackIcon: Icons.person);
+        return const GlowAvatar(
+          size: 124,
+          fallbackIcon: Icons.person,
+          useOtterMascot: false,
+        );
       },
     );
   }
@@ -710,10 +1099,14 @@ class ThemeSelectionPage extends StatelessWidget {
                 padding: const EdgeInsets.only(bottom: 14),
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 260),
-                  curve: Curves.easeOutCubic,
+                  curve: DreamyColors.isPixelSnes(context)
+                      ? Curves.linear
+                      : Curves.easeOutCubic,
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(28),
-                    boxShadow: isSelected
+                    borderRadius: BorderRadius.circular(
+                      DreamyColors.isPixelSnes(context) ? 0 : 28,
+                    ),
+                    boxShadow: isSelected && !DreamyColors.isPixelSnes(context)
                         ? [
                             BoxShadow(
                               color: Colors.black.withValues(alpha: 0.08),
@@ -733,7 +1126,9 @@ class ThemeSelectionPage extends StatelessWidget {
                           : Theme.of(
                               context,
                             ).colorScheme.onSurface.withValues(alpha: 0.12),
-                      width: isSelected ? 1.6 : 1,
+                      width: DreamyColors.isPixelSnes(context)
+                          ? 2
+                          : (isSelected ? 1.6 : 1),
                     ),
                     onTap: () => themeProvider.setTheme(type),
                     child: Row(
@@ -742,7 +1137,15 @@ class ThemeSelectionPage extends StatelessWidget {
                           width: 96,
                           height: 74,
                           decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(20),
+                            borderRadius: BorderRadius.circular(
+                              DreamyColors.isPixelSnes(context) ? 0 : 20,
+                            ),
+                            border: DreamyColors.isPixelSnes(context)
+                                ? Border.all(
+                                    color: DreamyColors.border(context),
+                                    width: 2,
+                                  )
+                                : null,
                             color: Theme.of(context).colorScheme.surface,
                           ),
                           child: Icon(
@@ -796,6 +1199,322 @@ class ThemeSelectionPage extends StatelessWidget {
         return '深藍黑底、藍色重點與 GitHub 風格細框線。';
       case ThemeType.retroAyue:
         return '米白點陣、蜜桃描邊與像素復古字體。';
+      case ThemeType.pixelSnes:
+        return '16-bit 像素風：奶茶橘色盤、0 圓角、2px 硬邊框與點陣字體。';
+      case ThemeType.etherealDrift:
+        return '天空藍 Glassmorphism、Plus Jakarta Sans、pill 形狀與 tonal diffusion 層次。';
     }
   }
+}
+
+class DriftSettingsPage extends StatelessWidget {
+  final Map<String, dynamic>? userData;
+  final String? userId;
+  final String proactiveFrequency;
+  final bool isSavingFrequency;
+  final Function(String) onUpdateProactiveFrequency;
+  final VoidCallback onProfileUpdated;
+  final VoidCallback onLogout;
+
+  const DriftSettingsPage({
+    super.key,
+    required this.userData,
+    required this.userId,
+    required this.proactiveFrequency,
+    required this.isSavingFrequency,
+    required this.onUpdateProactiveFrequency,
+    required this.onProfileUpdated,
+    required this.onLogout,
+  });
+
+  String _frequencyLabel(String value) {
+    switch (value) {
+      case '60':
+        return '1 分鐘';
+      case '600':
+        return '10 分鐘';
+      case '86400':
+        return '每天';
+      default:
+        return '已暫停';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final themeProvider = Provider.of<ThemeProvider>(context);
+
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      extendBodyBehindAppBar: true,
+      body: DreamyBackground(
+        child: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(
+              kDriftContainerPaddingMobile,
+              16,
+              kDriftContainerPaddingMobile,
+              40,
+            ),
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  DriftGlassCircleButton(
+                    onTap: () => Navigator.pop(context),
+                    icon: Icons.arrow_back_rounded,
+                    size: 40,
+                    iconColor: DreamyColors.textPrimaryColor(context),
+                  ),
+                  ShaderMask(
+                    shaderCallback: (bounds) => LinearGradient(
+                      colors: [
+                        DreamyColors.brand(context),
+                        DreamyColors.tertiary(context),
+                      ],
+                    ).createShader(bounds),
+                    child: const Text(
+                      '設定',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 22,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 40),
+                ],
+              ),
+              const SizedBox(height: kDriftStackGapLg),
+              DriftCard(
+                radius: kDriftRadiusLg,
+                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+                child: Column(
+                  children: [
+                                      _driftTile(context,
+                      icon: Icons.person_outline_rounded,
+                      title: '編輯個人資料',
+                      subtitle: '讓 AI 看見更立體的你',
+                      trailing: Icon(
+                        Icons.chevron_right_rounded,
+                        color: DreamyColors.brand(context),
+                      ),
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => ProfileEditPage(
+                            userData: userData,
+                            userId: userId,
+                            onProfileUpdated: onProfileUpdated,
+                          ),
+                        ),
+                      ),
+                    ),
+                    _driftDivider(context),
+                      _driftTile(context,
+                      icon: Icons.notifications_active_outlined,
+                      title: 'AI 主動關心',
+                      subtitle:
+                          'AI 主動關心：${_frequencyLabel(proactiveFrequency)}',
+                      trailing: isSavingFrequency
+                          ? SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: DreamyColors.brand(context),
+                              ),
+                            )
+                          : DropdownButtonHideUnderline(
+                              child: DropdownButton<String>(
+                                value: proactiveFrequency,
+                                dropdownColor: DreamyColors.surface2(context),
+                                style: TextStyle(color: DreamyColors.textPrimaryColor(context)),
+                                items: const [
+                                  DropdownMenuItem(
+                                    value: 'none',
+                                    child: Text('已暫停'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: '60',
+                                    child: Text('1 分鐘'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: '600',
+                                    child: Text('10 分鐘'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: '86400',
+                                    child: Text('每天'),
+                                  ),
+                                ],
+                                onChanged: (value) {
+                                  if (value != null)
+                                    onUpdateProactiveFrequency(value);
+                                },
+                              ),
+                            ),
+                    ),
+                    _driftDivider(context),
+                      _driftTile(context,
+                      icon: Icons.blur_on_outlined,
+                      title: '流體玻璃導覽列',
+                      subtitle: '啟用毛玻璃背景與果凍滑動效果',
+                      trailing: Switch(
+                        value: themeProvider.enableLiquidGlass,
+                        onChanged: (value) =>
+                            themeProvider.setLiquidGlassEnabled(value),
+                        activeThumbColor: DreamyColors.brand(context),
+                        activeTrackColor: DreamyColors.bubbleUser(context),
+                      ),
+                    ),
+                    _driftDivider(context),
+                      _driftTile(context,
+                      icon: Icons.palette_outlined,
+                      title: '選擇主題',
+                      subtitle: '切換不同的深夜氛圍',
+                      trailing: Icon(
+                        Icons.chevron_right_rounded,
+                        color: DreamyColors.brand(context),
+                      ),
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => const ThemeSelectionPage(),
+                        ),
+                      ),
+                    ),
+                    _driftDivider(context),
+                      _driftTile(context,
+                      icon: Icons.dark_mode_outlined,
+                      title: '深色模式',
+                      subtitle: themeProvider.otterDarkMode
+                          ? '深夜療癒（Midnight Navy）'
+                          : '日間水彩（暖米色）',
+                      trailing: Switch(
+                        value: themeProvider.otterDarkMode,
+                        onChanged: (value) =>
+                            themeProvider.setOtterDarkMode(value),
+                        activeThumbColor: DreamyColors.brand(context),
+                        activeTrackColor: DreamyColors.bubbleUser(context),
+                      ),
+                    ),
+                    _driftDivider(context),
+                      _driftTile(context,
+                      icon: Icons.warning_amber_outlined,
+                      title: '安全與隱私',
+                      subtitle: '管理帳號與互動安全',
+                      trailing: Icon(
+                        Icons.chevron_right_rounded,
+                        color: DreamyColors.brand(context),
+                      ),
+                      onTap: () {},
+                    ),
+                    _driftDivider(context),
+                      _driftTile(context,
+                      icon: Icons.help_outline_rounded,
+                      title: '使用說明',
+                      subtitle: '了解 AI 如何校準推薦',
+                      trailing: Icon(
+                        Icons.chevron_right_rounded,
+                        color: DreamyColors.brand(context),
+                      ),
+                      onTap: () {},
+                    ),
+                    _driftDivider(context),
+                      _driftTile(context,
+                      icon: Icons.info_outline_rounded,
+                      title: '關於 App',
+                      subtitle: 'AI 深夜配對',
+                      trailing: Icon(
+                        Icons.chevron_right_rounded,
+                        color: DreamyColors.brand(context),
+                      ),
+                      onTap: () {},
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: kDriftStackGapLg),
+              DriftGlassButton(
+                onTap: () {
+                  Navigator.pop(context);
+                  onLogout();
+                },
+                filled: false,
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.logout_rounded, size: 20, color: kDriftError),
+                    SizedBox(width: 8),
+                    Text('登出', style: TextStyle(color: kDriftError)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _driftTile(
+    BuildContext context, {
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    Widget? trailing,
+    VoidCallback? onTap,
+  }) {
+    return PressableScale(
+      onTap: onTap,
+      pressedScale: 0.98,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        child: Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: DreamyColors.bubbleUser(context).withValues(alpha: 0.4),
+              ),
+              child: Icon(icon, color: DreamyColors.brand(context), size: 18),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(color: DreamyColors.textPrimaryColor(context),
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: TextStyle(color: DreamyColors.textSubColor(context),
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (trailing != null) trailing,
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _driftDivider(BuildContext context) => Container(
+    height: 1,
+    margin: const EdgeInsets.only(left: 50, right: 8),
+    color: DreamyColors.border(context),
+  );
 }
