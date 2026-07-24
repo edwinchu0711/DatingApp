@@ -187,6 +187,7 @@ class _RegisterPageState extends State<RegisterPage> {
                                 ? FileImage(_profileImage!)
                                 : null,
                             fallbackIcon: Icons.person,
+                            useOtterMascot: false,
                           ),
                         ),
                         Positioned(
@@ -196,7 +197,7 @@ class _RegisterPageState extends State<RegisterPage> {
                             key: const Key('photo_picker_button'),
                             onPressed: _pickImage,
                             height: 42,
-                            radius: 22,
+                            radius: DreamyColors.isPixelSnes(context) ? 0 : 22,
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             child: const Icon(Icons.camera_alt, size: 19),
                           ),

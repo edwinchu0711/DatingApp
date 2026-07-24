@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import 'chat_room_page.dart';
 import 'match_chat_page.dart';
@@ -108,6 +109,7 @@ class _MatchingPageState extends State<MatchingPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (DreamyColors.isEtherealDrift(context)) return _buildDrift(context);
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       extendBodyBehindAppBar: true,
@@ -159,6 +161,511 @@ class _MatchingPageState extends State<MatchingPage> {
     );
   }
 
+  // Ethereal Drift 1:1 layout (Discover mockup): full-bleed background with
+  // floating glass header, bottom gradient overlay, two entrance cards stacked
+  // as glass chips, and profile summary card.
+  Widget _buildDrift(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      extendBodyBehindAppBar: true,
+      body: DreamyBackground(
+        child: SafeArea(
+          bottom: false,
+          child: RefreshIndicator(
+            onRefresh: _loadAnalysis,
+            color: DreamyColors.brand(context),
+            backgroundColor: DreamyColors.surface2(context),
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(
+                kDriftContainerPaddingMobile,
+                16,
+                kDriftContainerPaddingMobile,
+                108,
+              ),
+              children: [
+                // Floating glass header (centered without bell button).
+                Center(
+                  child: ShaderMask(
+                    shaderCallback: (bounds) => LinearGradient(
+                      colors: [
+                        DreamyColors.brand(context),
+                        DreamyColors.tertiary(context),
+                      ],
+                    ).createShader(bounds),
+                    child: const Text(
+                      '心動對頻',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 22,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 1.5,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                _buildOtterHeroBanner(),
+                const SizedBox(height: 14),
+                _buildDriftEntrance(
+                  title: '找阿月配對',
+                  subtitle: '聊聊你的此刻',
+                  tagText: '即刻對頻',
+                  onTap: () => _openPage(const MatchChatPage()),
+                ),
+                const SizedBox(height: 10),
+                _buildDriftEntrance(
+                  title: '讓阿月更懂你',
+                  subtitle: '慢慢認識你的特質',
+                  tagText: '深度剖析',
+                  onTap: () => _openPage(const PersonalityChatPage()),
+                ),
+                if (!_isLoadingAnalysis && _invitations.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  _buildDriftInvitations(),
+                ],
+                const SizedBox(height: 16),
+                _buildDriftProfileSummary(),
+                if (!_isLoadingAnalysis &&
+                    _analysis.optimizationItems.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  _buildDriftOptimization(),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOtterHeroBanner() {
+    final tokens = OtterTokens.of(context);
+    return DriftCard(
+      radius: kDriftRadiusLg,
+      padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: tokens.tertiaryContainer.withValues(alpha: 0.8),
+                    borderRadius: BorderRadius.circular(kDriftRadiusFull),
+                  ),
+                  child: Text(
+                    '🦦 阿月 AI 陪伴中',
+                    style: TextStyle(
+                      color: tokens.onTertiaryContainer,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.3,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '探索專屬於你的心動脈絡',
+                  style: TextStyle(
+                    color: DreamyColors.textPrimaryColor(context),
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    height: 1.25,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '暢聊近況或深度解構，阿月隨時為你尋找靈魂對頻對象。',
+                  style: TextStyle(
+                    color: DreamyColors.textSubColor(context),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w400,
+                    height: 1.3,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          SizedBox(
+            height: 82,
+            child: Image.asset(kOtterMascot2Asset, fit: BoxFit.contain),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDriftEntrance({
+    required String title,
+    required String subtitle,
+    required String tagText,
+    required VoidCallback onTap,
+  }) {
+    return PressableScale(
+      onTap: onTap,
+      pressedScale: 0.97,
+      child: DriftCard(
+        radius: kDriftRadiusLg,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 38,
+              height: 38,
+              child: Image.asset(kOtterMascot1Asset, fit: BoxFit.contain),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        title,
+                        style: TextStyle(
+                          color: DreamyColors.textPrimaryColor(context),
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          height: 1.2,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: DreamyColors.brand(
+                            context,
+                          ).withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          tagText,
+                          style: TextStyle(
+                            color: DreamyColors.brand(context),
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      color: DreamyColors.textSubColor(context),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w400,
+                      height: 1.25,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(
+              Icons.arrow_forward_rounded,
+              color: DreamyColors.brand(context),
+              size: 18,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDriftInvitations() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '收到的配對邀請',
+          style: TextStyle(
+            color: DreamyColors.textSubColor(context),
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.05,
+          ),
+        ),
+        const SizedBox(height: kDriftStackGapSm),
+        ..._invitations.asMap().entries.map(
+          (entry) => Padding(
+            padding: const EdgeInsets.only(bottom: kDriftStackGapSm),
+            child: _buildDriftInvitationBar(entry.value),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDriftInvitationBar(MatchInvitation invitation) {
+    final name =
+        _invitationDisplayNames[invitation.fromUserId] ??
+        invitation.fromUserName.trim();
+    final displayName = name.isNotEmpty ? name : invitation.fromUserId;
+    final isPending = _pendingInvitationActions.contains(invitation.matchId);
+    final tags = invitation.distinctiveTags.take(2).toList();
+
+    return DriftCard(
+      radius: kDriftRadiusLg,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      onTap: isPending
+          ? null
+          : () => _showInvitationDialog(
+              invitation,
+              _invitations.indexOf(invitation),
+            ),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(
+                begin: Alignment.bottomLeft,
+                end: Alignment.topRight,
+                colors: [
+                  DreamyColors.tertiaryContainer(context),
+                  DreamyColors.tertiaryFixedDim(context),
+                ],
+              ),
+            ),
+            child: const Icon(Icons.favorite, color: Colors.white, size: 18),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  displayName,
+                  style: TextStyle(
+                    color: DreamyColors.textPrimaryColor(context),
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  invitation.receiverReason.isNotEmpty
+                      ? invitation.receiverReason
+                      : '有人想和你聊聊。',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: DreamyColors.textSubColor(context),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w400,
+                  ),
+                ),
+                if (tags.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: tags
+                        .map((tag) => DriftInterestChip(tag))
+                        .toList(),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          isPending
+              ? SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: DreamyColors.brand(context),
+                  ),
+                )
+              : Icon(
+                  Icons.chevron_right_rounded,
+                  color: DreamyColors.brand(context),
+                ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDriftProfileSummary() {
+    final activeSummary = _activeAnalysisSummary;
+    final tags = _keywordsFromText(activeSummary).take(8).toList();
+
+    return DriftCard(
+      radius: kDriftRadiusLg,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 7,
+                  vertical: 2.5,
+                ),
+                decoration: BoxDecoration(
+                  color: DreamyColors.primaryContainer(context),
+                  borderRadius: BorderRadius.circular(kDriftRadiusFull),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.bubble_chart,
+                      size: 9,
+                      color: DreamyColors.onPrimaryContainer(context),
+                    ),
+                    const SizedBox(width: 3),
+                    Text(
+                      'AI PROFILE',
+                      style: TextStyle(
+                        color: DreamyColors.onPrimaryContainer(context),
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.3,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Spacer(),
+              if (_isLoadingAnalysis)
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.8,
+                    color: DreamyColors.brand(context),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '我們對你的了解',
+            style: TextStyle(
+              color: DreamyColors.textPrimaryColor(context),
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            _analysis.currentContext.isEmpty
+                ? 'AI 還在讀懂你最近的狀態。'
+                : _analysis.currentContext,
+            style: TextStyle(
+              color: DreamyColors.textSubColor(context),
+              fontSize: 13,
+              fontWeight: FontWeight.w400,
+              height: 1.35,
+            ),
+          ),
+          if (_analysis.profileMemories.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: _analysis.profileMemories
+                  .take(8)
+                  .map((memory) => DriftInterestChip(_memoryTagLabel(memory)))
+                  .toList(),
+            ),
+          ],
+          const SizedBox(height: 10),
+          if (tags.isEmpty)
+            Text(
+              activeSummary.isEmpty ? '再聊幾句，這裡會長出更準的個性線索。' : activeSummary,
+              style: TextStyle(
+                color: DreamyColors.textSubColor(context),
+                fontSize: 13,
+              ),
+            )
+          else
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: tags.map((tag) => DriftInterestChip('#$tag')).toList(),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDriftOptimization() {
+    if (_isLoadingAnalysis) {
+      return DriftCard(
+        radius: kDriftRadiusLg,
+        padding: const EdgeInsets.all(20),
+        child: const Center(child: TypingIndicator(label: 'AI 正在調整推薦')),
+      );
+    }
+    if (_analysis.optimizationItems.isEmpty) return const SizedBox.shrink();
+
+    return DriftCard(
+      radius: kDriftRadiusLg,
+      padding: const EdgeInsets.all(22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '讓推薦更準一點',
+            style: TextStyle(
+              color: DreamyColors.textPrimaryColor(context),
+              fontSize: 20,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 12),
+          ..._analysis.optimizationItems.map(_buildDriftOptimizationItem),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDriftOptimizationItem(OptimizationItem item) {
+    final title = item.trait.isEmpty ? '新的偏好線索' : item.trait;
+    final reason = item.reason.isEmpty ? '和阿月多聊一點，推薦會更貼近你。' : item.reason;
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            Icons.auto_awesome,
+            color: DreamyColors.brand(context),
+            size: 18,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              '$title：$reason',
+              style: TextStyle(
+                color: DreamyColors.textSubColor(context),
+                fontSize: 16,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildEntranceCard({
     required IconData icon,
     required String title,
@@ -190,7 +697,9 @@ class _MatchingPageState extends State<MatchingPage> {
           TweenAnimationBuilder<double>(
             tween: Tween(begin: 0, end: 1),
             duration: const Duration(milliseconds: 900),
-            curve: Curves.easeInOut,
+            curve: DreamyColors.isPixelSnes(context)
+                ? Curves.linear
+                : Curves.easeInOut,
             builder: (context, value, child) {
               return Transform.translate(
                 offset: Offset(3 * (value - 0.5), 0),
@@ -459,7 +968,7 @@ class _MatchingPageState extends State<MatchingPage> {
 
     return GlassCard(
       radius: 28,
-      padding: const EdgeInsets.all(22),
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -469,15 +978,15 @@ class _MatchingPageState extends State<MatchingPage> {
               const Spacer(),
               if (_isLoadingAnalysis)
                 const SizedBox(
-                  width: 18,
-                  height: 18,
+                  width: 16,
+                  height: 16,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 ),
             ],
           ),
-          const SizedBox(height: 16),
-          Text('我們對你的了解', style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
+          Text('我們對你的了解', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 6),
           Text(
             _analysis.currentContext.isEmpty
                 ? 'AI 還在讀懂你最近的狀態。'
@@ -485,17 +994,17 @@ class _MatchingPageState extends State<MatchingPage> {
             style: Theme.of(context).textTheme.bodyMedium,
           ),
           if (_analysis.profileMemories.isNotEmpty) ...[
-            const SizedBox(height: 14),
+            const SizedBox(height: 8),
             Wrap(
-              spacing: 8,
-              runSpacing: 8,
+              spacing: 6,
+              runSpacing: 6,
               children: _analysis.profileMemories
                   .take(8)
                   .map((memory) => VibeTag(_memoryTagLabel(memory)))
                   .toList(),
             ),
           ],
-          const SizedBox(height: 16),
+          const SizedBox(height: 10),
           if (tags.isEmpty)
             Text(
               activeSummary.isEmpty ? '再聊幾句，這裡會長出更準的個性線索。' : activeSummary,
@@ -503,8 +1012,8 @@ class _MatchingPageState extends State<MatchingPage> {
             )
           else
             Wrap(
-              spacing: 8,
-              runSpacing: 8,
+              spacing: 6,
+              runSpacing: 6,
               children: tags.map((tag) => VibeTag('#$tag')).toList(),
             ),
         ],

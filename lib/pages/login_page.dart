@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../services/appwrite_config.dart';
 import '../services/auth_service.dart';
+import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import 'main_page.dart';
 import 'profile_setup_page.dart';
@@ -173,24 +174,42 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                   children: [
                     ScaleTransition(
                       scale: _logoPulse,
-                      child: Container(
-                        width: 116,
-                        height: 116,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: DreamyColors.brand(context),
-                          boxShadow: DreamyColors.brandShadowFor(context),
-                        ),
-                        child: Icon(
-                          Icons.favorite,
-                          color: DreamyColors.brandForeground(context),
-                          size: 58,
-                        ),
-                      ),
+                      child: DreamyColors.isEtherealDrift(context)
+                          ? Image.asset(
+                              kOtterMascot1Asset,
+                              width: 132,
+                              height: 132,
+                              fit: BoxFit.contain,
+                            )
+                          : Container(
+                              width: 116,
+                              height: 116,
+                              decoration: BoxDecoration(
+                                shape: DreamyColors.isPixelSnes(context)
+                                    ? BoxShape.rectangle
+                                    : BoxShape.circle,
+                                borderRadius: DreamyColors.isPixelSnes(context)
+                                    ? BorderRadius.circular(0)
+                                    : null,
+                                border: DreamyColors.isPixelSnes(context)
+                                    ? Border.all(
+                                        color: DreamyColors.border(context),
+                                        width: 2,
+                                      )
+                                    : null,
+                                color: DreamyColors.brand(context),
+                                boxShadow: DreamyColors.brandShadowFor(context),
+                              ),
+                              child: Icon(
+                                Icons.favorite,
+                                color: DreamyColors.brandForeground(context),
+                                size: 58,
+                              ),
+                            ),
                     ),
                     const SizedBox(height: 28),
                     Text(
-                      '交友 App',
+                      'Folks',
                       style: Theme.of(context).textTheme.headlineLarge,
                     ),
                     const SizedBox(height: 8),
@@ -280,7 +299,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                     GlowButton(
                       onPressed: _isLoading ? null : _signInWithGoogle,
                       outlined: true,
-                      icon: Icons.g_mobiledata,
+
                       child: const Text('用 Google 進入深夜配對'),
                     ),
                     const SizedBox(height: 10),

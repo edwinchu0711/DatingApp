@@ -1,12 +1,13 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
-import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' hide GlassCard;
 
 import '../services/auth_service.dart';
 import '../services/chat_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import 'mediator_private_chat_page.dart';
 
@@ -313,179 +314,110 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
 
   @override
   Widget build(BuildContext context) {
+    final isDrift = DreamyColors.isEtherealDrift(context);
+    final topPadding = MediaQuery.of(context).padding.top;
+    final headerContentHeight = isDrift ? 52.0 : 64.0;
+    final totalHeaderHeight = topPadding + headerContentHeight;
+
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: isDrift
+          ? Colors.transparent
+          : Theme.of(context).scaffoldBackgroundColor,
       extendBodyBehindAppBar: true,
       appBar: PreferredSize(
-        preferredSize: const Size.fromHeight(78),
-        child: SafeArea(
-          bottom: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-            child: AdaptiveGlass(
-              quality: GlassQuality.premium,
-
-              shape: LiquidRoundedSuperellipse(borderRadius: 24),
-              settings: LiquidGlassSettings(
-                blur: 1,
-                glassColor: DreamyColors.isLight(context)
-                    ? Colors.white.withValues(alpha: 0.15)
-                    : DreamyColors.surface2(context).withValues(alpha: 0.25),
-                refractiveIndex: 1.05,
-                thickness: 45,
-                chromaticAberration: 0.02,
-                lightIntensity: 0.5,
-                specularSharpness: GlassSpecularSharpness.sharp,
-                shadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.06),
-                    blurRadius: 8,
-                  ),
-                ],
-                visibility: 1,
-              ),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  border: Border.all(
+        preferredSize: Size.fromHeight(totalHeaderHeight),
+        child: ClipRRect(
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+            child: Container(
+              decoration: BoxDecoration(
+                color: DreamyColors.isPixelSnes(context)
+                    ? DreamyColors.surface(context)
+                    : DreamyColors.isLight(context)
+                    ? Colors.white.withValues(alpha: 0.85)
+                    : DreamyColors.surface2(context).withValues(alpha: 0.75),
+                border: Border(
+                  bottom: BorderSide(
                     color: DreamyColors.textPrimaryColor(context).withValues(
                       alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
                     ),
                     width: 0.5,
                   ),
-                  borderRadius: BorderRadius.circular(24),
                 ),
-                child: Row(
-                  children: [
-                    IconButton(
-                      icon: Icon(
-                        Icons.arrow_back,
-                        color: DreamyColors.textPrimaryColor(context),
-                      ),
-                      onPressed: () => Navigator.pop(context),
-                    ),
-                    _buildAvatar(42),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        widget.otherUserName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Tooltip(
-                      message: '阿月悄悄話',
-                      child: InkWell(
-                        customBorder: const CircleBorder(),
-                        onTap: _openMediatorPrivateChat,
-                        child: Container(
-                          width: 40,
-                          height: 40,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: DreamyColors.textPrimaryColor(
-                                context,
-                              ).withValues(alpha: 0.22),
-                            ),
-                            color: DreamyColors.brand(
-                              context,
-                            ).withValues(alpha: 0.18),
-                          ),
-                          child: Stack(
-                            clipBehavior: Clip.none,
-                            alignment: Alignment.center,
-                            children: [
-                              Icon(
-                                Icons.dark_mode_rounded,
-                                size: 20,
-                                color: DreamyColors.textPrimaryColor(context),
-                              ),
-                              if (_hasMediatorUnread)
-                                Positioned(
-                                  top: -2,
-                                  right: -2,
-                                  child: Container(
-                                    width: 10,
-                                    height: 10,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: const Color(0xFFE53935),
-                                      border: Border.all(
-                                        color: DreamyColors.surface(context),
-                                        width: 1.5,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+              ),
+              child: SafeArea(
+                bottom: false,
+                child: SizedBox(
+                  height: headerContentHeight,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: _buildAppBarContent(context),
+                  ),
                 ),
               ),
             ),
           ),
         ),
       ),
-      body: Column(
-        children: [
-          const SizedBox(height: 40),
-          Expanded(
-            child: _isLoading
-                ? const Center(child: TypingIndicator(label: '正在打開聊天室'))
-                : _messages.isEmpty
-                ? const Center(
-                    child: Padding(
-                      padding: EdgeInsets.all(16),
-                      child: DreamyEmptyState(
-                        icon: Icons.favorite_border,
-                        title: '你們剛剛對上頻率',
-                        message: '不用想完美開場，說一句此刻真實的感覺就好。',
+      body: DreamyBackground(
+        imageAsset: kOtterBackground2Asset,
+        imageOpacity: 0.12,
+        child: Column(
+          children: [
+            SizedBox(height: totalHeaderHeight),
+            Expanded(
+              child: _isLoading
+                  ? const Center(child: TypingIndicator(label: '正在打開聊天室'))
+                  : _messages.isEmpty
+                  ? const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(16),
+                        child: DreamyEmptyState(
+                          icon: Icons.favorite_border,
+                          title: '你們剛剛對上頻率',
+                          message: '不用想完美開場，說一句此刻真實的感覺就好。',
+                        ),
                       ),
-                    ),
-                  )
-                : AnimatedList(
-                    key: _listKey,
-                    controller: _scrollController,
-                    reverse: true,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 20,
-                    ),
-                    initialItemCount: _messages.length,
-                    itemBuilder: (context, index, animation) {
-                      final msg = _messages[index];
-                      final isMe = msg.senderId == widget.currentUserId;
-                      return SlideTransition(
-                        position: animation.drive(
-                          Tween(
-                            begin: const Offset(0, 0.16),
-                            end: Offset.zero,
-                          ).chain(CurveTween(curve: Curves.easeOutCubic)),
-                        ),
-                        child: FadeTransition(
-                          opacity: animation,
-                          child: _buildChatBubble(
-                            msg.content,
-                            isMe,
-                            isPending: msg.isPending,
-                            isFailed: msg.isFailed,
+                    )
+                  : AnimatedList(
+                      key: _listKey,
+                      controller: _scrollController,
+                      reverse: true,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: isDrift ? 10 : 20,
+                      ),
+                      initialItemCount: _messages.length,
+                      itemBuilder: (context, index, animation) {
+                        final msg = _messages[index];
+                        final isMe = msg.senderId == widget.currentUserId;
+                        final bool? isNextSameSender = index > 0
+                            ? (_messages[index - 1].senderId == msg.senderId)
+                            : null;
+                        return SlideTransition(
+                          position: animation.drive(
+                            Tween(
+                              begin: const Offset(0, 0.16),
+                              end: Offset.zero,
+                            ).chain(CurveTween(curve: Curves.easeOutCubic)),
                           ),
-                        ),
-                      );
-                    },
-                  ),
-          ),
-          _buildBottomInputArea(),
-        ],
+                          child: FadeTransition(
+                            opacity: animation,
+                            child: _buildChatBubble(
+                              msg.content,
+                              isMe,
+                              isPending: msg.isPending,
+                              isFailed: msg.isFailed,
+                              isNextSameSender: isNextSameSender,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+            _buildBottomInputArea(),
+          ],
+        ),
       ),
     );
   }
@@ -518,12 +450,110 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     await _refreshMediatorUnread();
   }
 
+  Widget _buildAppBarContent(BuildContext context) {
+    final isDrift = DreamyColors.isEtherealDrift(context);
+    return Row(
+      children: [
+        IconButton(
+          icon: Icon(
+            Icons.arrow_back,
+            color: DreamyColors.textPrimaryColor(context),
+            size: isDrift ? 20 : 24,
+          ),
+          onPressed: () => Navigator.pop(context),
+        ),
+        _buildAvatar(isDrift ? 32 : 42),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            widget.otherUserName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: DreamyColors.textPrimaryColor(context),
+              fontSize: isDrift ? 16 : 18,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Tooltip(
+          message: '阿月悄悄話',
+          child: InkWell(
+            customBorder: DreamyColors.isPixelSnes(context)
+                ? const RoundedRectangleBorder()
+                : const CircleBorder(),
+            onTap: _openMediatorPrivateChat,
+            child: Container(
+              width: isDrift ? 32 : 40,
+              height: isDrift ? 32 : 40,
+              decoration: BoxDecoration(
+                shape: DreamyColors.isPixelSnes(context)
+                    ? BoxShape.rectangle
+                    : BoxShape.circle,
+                borderRadius: DreamyColors.isPixelSnes(context)
+                    ? BorderRadius.circular(0)
+                    : null,
+                border: Border.all(
+                  color: DreamyColors.isPixelSnes(context)
+                      ? DreamyColors.border(context)
+                      : DreamyColors.textPrimaryColor(
+                          context,
+                        ).withValues(alpha: 0.22),
+                  width: DreamyColors.isPixelSnes(context) ? 2 : 1,
+                ),
+                color: DreamyColors.brand(context).withValues(alpha: 0.18),
+              ),
+              child: Stack(
+                clipBehavior: Clip.none,
+                alignment: Alignment.center,
+                children: [
+                  Icon(
+                    Icons.dark_mode_rounded,
+                    size: isDrift ? 16 : 20,
+                    color: DreamyColors.textPrimaryColor(context),
+                  ),
+                  if (_hasMediatorUnread)
+                    Positioned(
+                      top: -2,
+                      right: -2,
+                      child: Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          shape: DreamyColors.isPixelSnes(context)
+                              ? BoxShape.rectangle
+                              : BoxShape.circle,
+                          color: const Color(0xFFE53935),
+                          border: Border.all(
+                            color: DreamyColors.surface(context),
+                            width: 1.5,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildChatBubble(
     String text,
     bool isMe, {
     bool isPending = false,
     bool isFailed = false,
+    bool? isNextSameSender,
   }) {
+    final isDrift = DreamyColors.isEtherealDrift(context);
+    final double bottomMargin = isNextSameSender == true
+        ? (isDrift ? 4.0 : 6.0)
+        : (isNextSameSender == false
+              ? (isDrift ? 14.0 : 22.0)
+              : (isDrift ? 6.0 : 10.0));
     final bubbleColor = isFailed
         ? DreamyColors.surface2(context).withValues(alpha: 0.6)
         : isMe
@@ -535,43 +565,63 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         ? DreamyColors.userBubbleText(context)
         : DreamyColors.aiBubbleText(context);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 18),
+      padding: EdgeInsets.only(bottom: bottomMargin),
       child: Row(
         mainAxisAlignment: isMe
             ? MainAxisAlignment.end
             : MainAxisAlignment.start,
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          if (!isMe) ...[_buildAvatar(34), const SizedBox(width: 10)],
+          if (!isMe) ...[
+            if (isNextSameSender == true)
+              SizedBox(width: (isDrift ? 32 : 40) + 8)
+            else ...[
+              _buildAvatar(isDrift ? 32 : 40),
+              const SizedBox(width: 8),
+            ],
+          ],
           Flexible(
             child: Container(
               constraints: BoxConstraints(
-                maxWidth: MediaQuery.of(context).size.width * 0.74,
+                maxWidth: MediaQuery.of(context).size.width * 0.75,
               ),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              padding: EdgeInsets.symmetric(
+                horizontal: isDrift ? 12 : 16,
+                vertical: isDrift ? 7 : 12,
+              ),
               decoration: BoxDecoration(
                 color: bubbleColor,
-                borderRadius: BorderRadius.only(
-                  topLeft: const Radius.circular(22),
-                  topRight: const Radius.circular(22),
-                  bottomLeft: Radius.circular(isMe ? 22 : 6),
-                  bottomRight: Radius.circular(isMe ? 6 : 22),
-                ),
+                borderRadius: DreamyColors.isPixelSnes(context)
+                    ? BorderRadius.circular(0)
+                    : BorderRadius.only(
+                        topLeft: const Radius.circular(18),
+                        topRight: const Radius.circular(18),
+                        bottomLeft: Radius.circular(isMe ? 18 : 4),
+                        bottomRight: Radius.circular(isMe ? 4 : 18),
+                      ),
                 border: Border.all(
-                  color: isFailed
+                  color: DreamyColors.isPixelSnes(context)
+                      ? DreamyColors.border(context)
+                      : isFailed
                       ? const Color(0xFFE53935).withValues(alpha: 0.5)
                       : DreamyColors.textPrimaryColor(context).withValues(
                           alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
                         ),
-                  width: isFailed ? 1 : 0.5,
+                  width: DreamyColors.isPixelSnes(context)
+                      ? 2
+                      : (isFailed ? 1 : 0.5),
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: isMe ? 0.04 : 0.08),
-                    blurRadius: isMe ? 0 : 4,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
+                boxShadow: DreamyColors.isPixelSnes(context)
+                    ? null
+                    : [
+                        BoxShadow(
+                          color: Colors.black.withValues(
+                            alpha: isMe ? 0.04 : 0.08,
+                          ),
+                          blurRadius: isMe ? 0 : 4,
+                          offset: const Offset(0, 2),
+                        ),
+                      ],
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -582,8 +632,8 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                       text,
                       style: TextStyle(
                         color: textColor,
-                        fontSize: 16,
-                        height: 1.5,
+                        fontSize: isDrift ? 15 : 16,
+                        height: isDrift ? 1.4 : 1.5,
                         decoration: isFailed
                             ? TextDecoration.lineThrough
                             : null,
@@ -594,7 +644,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                     const SizedBox(width: 6),
                     Icon(
                       Icons.error_outline_rounded,
-                      size: 16,
+                      size: 14,
                       color: const Color(0xFFE53935).withValues(alpha: 0.8),
                     ),
                   ],
@@ -609,7 +659,11 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
 
   Widget _buildAvatar(double size) {
     if (_otherAvatarFuture == null) {
-      return GlowAvatar(size: size, fallbackIcon: Icons.person);
+      return GlowAvatar(
+        size: size,
+        fallbackIcon: Icons.person,
+        useOtterMascot: true,
+      );
     }
     return FutureBuilder<List<int>>(
       future: _otherAvatarFuture,
@@ -618,37 +672,57 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           return GlowAvatar(
             size: size,
             image: MemoryImage(Uint8List.fromList(snapshot.data!)),
+            useOtterMascot: true,
           );
         }
-        return GlowAvatar(size: size, fallbackIcon: Icons.person);
+        return GlowAvatar(
+          size: size,
+          fallbackIcon: Icons.person,
+          useOtterMascot: true,
+        );
       },
     );
   }
 
   Widget _buildBottomInputArea() {
+    final isPixel = DreamyColors.isPixelSnes(context);
+    final isDrift = DreamyColors.isEtherealDrift(context);
     return ClipRRect(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      borderRadius: BorderRadius.vertical(
+        top: Radius.circular(isPixel ? 0 : (isDrift ? 20 : 28)),
+      ),
       child: Container(
-        padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+        padding: EdgeInsets.fromLTRB(
+          12,
+          isDrift ? 6 : 10,
+          12,
+          isDrift ? 6 : 10,
+        ),
         decoration: BoxDecoration(
-          color: DreamyColors.isLight(context)
+          color: isPixel
+              ? DreamyColors.surface(context)
+              : DreamyColors.isLight(context)
               ? Colors.white.withValues(alpha: 0.95)
               : DreamyColors.surface2(context).withValues(alpha: 0.9),
           border: Border(
             top: BorderSide(
-              color: DreamyColors.textPrimaryColor(
-                context,
-              ).withValues(alpha: DreamyColors.isLight(context) ? 0.08 : 0.15),
-              width: 0.5,
+              color: isPixel
+                  ? DreamyColors.border(context)
+                  : DreamyColors.textPrimaryColor(context).withValues(
+                      alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
+                    ),
+              width: isPixel ? 2 : 0.5,
             ),
           ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.08),
-              blurRadius: 12,
-              offset: const Offset(0, -2),
-            ),
-          ],
+          boxShadow: isPixel
+              ? null
+              : [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.08),
+                    blurRadius: 12,
+                    offset: const Offset(0, -2),
+                  ),
+                ],
         ),
         child: SafeArea(
           top: false,
@@ -668,6 +742,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                       cursorColor: DreamyColors.textPrimaryColor(context),
                       style: TextStyle(
                         color: DreamyColors.textPrimaryColor(context),
+                        fontSize: isDrift ? 15 : 16,
                       ),
                       decoration: InputDecoration(
                         hintText: '傳一點真實的你...',
@@ -677,27 +752,33 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                           color: DreamyColors.aiBubbleText(
                             context,
                           ).withValues(alpha: 0.3),
+                          fontSize: isDrift ? 15 : 16,
                         ),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 12,
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: isDrift ? 8 : 12,
                         ),
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(24),
+                          borderRadius: BorderRadius.circular(
+                            isPixel ? 0 : (isDrift ? 18 : 24),
+                          ),
                           borderSide: BorderSide.none,
                         ),
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   GlowButton(
                     onPressed: _sendMessage,
-                    height: 48,
-                    radius: 24,
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    height: isDrift ? 38 : 48,
+                    radius: isPixel ? 0 : (isDrift ? 18 : 24),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isDrift ? 10 : 14,
+                    ),
                     child: Icon(
                       Icons.send_rounded,
-                      color: DreamyColors.textPrimaryColor(context),
+                      size: isDrift ? 18 : 24,
+                      color: DreamyColors.brandForeground(context),
                     ),
                   ),
                 ],

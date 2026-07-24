@@ -85,9 +85,9 @@ class AuthService {
         success: callbackUrl,
         failure: callbackUrl,
       );
-      print('✅ Appwrite session 建立成功');
+      debugPrint('✅ Appwrite session 建立成功');
     } catch (e) {
-      print('❌ OAuth 錯誤: $e');
+      debugPrint('❌ OAuth 錯誤: $e');
       rethrow;
     }
   }
@@ -113,8 +113,8 @@ class AuthService {
     String? photoId,
     String? interest,
   }) async {
-    print('📝 AuthService.createUserProfile() called');
-    print(
+    debugPrint('📝 AuthService.createUserProfile() called');
+    debugPrint(
       '📊 Parameters: userId=$userId, name=$name, gender=$gender, age=$age, region=$region',
     );
 
@@ -136,14 +136,14 @@ class AuthService {
         documentId: userId,
         data: data,
       );
-      print('✅ Profile created successfully: ${document.$id}');
+      debugPrint('✅ Profile created successfully: ${document.$id}');
       return document;
     } on AppwriteException catch (e) {
-      print('❌ AppwriteException creating profile: ${e.message}');
-      print('   Code: ${e.code}, Type: ${e.type}');
+      debugPrint('❌ AppwriteException creating profile: ${e.message}');
+      debugPrint('   Code: ${e.code}, Type: ${e.type}');
       rethrow;
     } catch (e) {
-      print('❌ Unexpected error creating profile: $e');
+      debugPrint('❌ Unexpected error creating profile: $e');
       rethrow;
     }
   }
@@ -209,7 +209,7 @@ class AuthService {
         fileId: fileId,
       );
     } catch (e) {
-      print('❌ getProfilePhotoBytes Error: $e');
+      debugPrint('❌ getProfilePhotoBytes Error: $e');
       rethrow;
     }
   }

@@ -1,6 +1,6 @@
 {
-    "name": "dating_app",
-    "short_name": "dating_app",
+    "name": "Folks",
+    "short_name": "Folks",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",

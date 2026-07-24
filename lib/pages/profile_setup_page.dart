@@ -133,6 +133,7 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                     size: 94,
                     fallbackIcon: Icons.person_add_alt_1,
                     glowColor: DreamyColors.accent,
+                    useOtterMascot: false,
                   ),
                   const SizedBox(height: 22),
                   Text(

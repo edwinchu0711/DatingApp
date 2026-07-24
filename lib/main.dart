@@ -26,7 +26,7 @@ class MyApp extends StatelessWidget {
       child: Consumer<ThemeProvider>(
         builder: (context, themeProvider, child) {
           return MaterialApp(
-            title: '交友 App',
+            title: 'Folks',
             debugShowCheckedModeBanner: false,
             theme: themeProvider.themeData,
             home: const AuthCheck(),

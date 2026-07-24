@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
@@ -357,69 +358,77 @@ class _MatchChatPageState extends State<MatchChatPage> {
 
   @override
   Widget build(BuildContext context) {
+    final topPadding = MediaQuery.of(context).padding.top;
+    final totalHeaderHeight = topPadding + 60.0;
+
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       extendBodyBehindAppBar: true,
       appBar: PreferredSize(
-        preferredSize: const Size.fromHeight(78),
-        child: SafeArea(
-          bottom: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-            child: GlassCard(
-              radius: 24,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              color: DreamyColors.isLight(context)
-                  ? Colors.white.withValues(alpha: 0.9)
-                  : DreamyColors.surface2(context).withValues(alpha: 0.85),
-              blur: true,
-              border: Border.all(
-                color: DreamyColors.textPrimaryColor(context).withValues(
-                  alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-                ),
-                width: 0.5,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.06),
-                  blurRadius: 8,
-                ),
-              ],
-              child: Row(
-                children: [
-                  IconButton(
-                    icon: Icon(
-                      Icons.arrow_back,
-                      color: DreamyColors.textPrimaryColor(context),
+        preferredSize: Size.fromHeight(totalHeaderHeight),
+        child: ClipRRect(
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+            child: Container(
+              decoration: BoxDecoration(
+                color: DreamyColors.isPixelSnes(context)
+                    ? DreamyColors.surface(context)
+                    : DreamyColors.isLight(context)
+                    ? Colors.white.withValues(alpha: 0.85)
+                    : DreamyColors.surface2(context).withValues(alpha: 0.75),
+                border: Border(
+                  bottom: BorderSide(
+                    color: DreamyColors.textPrimaryColor(context).withValues(
+                      alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
                     ),
-                    onPressed: () => Navigator.pop(context),
+                    width: 0.5,
                   ),
-                  const GlowAvatar(
-                    size: 42,
-                    fallbackIcon: Icons.auto_awesome,
-                    glowColor: DreamyColors.accent,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
+                ),
+              ),
+              child: SafeArea(
+                bottom: false,
+                child: SizedBox(
+                  height: 60.0,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Row(
                       children: [
-                        Text(
-                          '找阿月配對',
-                          style: Theme.of(context).textTheme.titleMedium,
+                        IconButton(
+                          icon: Icon(
+                            Icons.arrow_back,
+                            color: DreamyColors.textPrimaryColor(context),
+                          ),
+                          onPressed: () => Navigator.pop(context),
                         ),
-                        Text(
-                          '深夜 AI 顧問',
-                          style: TextStyle(
-                            color: DreamyColors.textSubColor(context),
-                            fontSize: 12,
+                        const GlowAvatar(
+                          size: 42,
+                          fallbackIcon: Icons.auto_awesome,
+                          glowColor: DreamyColors.accent,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                '找阿月配對',
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                              Text(
+                                '深夜 AI 顧問',
+                                style: TextStyle(
+                                  color: DreamyColors.textSubColor(context),
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],
                     ),
                   ),
-                ],
+                ),
               ),
             ),
           ),
@@ -427,7 +436,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
       ),
       body: Column(
         children: [
-          const SizedBox(height: 92),
+          SizedBox(height: totalHeaderHeight + 8),
           Expanded(
             child: _isInitializing
                 ? const Center(child: TypingIndicator(label: 'AI 正在抵達聊天室'))
@@ -440,6 +449,12 @@ class _MatchChatPageState extends State<MatchChatPage> {
                         return const _ThinkingBubble();
                       }
                       final message = _messages[index];
+                      final bool? nextIsMe = (index + 1 < _messages.length)
+                          ? _messages[index + 1].isMe
+                          : (_isSending ? false : null);
+                      final bool? isNextSameSender = nextIsMe != null
+                          ? (nextIsMe == message.isMe)
+                          : null;
                       return _ChatBubble(
                         text: message.text,
                         isMe: message.isMe,
@@ -452,41 +467,57 @@ class _MatchChatPageState extends State<MatchChatPage> {
                           message.metadata['match_id']?.toString() ?? '',
                         ),
                         onCardAction: _respondToMediatorCard,
+                        isNextSameSender: isNextSameSender,
                       );
                     },
                   ),
           ),
-          _buildBottomInputArea(),
+          _buildInputArea(),
         ],
       ),
     );
   }
 
-  Widget _buildBottomInputArea() {
+  Widget _buildInputArea() {
     final disabled = _isInitializing || _userId == null;
+    final isPixel = DreamyColors.isPixelSnes(context);
+    final isDrift = DreamyColors.isEtherealDrift(context);
     return ClipRRect(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      borderRadius: BorderRadius.vertical(
+        top: Radius.circular(isPixel ? 0 : (isDrift ? 20 : 28)),
+      ),
       child: Container(
-        padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+        padding: EdgeInsets.fromLTRB(
+          12,
+          isDrift ? 6 : 10,
+          12,
+          isDrift ? 6 : 10,
+        ),
         decoration: BoxDecoration(
-          color: DreamyColors.isLight(context)
+          color: isPixel
+              ? DreamyColors.surface(context)
+              : DreamyColors.isLight(context)
               ? Colors.white.withValues(alpha: 0.95)
               : DreamyColors.surface2(context).withValues(alpha: 0.9),
           border: Border(
             top: BorderSide(
-              color: DreamyColors.textPrimaryColor(
-                context,
-              ).withValues(alpha: DreamyColors.isLight(context) ? 0.08 : 0.15),
-              width: 0.5,
+              color: isPixel
+                  ? DreamyColors.border(context)
+                  : DreamyColors.textPrimaryColor(
+                      context,
+                    ).withValues(alpha: DreamyColors.isLight(context) ? 0.08 : 0.15),
+              width: isPixel ? 2 : 0.5,
             ),
           ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.08),
-              blurRadius: 12,
-              offset: const Offset(0, -2),
-            ),
-          ],
+          boxShadow: isPixel
+              ? null
+              : [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.08),
+                    blurRadius: 12,
+                    offset: const Offset(0, -2),
+                  ),
+                ],
         ),
         child: SafeArea(
           top: false,
@@ -503,6 +534,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
                   cursorColor: DreamyColors.textPrimaryColor(context),
                   style: TextStyle(
                     color: DreamyColors.textPrimaryColor(context),
+                    fontSize: isDrift ? 15 : 16,
                   ),
                   decoration: InputDecoration(
                     hintText: '說一點最近的你...',
@@ -512,27 +544,33 @@ class _MatchChatPageState extends State<MatchChatPage> {
                       color: DreamyColors.aiBubbleText(
                         context,
                       ).withValues(alpha: 0.3),
+                      fontSize: isDrift ? 15 : 16,
                     ),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 12,
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: isDrift ? 8 : 12,
                     ),
                     border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(24),
+                      borderRadius: BorderRadius.circular(
+                        isPixel ? 0 : (isDrift ? 18 : 24),
+                      ),
                       borderSide: BorderSide.none,
                     ),
                   ),
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               GlowButton(
                 onPressed: disabled || _isSending ? null : _sendMessage,
-                height: 48,
-                radius: 24,
-                padding: const EdgeInsets.symmetric(horizontal: 14),
+                height: isDrift ? 38 : 48,
+                radius: isPixel ? 0 : (isDrift ? 18 : 24),
+                padding: EdgeInsets.symmetric(
+                  horizontal: isDrift ? 10 : 14,
+                ),
                 child: Icon(
                   Icons.send_rounded,
-                  color: DreamyColors.textPrimaryColor(context),
+                  size: isDrift ? 18 : 24,
+                  color: DreamyColors.brandForeground(context),
                 ),
               ),
             ],
@@ -592,6 +630,7 @@ class _ChatBubble extends StatelessWidget {
   final bool isActionFinished;
   final Future<void> Function(Map<String, dynamic> metadata, bool accepted)?
   onCardAction;
+  final bool? isNextSameSender;
 
   const _ChatBubble({
     required this.text,
@@ -601,10 +640,17 @@ class _ChatBubble extends StatelessWidget {
     this.isActionPending = false,
     this.isActionFinished = false,
     this.onCardAction,
+    this.isNextSameSender,
   });
 
   @override
   Widget build(BuildContext context) {
+    final isDrift = DreamyColors.isEtherealDrift(context);
+    final double bottomMargin = isNextSameSender == true
+        ? (isDrift ? 4.0 : 6.0)
+        : (isNextSameSender == false
+            ? (isDrift ? 14.0 : 22.0)
+            : (isDrift ? 6.0 : 10.0));
     if (isMediatorCard) return _buildMediatorCard(context);
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 8, end: 0),
@@ -617,7 +663,7 @@ class _ChatBubble extends StatelessWidget {
         );
       },
       child: Padding(
-        padding: const EdgeInsets.only(bottom: 18),
+        padding: EdgeInsets.only(bottom: bottomMargin),
         child: Row(
           mainAxisAlignment: isMe
               ? MainAxisAlignment.end
@@ -625,45 +671,55 @@ class _ChatBubble extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             if (!isMe) ...[
-              const GlowAvatar(
-                size: 36,
-                fallbackIcon: Icons.auto_awesome,
-                glowColor: DreamyColors.accent,
-              ),
-              const SizedBox(width: 10),
+              if (isNextSameSender == true)
+                SizedBox(width: (isDrift ? 32 : 40) + 8)
+              else ...[
+                GlowAvatar(
+                  size: isDrift ? 32 : 40,
+                  fallbackIcon: Icons.auto_awesome,
+                  glowColor: DreamyColors.accent,
+                ),
+                const SizedBox(width: 8),
+              ],
             ],
             Flexible(
               child: Container(
                 constraints: BoxConstraints(
-                  maxWidth: MediaQuery.of(context).size.width * 0.74,
+                  maxWidth: MediaQuery.of(context).size.width * 0.75,
                 ),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 12,
+                padding: EdgeInsets.symmetric(
+                  horizontal: isDrift ? 12 : 16,
+                  vertical: isDrift ? 7 : 12,
                 ),
                 decoration: BoxDecoration(
                   color: isMe
                       ? DreamyColors.bubbleUser(context)
                       : DreamyColors.bubbleAI(context),
-                  borderRadius: BorderRadius.only(
-                    topLeft: const Radius.circular(22),
-                    topRight: const Radius.circular(22),
-                    bottomLeft: Radius.circular(isMe ? 22 : 6),
-                    bottomRight: Radius.circular(isMe ? 6 : 22),
-                  ),
+                  borderRadius: DreamyColors.isPixelSnes(context)
+                      ? BorderRadius.circular(0)
+                      : BorderRadius.only(
+                        topLeft: const Radius.circular(18),
+                        topRight: const Radius.circular(18),
+                        bottomLeft: Radius.circular(isMe ? 18 : 4),
+                        bottomRight: Radius.circular(isMe ? 4 : 18),
+                      ),
                   border: Border.all(
-                    color: DreamyColors.aiBubbleText(
-                      context,
-                    ).withValues(alpha: 0.08),
-                    width: 0.5,
+                    color: DreamyColors.isPixelSnes(context)
+                        ? DreamyColors.border(context)
+                        : DreamyColors.aiBubbleText(
+                            context,
+                          ).withValues(alpha: 0.08),
+                    width: DreamyColors.isPixelSnes(context) ? 2 : 0.5,
                   ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: isMe ? 0.04 : 0.08),
-                      blurRadius: isMe ? 0 : 4,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
+                  boxShadow: DreamyColors.isPixelSnes(context)
+                      ? null
+                      : [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: isMe ? 0.04 : 0.08),
+                            blurRadius: isMe ? 0 : 4,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
                 ),
                 child: Text(
                   text,
@@ -671,8 +727,8 @@ class _ChatBubble extends StatelessWidget {
                     color: isMe
                         ? DreamyColors.userBubbleText(context)
                         : DreamyColors.aiBubbleText(context),
-                    fontSize: 16,
-                    height: 1.5,
+                    fontSize: isDrift ? 15 : 16,
+                    height: isDrift ? 1.4 : 1.5,
                   ),
                 ),
               ),
