@@ -4,6 +4,7 @@ import '../services/auth_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
+import '../widgets/decline_reason_dialog.dart';
 
 class MatchResultsPage extends StatefulWidget {
   static final GlobalKey<State<MatchResultsPage>> sharedKey =
@@ -140,8 +141,23 @@ class _MatchResultsPageState extends State<MatchResultsPage> {
           builder: (stateContext, setDialogState) {
             Future<void> respond(bool accepted) async {
               if (isPending) return;
+              var explicitReasons = const <String>[];
+              if (!accepted) {
+                final reasons = await showDeclineReasonDialog(
+                  dialogContext,
+                  reasons: candidate.distinctiveTags.isNotEmpty
+                      ? candidate.distinctiveTags
+                      : [candidate.contrastLabel],
+                );
+                if (reasons == null || !dialogContext.mounted) return;
+                explicitReasons = reasons;
+              }
               setDialogState(() => isPending = true);
-              final succeeded = await _respond(candidate, accepted);
+              final succeeded = await _respond(
+                candidate,
+                accepted,
+                explicitReasons: explicitReasons,
+              );
               if (!mounted || !dialogContext.mounted) return;
               if (!succeeded) {
                 setDialogState(() => isPending = false);
@@ -307,108 +323,116 @@ class _DriftMatchCelebrationState extends State<_DriftMatchCelebration>
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                    // Two overlapping avatars with pop-in.
-                    SizedBox(
-                      height: 192,
-                      child: Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          Positioned(
-                            left: 0,
-                            child: ScaleTransition(
-                              scale: Tween(begin: 0.8, end: 1.0).animate(
-                                CurvedAnimation(
-                                  parent: _popController,
+                  // Two overlapping avatars with pop-in.
+                  SizedBox(
+                    height: 192,
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        Positioned(
+                          left: 0,
+                          child: ScaleTransition(
+                            scale: Tween(begin: 0.8, end: 1.0).animate(
+                              CurvedAnimation(
+                                parent: _popController,
+                                curve: Curves.easeOutBack,
+                              ),
+                            ),
+                            child: _avatar(widget.candidate.userId),
+                          ),
+                        ),
+                        Positioned(
+                          right: 0,
+                          top: 16,
+                          child: ScaleTransition(
+                            scale: Tween(begin: 0.8, end: 1.0).animate(
+                              CurvedAnimation(
+                                parent: _popController,
+                                curve: const Interval(
+                                  0.2,
+                                  1.0,
                                   curve: Curves.easeOutBack,
                                 ),
                               ),
-                              child: _avatar(widget.candidate.userId),
                             ),
+                            child: _avatar(name),
                           ),
-                          Positioned(
-                            right: 0,
-                            top: 16,
-                            child: ScaleTransition(
-                              scale: Tween(begin: 0.8, end: 1.0).animate(
-                                CurvedAnimation(
-                                  parent: _popController,
-                                  curve: const Interval(0.2, 1.0, curve: Curves.easeOutBack),
-                                ),
-                              ),
-                              child: _avatar(name),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: kDriftStackGapLg),
-                    // Title + subtitle fade-up.
-                    FadeTransition(
-                      opacity: _fadeController,
-                      child: SlideTransition(
-                        position: Tween<Offset>(
-                          begin: const Offset(0, 0.3),
-                          end: Offset.zero,
-                        ).animate(_fadeController),
-                        child: Column(
-                          children: [
-                            Text(
-                              "It's a Match!",
-                              style: TextStyle(
-                                color: DreamyColors.brand(context),
-                                fontSize: 36,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: -0.02,
-                              ),
-                            ),
-                            const SizedBox(height: kDriftStackGapSm),
-                            Text(
-                              '你和 $name 互相喜歡。星辰對齊了。',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: DreamyColors.textSubColor(context),
-                                fontSize: 18,
-                                fontWeight: FontWeight.w400,
-                              ),
-                            ),
-                          ],
                         ),
-                      ),
+                      ],
                     ),
-                    const SizedBox(height: kDriftSectionMargin),
-                    if (widget.decision != null)
-                      DriftGlassChip(widget.decision!, icon: Icons.check_circle, filled: true)
-                    else if (widget.isPending)
-                      const Center(child: TypingIndicator(label: '正在把心意送出去'))
-                    else
-                      Column(
+                  ),
+                  const SizedBox(height: kDriftStackGapLg),
+                  // Title + subtitle fade-up.
+                  FadeTransition(
+                    opacity: _fadeController,
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0, 0.3),
+                        end: Offset.zero,
+                      ).animate(_fadeController),
+                      child: Column(
                         children: [
-                          DriftGlassButton(
-                            onTap: widget.onAccept,
-                            filled: true,
-                            child: const Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.chat_bubble, size: 20),
-                                SizedBox(width: 8),
-                                Text('送出訊息'),
-                              ],
+                          Text(
+                            "It's a Match!",
+                            style: TextStyle(
+                              color: DreamyColors.brand(context),
+                              fontSize: 36,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.02,
                             ),
                           ),
                           const SizedBox(height: kDriftStackGapSm),
-                          DriftGlassButton(
-                            onTap: widget.onDecline,
-                            filled: false,
-                            child: const Text('繼續滑動'),
+                          Text(
+                            '你和 $name 互相喜歡。星辰對齊了。',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: DreamyColors.textSubColor(context),
+                              fontSize: 18,
+                              fontWeight: FontWeight.w400,
+                            ),
                           ),
                         ],
                       ),
-                  ],
-                ),
+                    ),
+                  ),
+                  const SizedBox(height: kDriftSectionMargin),
+                  if (widget.decision != null)
+                    DriftGlassChip(
+                      widget.decision!,
+                      icon: Icons.check_circle,
+                      filled: true,
+                    )
+                  else if (widget.isPending)
+                    const Center(child: TypingIndicator(label: '正在把心意送出去'))
+                  else
+                    Column(
+                      children: [
+                        DriftGlassButton(
+                          onTap: widget.onAccept,
+                          filled: true,
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.chat_bubble, size: 20),
+                              SizedBox(width: 8),
+                              Text('送出訊息'),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: kDriftStackGapSm),
+                        DriftGlassButton(
+                          onTap: widget.onDecline,
+                          filled: false,
+                          child: const Text('繼續滑動'),
+                        ),
+                      ],
+                    ),
+                ],
               ),
             ),
           ),
         ),
+      ),
     );
   }
 
@@ -449,7 +473,10 @@ class _DriftMatchCelebrationState extends State<_DriftMatchCelebration>
         gradient: LinearGradient(
           begin: Alignment.bottomLeft,
           end: Alignment.topRight,
-          colors: [DreamyColors.primaryContainer(context), DreamyColors.tertiaryContainer(context)],
+          colors: [
+            DreamyColors.primaryContainer(context),
+            DreamyColors.tertiaryContainer(context),
+          ],
         ),
         boxShadow: [
           BoxShadow(

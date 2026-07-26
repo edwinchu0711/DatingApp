@@ -4,6 +4,7 @@ import '../services/auth_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
+import '../widgets/decline_reason_dialog.dart';
 import 'chat_room_page.dart';
 import 'match_chat_page.dart';
 import 'personality_chat_page.dart';
@@ -808,8 +809,23 @@ class _MatchingPageState extends State<MatchingPage> {
           builder: (stateContext, setDialogState) {
             Future<void> respond(bool accepted) async {
               if (isPending) return;
+              var explicitReasons = const <String>[];
+              if (!accepted) {
+                final reasons = await showDeclineReasonDialog(
+                  dialogContext,
+                  reasons: invitation.distinctiveTags.isNotEmpty
+                      ? invitation.distinctiveTags
+                      : [invitation.context],
+                );
+                if (reasons == null || !dialogContext.mounted) return;
+                explicitReasons = reasons;
+              }
               setDialogState(() => isPending = true);
-              final response = await _respondToInvitation(invitation, accepted);
+              final response = await _respondToInvitation(
+                invitation,
+                accepted,
+                explicitReasons: explicitReasons,
+              );
               if (!mounted || !dialogContext.mounted) return;
               if (response == null) {
                 setDialogState(() => isPending = false);
@@ -879,8 +895,9 @@ class _MatchingPageState extends State<MatchingPage> {
 
   Future<MatchActionResponse?> _respondToInvitation(
     MatchInvitation invitation,
-    bool accepted,
-  ) async {
+    bool accepted, {
+    List<String> explicitReasons = const [],
+  }) async {
     final userId = _userId;
     if (userId == null) return null;
     setState(() => _pendingInvitationActions.add(invitation.matchId));
@@ -895,6 +912,7 @@ class _MatchingPageState extends State<MatchingPage> {
         await _matchmakingService.declineMatch(
           userId: userId,
           matchId: invitation.matchId,
+          explicitReasons: explicitReasons,
         );
         response = const MatchActionResponse(
           status: 'success',

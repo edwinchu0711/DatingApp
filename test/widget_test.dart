@@ -1,30 +1,83 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
+import 'package:dating_app/widgets/app_onboarding_dialog.dart';
+import 'package:dating_app/widgets/decline_reason_dialog.dart';
+import 'package:dating_app/services/matchmaking_api_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:dating_app/main.dart';
-
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  test('personality response keeps only two non-empty answer templates', () {
+    final response = PersonalityChatResponse.fromJson({
+      'reply': '你會怎麼做？',
+      'is_complete': false,
+      'answer_templates': ['先觀察', '', '主動加入', '第三個答案'],
+    });
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+    expect(response.answerTemplates, ['先觀察', '主動加入']);
+  });
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+  testWidgets('decline dialog returns candidate-specific reasons', (
+    tester,
+  ) async {
+    List<String>? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => ElevatedButton(
+              onPressed: () async {
+                result = await showDeclineReasonDialog(
+                  context,
+                  reasons: const ['近期情境：喜歡夜生活', '價值觀：重視自由'],
+                );
+              },
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.text('願意告訴阿月原因嗎？'), findsOneWidget);
+
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('先不拒絕'), findsOneWidget);
+    await tester.tap(find.text('喜歡夜生活'));
+    await tester.tap(find.text('確認婉拒'));
+    await tester.pumpAndSettle();
+
+    expect(result, ['喜歡夜生活']);
+  });
+
+  testWidgets('onboarding presents all three guide steps', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => ElevatedButton(
+              onPressed: () => showAppOnboardingDialog(context),
+              child: const Text('guide'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('guide'));
+    await tester.pumpAndSettle();
+    expect(find.text('先聊聊此刻的你'), findsOneWidget);
+
+    await tester.tap(find.text('下一步'));
+    await tester.pumpAndSettle();
+    expect(find.text('每次邀請都由你決定'), findsOneWidget);
+
+    await tester.tap(find.text('下一步'));
+    await tester.pumpAndSettle();
+    expect(find.text('卡住時，私下問阿月'), findsOneWidget);
+
+    await tester.tap(find.text('開始使用'));
+    await tester.pumpAndSettle();
+    expect(find.text('卡住時，私下問阿月'), findsNothing);
   });
 }
