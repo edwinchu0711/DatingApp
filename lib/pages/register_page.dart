@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../services/auth_service.dart';
+import '../services/matchmaking_api_service.dart';
 import '../widgets/custom_widgets.dart';
 import 'personality_chat_page.dart';
 
@@ -49,6 +50,7 @@ class _RegisterPageState extends State<RegisterPage> {
   final _interestController = TextEditingController();
 
   final AuthService _authService = AuthService();
+  final MatchmakingApiService _matchmakingService = MatchmakingApiService();
   final ImagePicker _picker = ImagePicker();
 
   String? _selectedGender;
@@ -124,6 +126,10 @@ class _RegisterPageState extends State<RegisterPage> {
         region: _selectedRegion!,
         photoId: photoId,
         interest: _interestController.text.trim(),
+      );
+      await _matchmakingService.initializeBigFiveProfile(
+        userId: userId,
+        initialInterest: _interestController.text.trim(),
       );
 
       if (mounted) {
@@ -357,6 +363,7 @@ class _RegisterPageState extends State<RegisterPage> {
     _phoneController.dispose();
     _ageController.dispose();
     _interestController.dispose();
+    _matchmakingService.dispose();
     super.dispose();
   }
 }

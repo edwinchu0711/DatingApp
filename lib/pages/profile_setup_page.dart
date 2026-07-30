@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
+import '../services/matchmaking_api_service.dart';
 import '../widgets/custom_widgets.dart';
 import 'personality_chat_page.dart';
 
@@ -52,6 +53,7 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
   final _ageController = TextEditingController();
   final _interestController = TextEditingController();
   final AuthService _authService = AuthService();
+  final MatchmakingApiService _matchmakingService = MatchmakingApiService();
 
   String? _selectedGender;
   String? _selectedRegion;
@@ -85,6 +87,10 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
         region: _selectedRegion!,
         photoId: null,
         interest: _interestController.text.trim(),
+      );
+      await _matchmakingService.initializeBigFiveProfile(
+        userId: widget.userId,
+        initialInterest: _interestController.text.trim(),
       );
 
       if (mounted) {
@@ -268,6 +274,7 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
     _phoneController.dispose();
     _ageController.dispose();
     _interestController.dispose();
+    _matchmakingService.dispose();
     super.dispose();
   }
 }

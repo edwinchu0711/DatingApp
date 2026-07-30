@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../services/auth_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../widgets/custom_widgets.dart';
+import '../widgets/decline_reason_dialog.dart';
 import 'chat_room_page.dart';
 import 'match_results_page.dart';
 
@@ -196,6 +197,16 @@ class _MatchChatPageState extends State<MatchChatPage> {
       return;
     }
 
+    var explicitReasons = const <String>[];
+    if (!accepted) {
+      final reasons = await showDeclineReasonDialog(
+        context,
+        reasons: _declineReasonsFromMetadata(metadata),
+      );
+      if (reasons == null || !mounted) return;
+      explicitReasons = reasons;
+    }
+
     setState(() => _pendingCardActions.add(matchId));
     try {
       if (accepted) {
@@ -223,6 +234,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
         await _matchmakingService.declineMatch(
           userId: userId,
           matchId: matchId,
+          explicitReasons: explicitReasons,
         );
         if (!mounted) return;
         setState(() {
@@ -236,6 +248,23 @@ class _MatchChatPageState extends State<MatchChatPage> {
     } finally {
       if (mounted) setState(() => _pendingCardActions.remove(matchId));
     }
+  }
+
+  List<String> _declineReasonsFromMetadata(Map<String, dynamic> metadata) {
+    final matches = metadata['matches'];
+    if (matches is! List || matches.isEmpty || matches.first is! Map) {
+      return const [];
+    }
+    final proposal = Map<String, dynamic>.from(matches.first as Map);
+    final tags = proposal['distinctive_tags'];
+    if (tags is List && tags.isNotEmpty) {
+      return tags.map((tag) => tag.toString()).toList();
+    }
+    final context =
+        proposal['current_context']?.toString() ??
+        proposal['contrast_label']?.toString() ??
+        '';
+    return context.trim().isEmpty ? const [] : [context];
   }
 
   Future<void> _openAcceptedChatFromEvent(String otherId) async {
@@ -503,9 +532,9 @@ class _MatchChatPageState extends State<MatchChatPage> {
             top: BorderSide(
               color: isPixel
                   ? DreamyColors.border(context)
-                  : DreamyColors.textPrimaryColor(
-                      context,
-                    ).withValues(alpha: DreamyColors.isLight(context) ? 0.08 : 0.15),
+                  : DreamyColors.textPrimaryColor(context).withValues(
+                      alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
+                    ),
               width: isPixel ? 2 : 0.5,
             ),
           ),
@@ -564,9 +593,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
                 onPressed: disabled || _isSending ? null : _sendMessage,
                 height: isDrift ? 38 : 48,
                 radius: isPixel ? 0 : (isDrift ? 18 : 24),
-                padding: EdgeInsets.symmetric(
-                  horizontal: isDrift ? 10 : 14,
-                ),
+                padding: EdgeInsets.symmetric(horizontal: isDrift ? 10 : 14),
                 child: Icon(
                   Icons.send_rounded,
                   size: isDrift ? 18 : 24,
@@ -649,8 +676,8 @@ class _ChatBubble extends StatelessWidget {
     final double bottomMargin = isNextSameSender == true
         ? (isDrift ? 4.0 : 6.0)
         : (isNextSameSender == false
-            ? (isDrift ? 14.0 : 22.0)
-            : (isDrift ? 6.0 : 10.0));
+              ? (isDrift ? 14.0 : 22.0)
+              : (isDrift ? 6.0 : 10.0));
     if (isMediatorCard) return _buildMediatorCard(context);
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 8, end: 0),
@@ -698,11 +725,11 @@ class _ChatBubble extends StatelessWidget {
                   borderRadius: DreamyColors.isPixelSnes(context)
                       ? BorderRadius.circular(0)
                       : BorderRadius.only(
-                        topLeft: const Radius.circular(18),
-                        topRight: const Radius.circular(18),
-                        bottomLeft: Radius.circular(isMe ? 18 : 4),
-                        bottomRight: Radius.circular(isMe ? 4 : 18),
-                      ),
+                          topLeft: const Radius.circular(18),
+                          topRight: const Radius.circular(18),
+                          bottomLeft: Radius.circular(isMe ? 18 : 4),
+                          bottomRight: Radius.circular(isMe ? 4 : 18),
+                        ),
                   border: Border.all(
                     color: DreamyColors.isPixelSnes(context)
                         ? DreamyColors.border(context)
@@ -715,7 +742,9 @@ class _ChatBubble extends StatelessWidget {
                       ? null
                       : [
                           BoxShadow(
-                            color: Colors.black.withValues(alpha: isMe ? 0.04 : 0.08),
+                            color: Colors.black.withValues(
+                              alpha: isMe ? 0.04 : 0.08,
+                            ),
                             blurRadius: isMe ? 0 : 4,
                             offset: const Offset(0, 2),
                           ),

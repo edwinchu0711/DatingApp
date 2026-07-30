@@ -42,7 +42,15 @@ def main():
     if build == 1:
         print("\n⏳ 正在重新編譯 Linux 應用程式，請稍候...")
         try:
-            subprocess.run([flutter_cmd, "build", "linux"], check=True)
+            subprocess.run(
+                [
+                    flutter_cmd,
+                    "build",
+                    "linux",
+                    "--dart-define=MATCHMAKER_API_URL=http://127.0.0.1:8000",
+                ],
+                check=True,
+            )
             print("✅ 編譯完成！\n")
         except subprocess.CalledProcessError:
             print("❌ 編譯失敗，請檢查程式碼。")

@@ -33,15 +33,11 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
   bool _isLoading = true;
   bool _isSending = false;
   bool _isQuizBusy = false;
+  bool _hideAnsweredQuiz = false;
   Timer? _pollingTimer;
   RelationshipFunState? _funState;
 
-  static const List<String> _quickActions = [
-    '幫我探探他的口風',
-    '幫我問一件他的有趣小事',
-    '幫我們協調約會',
-    '你看完我們最近聊天，有什麼觀察？',
-  ];
+  static const List<String> _quickActions = ['幫我們協調約會', '你看完我們最近聊天，有什麼觀察？'];
 
   @override
   void initState() {
@@ -125,7 +121,10 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
       );
       if (!mounted) return;
       setState(() {
-        _funState = state.isVisible ? state : null;
+        if (!state.myCompleted) _hideAnsweredQuiz = false;
+        _funState = state.isVisible && !(_hideAnsweredQuiz && state.myCompleted)
+            ? state
+            : null;
         _syncQuizAnswers(state);
       });
     } catch (e) {
@@ -154,11 +153,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
     setState(() {
       _messages.add(_PrivateChatEntry(text: text, isMe: true));
       _messages.add(
-        const _PrivateChatEntry(
-          text: '阿月看一下...',
-          isMe: false,
-          isPending: true,
-        ),
+        const _PrivateChatEntry(text: '阿月看一下...', isMe: false, isPending: true),
       );
       _isSending = true;
     });
@@ -205,6 +200,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
       );
       if (!mounted) return;
       setState(() {
+        _hideAnsweredQuiz = false;
         _funState = state;
         _syncQuizAnswers(state);
       });
@@ -234,7 +230,15 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
         answers: answers,
       );
       if (!mounted) return;
-      setState(() => _funState = nextState);
+      setState(() {
+        _hideAnsweredQuiz = nextState.myCompleted;
+        _funState = nextState.myCompleted ? null : nextState;
+      });
+      if (nextState.myCompleted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('答案已送出，測驗卡已收起。')));
+      }
       _scrollToEnd();
     } catch (e) {
       if (mounted) _showError(e.toString());
@@ -247,13 +251,18 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
     if (_isQuizBusy) return;
     setState(() => _isQuizBusy = true);
     try {
-      final state = await _matchmakingService.drawRelationshipTopic(
+      await _matchmakingService.drawRelationshipTopic(
         userId: widget.currentUserId,
         otherId: widget.otherUserId,
       );
       if (!mounted) return;
-      setState(() => _funState = state);
-      _scrollToEnd();
+      setState(() {
+        _hideAnsweredQuiz = true;
+        _funState = null;
+      });
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('今天的話題已傳到你們的聊天室。')));
     } catch (e) {
       if (mounted) _showError(e.toString());
     } finally {
@@ -405,13 +414,19 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
               side: BorderSide(
                 color: isPixel
                     ? DreamyColors.border(context)
-                    : DreamyColors.textPrimaryColor(context).withValues(alpha: 0.18),
+                    : DreamyColors.textPrimaryColor(
+                        context,
+                      ).withValues(alpha: 0.18),
                 width: isPixel ? 1.5 : 1,
               ),
               shape: isPixel
                   ? const RoundedRectangleBorder()
-                  : RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-              backgroundColor: DreamyColors.surface2(context).withValues(alpha: 0.35),
+                  : RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+              backgroundColor: DreamyColors.surface2(
+                context,
+              ).withValues(alpha: 0.35),
               foregroundColor: DreamyColors.textPrimaryColor(context),
             ),
             onPressed: _isSending || _isQuizBusy
@@ -451,8 +466,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text('來玩個默契小測驗吧！',
-                style: Theme.of(context).textTheme.titleSmall),
+            Text('來玩個默契小測驗吧！', style: Theme.of(context).textTheme.titleSmall),
             const SizedBox(height: 8),
             if (state.status == 'active' && state.myCompleted)
               Text(
@@ -464,8 +478,10 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
             else if (state.status == 'completed')
               _buildCompletedQuiz(state)
             else
-              Text('這輪測驗已結束，可以再開一輪。',
-                  style: Theme.of(context).textTheme.bodySmall),
+              Text(
+                '這輪測驗已結束，可以再開一輪。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
           ],
         ),
       ),
@@ -477,7 +493,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         ...state.questions.map((question) {
-          final value = _quizAnswers[question.id] ??
+          final value =
+              _quizAnswers[question.id] ??
               (question.options.isNotEmpty ? question.options.first : '');
           return Padding(
             padding: const EdgeInsets.only(bottom: 8),
@@ -489,16 +506,16 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
                 filled: true,
                 fillColor: DreamyColors.surface(context),
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(DreamyColors.isPixelSnes(context) ? 0 : 12),
+                  borderRadius: BorderRadius.circular(
+                    DreamyColors.isPixelSnes(context) ? 0 : 12,
+                  ),
                   borderSide: BorderSide.none,
                 ),
               ),
               items: question.options
                   .map(
-                    (option) => DropdownMenuItem(
-                      value: option,
-                      child: Text(option),
-                    ),
+                    (option) =>
+                        DropdownMenuItem(value: option, child: Text(option)),
                   )
                   .toList(),
               onChanged: _isQuizBusy
@@ -564,8 +581,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
     final double bottomMargin = isNextSameSender == true
         ? (isDrift ? 4.0 : 6.0)
         : (isNextSameSender == false
-            ? (isDrift ? 14.0 : 22.0)
-            : (isDrift ? 6.0 : 10.0));
+              ? (isDrift ? 14.0 : 22.0)
+              : (isDrift ? 6.0 : 10.0));
     return Padding(
       padding: EdgeInsets.only(bottom: bottomMargin),
       child: Row(
@@ -601,17 +618,17 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
                 borderRadius: DreamyColors.isPixelSnes(context)
                     ? BorderRadius.circular(0)
                     : BorderRadius.only(
-                      topLeft: const Radius.circular(18),
-                      topRight: const Radius.circular(18),
-                      bottomLeft: Radius.circular(isMe ? 18 : 4),
-                      bottomRight: Radius.circular(isMe ? 4 : 18),
-                    ),
+                        topLeft: const Radius.circular(18),
+                        topRight: const Radius.circular(18),
+                        bottomLeft: Radius.circular(isMe ? 18 : 4),
+                        bottomRight: Radius.circular(isMe ? 4 : 18),
+                      ),
                 border: Border.all(
                   color: DreamyColors.isPixelSnes(context)
                       ? DreamyColors.border(context)
                       : DreamyColors.textPrimaryColor(context).withValues(
-                        alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-                      ),
+                          alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
+                        ),
                   width: DreamyColors.isPixelSnes(context) ? 2 : 0.5,
                 ),
               ),
@@ -658,9 +675,9 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
             top: BorderSide(
               color: isPixel
                   ? DreamyColors.border(context)
-                  : DreamyColors.textPrimaryColor(
-                      context,
-                    ).withValues(alpha: DreamyColors.isLight(context) ? 0.08 : 0.15),
+                  : DreamyColors.textPrimaryColor(context).withValues(
+                      alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
+                    ),
               width: isPixel ? 2 : 0.5,
             ),
           ),
@@ -710,9 +727,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
                 onPressed: _isSending ? null : () => _sendMessage(),
                 height: isDrift ? 38 : 48,
                 radius: isPixel ? 0 : (isDrift ? 18 : 24),
-                padding: EdgeInsets.symmetric(
-                  horizontal: isDrift ? 10 : 14,
-                ),
+                padding: EdgeInsets.symmetric(horizontal: isDrift ? 10 : 14),
                 child: Icon(
                   Icons.send_rounded,
                   size: isDrift ? 18 : 24,

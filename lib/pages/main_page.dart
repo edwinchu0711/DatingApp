@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 
+import '../services/auth_service.dart';
+import '../services/matchmaking_api_service.dart';
 import '../widgets/custom_widgets.dart';
+import '../widgets/app_onboarding_dialog.dart';
 import 'chat_list_page.dart';
 import 'match_results_page.dart';
 import 'matching_page.dart';
@@ -14,7 +17,10 @@ class MainPage extends StatefulWidget {
 }
 
 class _MainPageState extends State<MainPage> {
+  final AuthService _authService = AuthService();
+  final MatchmakingApiService _matchmakingService = MatchmakingApiService();
   int _selectedIndex = 1;
+  bool _didCheckOnboarding = false;
 
   late final List<Widget> _pages = [
     const ChatListPage(),
@@ -22,6 +28,33 @@ class _MainPageState extends State<MainPage> {
     const SettingsPage(),
     MatchResultsPage(key: MatchResultsPage.sharedKey),
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _showOnboardingIfNeeded();
+    });
+  }
+
+  Future<void> _showOnboardingIfNeeded() async {
+    if (_didCheckOnboarding) return;
+    _didCheckOnboarding = true;
+    try {
+      final user = await _authService.getCurrentUser();
+      if (user == null) return;
+      final analysis = await _matchmakingService.getMatchingAnalysis(user.$id);
+      if (!mounted || analysis.onboardingCompleted) return;
+      await showAppOnboardingDialog(context);
+      if (!mounted) return;
+      await _matchmakingService.completeOnboarding(user.$id);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('新手引導狀態暫時無法同步：$error')));
+    }
+  }
 
   void _onItemTapped(int index) {
     setState(() => _selectedIndex = index);
@@ -35,7 +68,9 @@ class _MainPageState extends State<MainPage> {
     final isOtter = DreamyColors.isEtherealDrift(context);
     return Scaffold(
       extendBody: true,
-      backgroundColor: isOtter ? Colors.transparent : Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: isOtter
+          ? Colors.transparent
+          : Theme.of(context).scaffoldBackgroundColor,
       body: Stack(
         children: [
           Positioned.fill(
