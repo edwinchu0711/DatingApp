@@ -236,16 +236,26 @@ class RelationshipFunState {
 class PersonalityChatResponse {
   final String reply;
   final bool isComplete;
+  final List<String> answerTemplates;
 
   const PersonalityChatResponse({
     required this.reply,
     required this.isComplete,
+    this.answerTemplates = const [],
   });
 
   factory PersonalityChatResponse.fromJson(Map<String, dynamic> json) {
+    final templates = json['answer_templates'];
     return PersonalityChatResponse(
       reply: json['reply']?.toString() ?? '',
       isComplete: json['is_complete'] == true,
+      answerTemplates: templates is List
+          ? templates
+                .map((template) => template.toString().trim())
+                .where((template) => template.isNotEmpty)
+                .take(2)
+                .toList()
+          : const [],
     );
   }
 }
@@ -329,6 +339,7 @@ class MatchingAnalysis {
   final List<ProfileMemoryItem> profileMemories;
   final bool isBigFiveComplete;
   final String proactiveFrequency;
+  final bool onboardingCompleted;
 
   const MatchingAnalysis({
     required this.currentContext,
@@ -338,6 +349,7 @@ class MatchingAnalysis {
     this.profileMemories = const [],
     required this.isBigFiveComplete,
     required this.proactiveFrequency,
+    this.onboardingCompleted = false,
   });
 
   factory MatchingAnalysis.fromJson(Map<String, dynamic> json) {
@@ -363,6 +375,7 @@ class MatchingAnalysis {
           : const [],
       isBigFiveComplete: json['is_complete'] == true,
       proactiveFrequency: json['proactive_frequency']?.toString() ?? 'none',
+      onboardingCompleted: json['onboarding_completed'] == true,
     );
   }
 }
@@ -633,6 +646,17 @@ class MatchmakingApiService {
     return PersonalityChatResponse.fromJson(json);
   }
 
+  Future<void> initializeBigFiveProfile({
+    required String userId,
+    String? initialInterest,
+  }) async {
+    await _post('/api/profile/big-five/initialize', {
+      'user_id': userId,
+      if (initialInterest != null && initialInterest.trim().isNotEmpty)
+        'initial_interest': initialInterest.trim(),
+    });
+  }
+
   Future<List<ApiChatMessage>> getPersonalityMessages(
     String userId, {
     String state = 'big_five',
@@ -717,6 +741,10 @@ class MatchmakingApiService {
       'user_id': userId,
       'proactive_frequency': proactiveFrequency,
     });
+  }
+
+  Future<void> completeOnboarding(String userId) async {
+    await _post('/api/onboarding/complete', {'user_id': userId});
   }
 
   Future<List<MatchCandidate>> requestMatches(String userId) async {

@@ -37,6 +37,10 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
   bool _hasShownBigFiveCompletion = false;
   String? _interest;
   String _chatState = 'big_five';
+  List<String> _answerTemplates = const [
+    '我通常會先觀察一下，再決定要不要加入。',
+    '如果氣氛自在，我會主動跟大家聊起來。',
+  ];
 
   @override
   void initState() {
@@ -266,7 +270,12 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
         await _appendAiReplyTyping('我想接著問一個比較具體的：在一段關係裡，什麼樣的小事會讓你覺得很被理解？');
       }
       if (!mounted) return;
-      setState(() => _isComplete = response.isComplete);
+      setState(() {
+        _isComplete = response.isComplete;
+        _answerTemplates = response.isComplete
+            ? const []
+            : response.answerTemplates;
+      });
       await _saveLocalMessages(userId, _chatState, _messages);
       if (!mounted) return;
       final completedBigFive = response.isComplete && _chatState == 'big_five';
@@ -326,6 +335,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
       _chatState = 'deep_profile';
       _isComplete = true;
       _isSending = false;
+      _answerTemplates = const [];
       _messages.clear();
       _messages.add(
         const _PersonalityMessage(
@@ -452,7 +462,9 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
                               children: [
                                 Text(
                                   title,
-                                  style: Theme.of(context).textTheme.titleMedium,
+                                  style: Theme.of(
+                                    context,
+                                  ).textTheme.titleMedium,
                                 ),
                                 Text(
                                   '像懂你的朋友，不像問卷',
@@ -567,54 +579,94 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
         ),
         child: SafeArea(
           top: false,
-          child: Row(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: TextField(
-                  controller: _controller,
-                  enabled: !_isLoading && !_isSending,
-                  onSubmitted: (_) => _sendCurrentMessage(),
-                  minLines: 1,
-                  maxLines: 5,
-                  cursorColor: DreamyColors.textPrimaryColor(context),
-                  style: TextStyle(
-                    color: DreamyColors.textPrimaryColor(context),
-                    fontSize: isDrift ? 15 : 16,
+              if (_chatState == 'big_five' &&
+                  !_isComplete &&
+                  _answerTemplates.isNotEmpty) ...[
+                Text(
+                  '常見回答',
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: DreamyColors.textSubColor(context),
                   ),
-                  decoration: InputDecoration(
-                    hintText: '慢慢說，我在聽...',
-                    filled: true,
-                    fillColor: DreamyColors.surface2(context),
-                    hintStyle: TextStyle(
-                      color: DreamyColors.aiBubbleText(
-                        context,
-                      ).withValues(alpha: 0.3),
-                      fontSize: isDrift ? 15 : 16,
-                    ),
-                    contentPadding: EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: isDrift ? 8 : 12,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(
-                        isPixel ? 0 : (isDrift ? 18 : 24),
+                ),
+                const SizedBox(height: 6),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: _answerTemplates
+                        .map(
+                          (template) => Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: OutlinedButton(
+                              onPressed: _isSending
+                                  ? null
+                                  : () => _sendPersonalityMessage(
+                                      overrideText: template,
+                                    ),
+                              child: Text(template),
+                            ),
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _controller,
+                      enabled: !_isLoading && !_isSending,
+                      onSubmitted: (_) => _sendCurrentMessage(),
+                      minLines: 1,
+                      maxLines: 5,
+                      cursorColor: DreamyColors.textPrimaryColor(context),
+                      style: TextStyle(
+                        color: DreamyColors.textPrimaryColor(context),
+                        fontSize: isDrift ? 15 : 16,
                       ),
-                      borderSide: BorderSide.none,
+                      decoration: InputDecoration(
+                        hintText: '慢慢說，我在聽...',
+                        filled: true,
+                        fillColor: DreamyColors.surface2(context),
+                        hintStyle: TextStyle(
+                          color: DreamyColors.aiBubbleText(
+                            context,
+                          ).withValues(alpha: 0.3),
+                          fontSize: isDrift ? 15 : 16,
+                        ),
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: isDrift ? 8 : 12,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(
+                            isPixel ? 0 : (isDrift ? 18 : 24),
+                          ),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              GlowButton(
-                onPressed: _isSending ? null : _sendCurrentMessage,
-                height: isDrift ? 38 : 48,
-                radius: isPixel ? 0 : (isDrift ? 18 : 24),
-                padding: EdgeInsets.symmetric(horizontal: isDrift ? 10 : 14),
-                child: Icon(
-                  Icons.send_rounded,
-                  size: isDrift ? 18 : 24,
-                  color: DreamyColors.brandForeground(context),
-                ),
+                  const SizedBox(width: 8),
+                  GlowButton(
+                    onPressed: _isSending ? null : _sendCurrentMessage,
+                    height: isDrift ? 38 : 48,
+                    radius: isPixel ? 0 : (isDrift ? 18 : 24),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isDrift ? 10 : 14,
+                    ),
+                    child: Icon(
+                      Icons.send_rounded,
+                      size: isDrift ? 18 : 24,
+                      color: DreamyColors.brandForeground(context),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
