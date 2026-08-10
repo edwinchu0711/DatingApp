@@ -296,9 +296,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
             filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
             child: Container(
               decoration: BoxDecoration(
-                color: DreamyColors.isPixelSnes(context)
-                    ? DreamyColors.surface(context)
-                    : DreamyColors.isLight(context)
+                color: DreamyColors.isLight(context)
                     ? Colors.white.withValues(alpha: 0.85)
                     : DreamyColors.surface2(context).withValues(alpha: 0.75),
                 border: Border(
@@ -327,7 +325,9 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
                         ),
                         const GlowAvatar(
                           size: 42,
+                          image: AssetImage('assets/images/講悄悄話.webp'),
                           fallbackIcon: Icons.dark_mode_rounded,
+                          clipCircle: false,
                         ),
                         const SizedBox(width: 12),
                         Expanded(
@@ -396,7 +396,6 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
 
   Widget _buildQuickActions() {
     final actions = [..._quickActions, '默契小測驗'];
-    final isPixel = DreamyColors.isPixelSnes(context);
     final isDrift = DreamyColors.isEtherealDrift(context);
     return SizedBox(
       height: 36,
@@ -412,18 +411,14 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               alignment: Alignment.center,
               side: BorderSide(
-                color: isPixel
-                    ? DreamyColors.border(context)
-                    : DreamyColors.textPrimaryColor(
-                        context,
-                      ).withValues(alpha: 0.18),
-                width: isPixel ? 1.5 : 1,
+                color: DreamyColors.textPrimaryColor(
+                  context,
+                ).withValues(alpha: 0.18),
+                width: 1,
               ),
-              shape: isPixel
-                  ? const RoundedRectangleBorder()
-                  : RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(18),
-                    ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+              ),
               backgroundColor: DreamyColors.surface2(
                 context,
               ).withValues(alpha: 0.35),
@@ -459,9 +454,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
       child: GlassCard(
         radius: 18,
         padding: const EdgeInsets.all(14),
-        color: DreamyColors.isPixelSnes(context)
-            ? DreamyColors.surface(context)
-            : DreamyColors.surface2(context).withValues(alpha: 0.94),
+        color: DreamyColors.surface2(context).withValues(alpha: 0.94),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -506,9 +499,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
                 filled: true,
                 fillColor: DreamyColors.surface(context),
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(
-                    DreamyColors.isPixelSnes(context) ? 0 : 12,
-                  ),
+                  borderRadius: BorderRadius.circular(12),
                   borderSide: BorderSide.none,
                 ),
               ),
@@ -597,7 +588,9 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
             else ...[
               GlowAvatar(
                 size: isDrift ? 32 : 40,
+                image: const AssetImage('assets/images/講悄悄話.webp'),
                 fallbackIcon: Icons.dark_mode_rounded,
+                clipCircle: false,
               ),
               const SizedBox(width: 8),
             ],
@@ -615,21 +608,17 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
                 color: isMe
                     ? DreamyColors.bubbleUser(context)
                     : DreamyColors.bubbleAI(context),
-                borderRadius: DreamyColors.isPixelSnes(context)
-                    ? BorderRadius.circular(0)
-                    : BorderRadius.only(
-                        topLeft: const Radius.circular(18),
-                        topRight: const Radius.circular(18),
-                        bottomLeft: Radius.circular(isMe ? 18 : 4),
-                        bottomRight: Radius.circular(isMe ? 4 : 18),
-                      ),
+                borderRadius: BorderRadius.only(
+                  topLeft: const Radius.circular(18),
+                  topRight: const Radius.circular(18),
+                  bottomLeft: Radius.circular(isMe ? 18 : 4),
+                  bottomRight: Radius.circular(isMe ? 4 : 18),
+                ),
                 border: Border.all(
-                  color: DreamyColors.isPixelSnes(context)
-                      ? DreamyColors.border(context)
-                      : DreamyColors.textPrimaryColor(context).withValues(
-                          alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-                        ),
-                  width: DreamyColors.isPixelSnes(context) ? 2 : 0.5,
+                  color: DreamyColors.textPrimaryColor(context).withValues(
+                    alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
+                  ),
+                  width: 0.5,
                 ),
               ),
               child: entry.isPending
@@ -652,11 +641,10 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
   }
 
   Widget _buildInputArea() {
-    final isPixel = DreamyColors.isPixelSnes(context);
     final isDrift = DreamyColors.isEtherealDrift(context);
     return ClipRRect(
       borderRadius: BorderRadius.vertical(
-        top: Radius.circular(isPixel ? 0 : (isDrift ? 20 : 28)),
+        top: Radius.circular(isDrift ? 20 : 28),
       ),
       child: Container(
         padding: EdgeInsets.fromLTRB(
@@ -666,19 +654,15 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
           isDrift ? 6 : 10,
         ),
         decoration: BoxDecoration(
-          color: isPixel
-              ? DreamyColors.surface(context)
-              : DreamyColors.isLight(context)
+          color: DreamyColors.isLight(context)
               ? Colors.white.withValues(alpha: 0.95)
               : DreamyColors.surface2(context).withValues(alpha: 0.9),
           border: Border(
             top: BorderSide(
-              color: isPixel
-                  ? DreamyColors.border(context)
-                  : DreamyColors.textPrimaryColor(context).withValues(
-                      alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-                    ),
-              width: isPixel ? 2 : 0.5,
+              color: DreamyColors.textPrimaryColor(
+                context,
+              ).withValues(alpha: DreamyColors.isLight(context) ? 0.08 : 0.15),
+              width: 0.5,
             ),
           ),
         ),
@@ -714,9 +698,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
                       vertical: isDrift ? 8 : 12,
                     ),
                     border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(
-                        isPixel ? 0 : (isDrift ? 18 : 24),
-                      ),
+                      borderRadius: BorderRadius.circular(isDrift ? 18 : 24),
                       borderSide: BorderSide.none,
                     ),
                   ),
@@ -726,7 +708,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
               GlowButton(
                 onPressed: _isSending ? null : () => _sendMessage(),
                 height: isDrift ? 38 : 48,
-                radius: isPixel ? 0 : (isDrift ? 18 : 24),
+                radius: isDrift ? 18 : 24,
                 padding: EdgeInsets.symmetric(horizontal: isDrift ? 10 : 14),
                 child: Icon(
                   Icons.send_rounded,

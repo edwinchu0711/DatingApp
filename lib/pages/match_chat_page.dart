@@ -400,9 +400,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
             filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
             child: Container(
               decoration: BoxDecoration(
-                color: DreamyColors.isPixelSnes(context)
-                    ? DreamyColors.surface(context)
-                    : DreamyColors.isLight(context)
+                color: DreamyColors.isLight(context)
                     ? Colors.white.withValues(alpha: 0.85)
                     : DreamyColors.surface2(context).withValues(alpha: 0.75),
                 border: Border(
@@ -509,11 +507,10 @@ class _MatchChatPageState extends State<MatchChatPage> {
 
   Widget _buildInputArea() {
     final disabled = _isInitializing || _userId == null;
-    final isPixel = DreamyColors.isPixelSnes(context);
     final isDrift = DreamyColors.isEtherealDrift(context);
     return ClipRRect(
       borderRadius: BorderRadius.vertical(
-        top: Radius.circular(isPixel ? 0 : (isDrift ? 20 : 28)),
+        top: Radius.circular(isDrift ? 20 : 28),
       ),
       child: Container(
         padding: EdgeInsets.fromLTRB(
@@ -523,30 +520,24 @@ class _MatchChatPageState extends State<MatchChatPage> {
           isDrift ? 6 : 10,
         ),
         decoration: BoxDecoration(
-          color: isPixel
-              ? DreamyColors.surface(context)
-              : DreamyColors.isLight(context)
+          color: DreamyColors.isLight(context)
               ? Colors.white.withValues(alpha: 0.95)
               : DreamyColors.surface2(context).withValues(alpha: 0.9),
           border: Border(
             top: BorderSide(
-              color: isPixel
-                  ? DreamyColors.border(context)
-                  : DreamyColors.textPrimaryColor(context).withValues(
-                      alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-                    ),
-              width: isPixel ? 2 : 0.5,
+              color: DreamyColors.textPrimaryColor(context).withValues(
+                alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
+              ),
+              width: 0.5,
             ),
           ),
-          boxShadow: isPixel
-              ? null
-              : [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.08),
-                    blurRadius: 12,
-                    offset: const Offset(0, -2),
-                  ),
-                ],
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.08),
+              blurRadius: 12,
+              offset: const Offset(0, -2),
+            ),
+          ],
         ),
         child: SafeArea(
           top: false,
@@ -581,7 +572,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
                     ),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(
-                        isPixel ? 0 : (isDrift ? 18 : 24),
+                        isDrift ? 18 : 24,
                       ),
                       borderSide: BorderSide.none,
                     ),
@@ -592,7 +583,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
               GlowButton(
                 onPressed: disabled || _isSending ? null : _sendMessage,
                 height: isDrift ? 38 : 48,
-                radius: isPixel ? 0 : (isDrift ? 18 : 24),
+                radius: isDrift ? 18 : 24,
                 padding: EdgeInsets.symmetric(horizontal: isDrift ? 10 : 14),
                 child: Icon(
                   Icons.send_rounded,
@@ -722,33 +713,27 @@ class _ChatBubble extends StatelessWidget {
                   color: isMe
                       ? DreamyColors.bubbleUser(context)
                       : DreamyColors.bubbleAI(context),
-                  borderRadius: DreamyColors.isPixelSnes(context)
-                      ? BorderRadius.circular(0)
-                      : BorderRadius.only(
+                  borderRadius: BorderRadius.only(
                           topLeft: const Radius.circular(18),
                           topRight: const Radius.circular(18),
                           bottomLeft: Radius.circular(isMe ? 18 : 4),
                           bottomRight: Radius.circular(isMe ? 4 : 18),
                         ),
                   border: Border.all(
-                    color: DreamyColors.isPixelSnes(context)
-                        ? DreamyColors.border(context)
-                        : DreamyColors.aiBubbleText(
-                            context,
-                          ).withValues(alpha: 0.08),
-                    width: DreamyColors.isPixelSnes(context) ? 2 : 0.5,
+                    color: DreamyColors.aiBubbleText(
+                          context,
+                        ).withValues(alpha: 0.08),
+                    width: 0.5,
                   ),
-                  boxShadow: DreamyColors.isPixelSnes(context)
-                      ? null
-                      : [
-                          BoxShadow(
-                            color: Colors.black.withValues(
-                              alpha: isMe ? 0.04 : 0.08,
-                            ),
-                            blurRadius: isMe ? 0 : 4,
-                            offset: const Offset(0, 2),
-                          ),
-                        ],
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(
+                        alpha: isMe ? 0.04 : 0.08,
+                      ),
+                      blurRadius: isMe ? 0 : 4,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
                 ),
                 child: Text(
                   text,

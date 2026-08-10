@@ -1,0 +1,628 @@
+import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
+
+import 'package:flutter/material.dart';
+
+import '../../theme/ethereal_drift_tokens.dart';
+import 'dreamy_colors.dart';
+
+class DreamyBackground extends StatefulWidget {
+  final Widget child;
+  final bool includeWave;
+  final bool topBlur;
+  final EdgeInsetsGeometry? padding;
+  final String? imageAsset;
+  final double? imageOpacity;
+
+  const DreamyBackground({
+    super.key,
+    required this.child,
+    this.includeWave = true,
+    this.topBlur = true,
+    this.padding,
+    this.imageAsset,
+    this.imageOpacity,
+  });
+
+  @override
+  State<DreamyBackground> createState() => _DreamyBackgroundState();
+}
+
+class _DreamyBackgroundState extends State<DreamyBackground> {
+  @override
+  Widget build(BuildContext context) {
+    // Otter (Ethereal Drift): watercolor river background in BOTH modes,
+    // with a tinted overlay so the illustration stays visible but content
+    // remains legible. Light mode uses a warm cream overlay; dark mode
+    // uses a Midnight Navy overlay so the same painting becomes a night
+    // scene. The toggle is read from ThemeProvider via Theme.brightness,
+    // so this widget rebuilds automatically when the user flips the
+    // in-app dark-mode switch.
+    if (DreamyColors.isEtherealDrift(context)) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      final double defaultOverlayAlpha = isDark ? 0.80 : 0.79;
+      final double overlayAlpha = widget.imageOpacity != null
+          ? (1.0 - widget.imageOpacity!).clamp(0.0, 1.0)
+          : defaultOverlayAlpha;
+      final Color overlay =
+          (isDark ? const Color(0xFF0E131F) : const Color(0xFFFFF8F0))
+              .withValues(alpha: overlayAlpha);
+      return Container(
+        decoration: BoxDecoration(
+          image: DecorationImage(
+            image: AssetImage(widget.imageAsset ?? kOtterBackgroundAsset),
+            fit: BoxFit.cover,
+            colorFilter: ColorFilter.mode(overlay, BlendMode.srcOver),
+          ),
+        ),
+        child: Padding(
+          padding: widget.padding ?? EdgeInsets.zero,
+          child: widget.child,
+        ),
+      );
+    }
+    final painter = DreamyColors.isRetro(context) ? _RetroDotPainter() : null;
+    return Container(
+      color: DreamyColors.background(context),
+      child: CustomPaint(
+        painter: painter,
+        child: Padding(
+          padding: widget.padding ?? EdgeInsets.zero,
+          child: widget.child,
+        ),
+      ),
+    );
+  }
+}
+
+class _RetroDotPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = DreamyColors.kRetroPeach.withValues(alpha: 0.48);
+    const spacing = 18.0;
+    for (var y = spacing / 2; y < size.height; y += spacing) {
+      for (var x = spacing / 2; x < size.width; x += spacing) {
+        canvas.drawCircle(Offset(x, y), 0.8, paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _RetroDotPainter oldDelegate) => false;
+}
+
+class DreamyWavePainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    return;
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class GlassCard extends StatelessWidget {
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final double radius;
+  final double opacity;
+  final VoidCallback? onTap;
+  final Border? border;
+  final Color? color;
+  final List<BoxShadow>? boxShadow;
+  final bool blur;
+
+  const GlassCard({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(20),
+    this.radius = 24,
+    this.opacity = 0.052,
+    this.onTap,
+    this.border,
+    this.color,
+    this.boxShadow,
+    this.blur = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final effectiveRadius = DreamyColors.isRetro(context)
+        ? math.min(radius, 10.0)
+        : radius;
+    final content = Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: color ?? DreamyColors.surface(context),
+        borderRadius: BorderRadius.circular(effectiveRadius),
+        border:
+            border ?? Border.all(color: DreamyColors.border(context), width: 1),
+        boxShadow: boxShadow ?? DreamyColors.cardShadow(context),
+      ),
+      child: child,
+    );
+
+    final card = ClipRRect(
+      borderRadius: BorderRadius.circular(effectiveRadius),
+      child: blur
+          ? BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+              child: content,
+            )
+          : content,
+    );
+
+    if (onTap == null) return card;
+    return PressableScale(onTap: onTap, pressedScale: 0.97, child: card);
+  }
+}
+
+class PressableScale extends StatefulWidget {
+  final Widget child;
+  final VoidCallback? onTap;
+  final double pressedScale;
+  final BorderRadius? borderRadius;
+
+  const PressableScale({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.pressedScale = 0.96,
+    this.borderRadius,
+  });
+
+  @override
+  State<PressableScale> createState() => _PressableScaleState();
+}
+
+class _PressableScaleState extends State<PressableScale> {
+  bool _pressed = false;
+
+  void _resetPressed() {
+    if (_pressed && mounted) {
+      setState(() => _pressed = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: widget.onTap == null
+          ? null
+          : (_) => setState(() => _pressed = true),
+      onTapCancel: widget.onTap == null ? null : _resetPressed,
+      onTapUp: widget.onTap == null
+          ? null
+          : (_) {
+              _resetPressed();
+              widget.onTap?.call();
+            },
+      child: AnimatedScale(
+        scale: _pressed ? widget.pressedScale : 1,
+        duration: const Duration(milliseconds: 120),
+        curve: Curves.easeOut,
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+class GlowButton extends StatelessWidget {
+  final VoidCallback? onPressed;
+  final Widget child;
+  final bool outlined;
+  final double height;
+  final double radius;
+  final EdgeInsetsGeometry padding;
+  final IconData? icon;
+
+  const GlowButton({
+    super.key,
+    required this.onPressed,
+    required this.child,
+    this.outlined = false,
+    this.height = 54,
+    this.radius = 20,
+    this.padding = const EdgeInsets.symmetric(horizontal: 20),
+    this.icon,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final effectiveRadius = DreamyColors.isRetro(context)
+        ? math.min(radius, 8.0)
+        : radius;
+    final content = Row(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        if (icon != null) ...[
+          Icon(icon, color: DreamyColors.brandForeground(context), size: 19),
+          const SizedBox(width: 8),
+        ],
+        Flexible(child: child),
+      ],
+    );
+
+    return PressableScale(
+      onTap: onPressed,
+      pressedScale: 0.96,
+      child: Container(
+        height: height,
+        padding: padding,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(effectiveRadius),
+          color: outlined ? Colors.transparent : DreamyColors.brand(context),
+          border: Border.all(
+            color: outlined
+                ? DreamyColors.textPrimaryColor(context).withValues(
+                    alpha: DreamyColors.isLight(context) ? 0.30 : 0.40,
+                  )
+                : DreamyColors.brand(context),
+            width: 1,
+          ),
+          boxShadow: outlined ? null : DreamyColors.brandShadowFor(context),
+        ),
+        child: DefaultTextStyle(
+          style: TextStyle(
+            color: outlined
+                ? DreamyColors.textPrimaryColor(context)
+                : DreamyColors.brandForeground(context),
+            fontSize: 15,
+            fontWeight: outlined ? FontWeight.w400 : FontWeight.w500,
+          ),
+          child: IconTheme(
+            data: IconThemeData(
+              color: outlined
+                  ? DreamyColors.textPrimaryColor(context)
+                  : DreamyColors.brandForeground(context),
+            ),
+            child: content,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class GlassInput extends StatelessWidget {
+  final TextEditingController controller;
+  final String label;
+  final String? hint;
+  final IconData prefixIcon;
+  final IconData? suffixIcon;
+  final bool obscureText;
+  final VoidCallback? onSuffixTap;
+  final TextInputType? keyboardType;
+  final String? Function(String?)? validator;
+  final FocusNode? focusNode;
+  final int? maxLines;
+  final int? maxLength;
+  final bool enabled;
+  final ValueChanged<String>? onSubmitted;
+
+  const GlassInput({
+    super.key,
+    required this.controller,
+    required this.label,
+    this.hint,
+    required this.prefixIcon,
+    this.suffixIcon,
+    this.obscureText = false,
+    this.onSuffixTap,
+    this.keyboardType,
+    this.validator,
+    this.focusNode,
+    this.maxLines = 1,
+    this.maxLength,
+    this.enabled = true,
+    this.onSubmitted,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return TextFormField(
+      controller: controller,
+      obscureText: obscureText,
+      keyboardType: keyboardType,
+      validator: validator,
+      focusNode: focusNode,
+      maxLines: maxLines,
+      maxLength: maxLength,
+      enabled: enabled,
+      onFieldSubmitted: onSubmitted,
+      cursorColor: DreamyColors.textPrimaryColor(context),
+      style: TextStyle(
+        color: DreamyColors.textPrimaryColor(context),
+        fontSize: 14,
+        fontWeight: FontWeight.w500,
+      ),
+      decoration: InputDecoration(
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        labelText: label,
+        labelStyle: TextStyle(
+          fontSize: 13,
+          color: DreamyColors.textSubColor(context),
+        ),
+        floatingLabelStyle: TextStyle(
+          fontSize: 12,
+          color: DreamyColors.brand(context),
+        ),
+        hintText: hint,
+        hintStyle: TextStyle(
+          fontSize: 13,
+          color: DreamyColors.textSubColor(context).withValues(alpha: 0.6),
+        ),
+        counterStyle: TextStyle(
+          color: DreamyColors.textSubColor(context),
+          fontSize: 11,
+        ),
+        prefixIcon: Icon(prefixIcon, size: 18),
+        prefixIconConstraints: const BoxConstraints(
+          minWidth: 36,
+          minHeight: 36,
+        ),
+        suffixIconConstraints: const BoxConstraints(
+          minWidth: 36,
+          minHeight: 36,
+        ),
+        suffixIcon: suffixIcon == null
+            ? null
+            : IconButton(
+                onPressed: onSuffixTap,
+                icon: Icon(suffixIcon, size: 18),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+              ),
+      ),
+    );
+  }
+}
+
+class AnimatedInputField extends StatelessWidget {
+  final TextEditingController controller;
+  final String label;
+  final String? hint;
+  final IconData prefixIcon;
+  final IconData? suffixIcon;
+  final bool obscureText;
+  final VoidCallback? onSuffixTap;
+  final TextInputType? keyboardType;
+  final String? Function(String?)? validator;
+  final FocusNode? focusNode;
+  final int? maxLines;
+  final int? maxLength;
+
+  const AnimatedInputField({
+    super.key,
+    required this.controller,
+    required this.label,
+    this.hint,
+    required this.prefixIcon,
+    this.suffixIcon,
+    this.obscureText = false,
+    this.onSuffixTap,
+    this.keyboardType,
+    this.validator,
+    this.focusNode,
+    this.maxLines = 1,
+    this.maxLength,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GlassInput(
+      controller: controller,
+      label: label,
+      hint: hint,
+      prefixIcon: prefixIcon,
+      suffixIcon: suffixIcon,
+      obscureText: obscureText,
+      onSuffixTap: onSuffixTap,
+      keyboardType: keyboardType,
+      validator: validator,
+      focusNode: focusNode,
+      maxLines: maxLines,
+      maxLength: maxLength,
+    );
+  }
+}
+
+class FloatingNavBar extends StatelessWidget {
+  final int selectedIndex;
+  final ValueChanged<int> onSelected;
+  final List<FloatingNavItem> items;
+
+  const FloatingNavBar({
+    super.key,
+    required this.selectedIndex,
+    required this.onSelected,
+    required this.items,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isRetro = DreamyColors.isRetro(context);
+    final isLight = DreamyColors.isLight(context);
+    final isNight = DreamyColors.isNightBlue(context);
+
+    // Clean aesthetic solid / gradient background without liquid glass
+    final navBgColor = isLight
+        ? Colors.white.withValues(alpha: 0.96)
+        : isNight
+        ? const Color(0xFF161B26).withValues(alpha: 0.96)
+        : DreamyColors.surface2(context).withValues(alpha: 0.96);
+
+    final gradientBg = LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: isLight
+          ? [Colors.white, const Color(0xFFF8FAFC)]
+          : isNight
+          ? [const Color(0xFF1C2230), const Color(0xFF141824)]
+          : [
+              DreamyColors.surface2(context),
+              DreamyColors.surface2(context).withValues(alpha: 0.85),
+            ],
+    );
+
+    final borderColor = isLight
+        ? Colors.black.withValues(alpha: 0.06)
+        : Colors.white.withValues(alpha: 0.08);
+
+    final shadows = [
+      BoxShadow(
+        color: Colors.black.withValues(alpha: isLight ? 0.08 : 0.25),
+        blurRadius: 18,
+        offset: const Offset(0, 4),
+      ),
+    ];
+
+    return SafeArea(
+      top: false,
+      minimum: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      child: Container(
+        height: 60,
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        decoration: BoxDecoration(
+          color: navBgColor,
+          gradient: gradientBg,
+          borderRadius: BorderRadius.circular(isRetro ? 12 : 22),
+          border: Border.all(color: borderColor, width: 1),
+          boxShadow: shadows,
+        ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final totalWidth = constraints.maxWidth;
+            final tabWidth = totalWidth / (items.isEmpty ? 1 : items.length);
+
+            return Stack(
+              children: [
+                // Active pill indicator
+                AnimatedPositioned(
+                  duration: const Duration(milliseconds: 260),
+                  curve: Curves.easeOutCubic,
+                  left: selectedIndex * tabWidth,
+                  width: tabWidth,
+                  top: 0,
+                  bottom: 0,
+                  child: Container(
+                    margin: const EdgeInsets.symmetric(
+                      horizontal: 3,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(isRetro ? 8 : 18),
+                      color: DreamyColors.brand(
+                        context,
+                      ).withValues(alpha: isLight ? 0.12 : 0.20),
+                      border: Border.all(
+                        color: DreamyColors.brand(
+                          context,
+                        ).withValues(alpha: isLight ? 0.25 : 0.35),
+                        width: 1,
+                      ),
+                    ),
+                  ),
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: List.generate(items.length, (index) {
+                    final item = items[index];
+                    final active = selectedIndex == index;
+                    final activeColor = active
+                        ? DreamyColors.brand(context)
+                        : DreamyColors.textSubColor(
+                            context,
+                          ).withValues(alpha: isLight ? 0.6 : 0.7);
+
+                    return Expanded(
+                      child: PressableScale(
+                        onTap: () => onSelected(index),
+                        pressedScale: 0.94,
+                        child: Container(
+                          color: Colors.transparent,
+                          alignment: Alignment.center,
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              AnimatedScale(
+                                scale: active ? 1.06 : 1.0,
+                                duration: const Duration(milliseconds: 200),
+                                child: item.assetPath != null
+                                    ? AnimatedOpacity(
+                                        duration: const Duration(
+                                          milliseconds: 200,
+                                        ),
+                                        opacity: active ? 1.0 : 0.6,
+                                        child: Image.asset(
+                                          item.assetPath!,
+                                          width: 30,
+                                          height: 30,
+                                          fit: BoxFit.contain,
+                                          errorBuilder:
+                                              (context, error, stackTrace) {
+                                                return Icon(
+                                                  item.icon ?? Icons.circle,
+                                                  size: 30,
+                                                  color: activeColor,
+                                                );
+                                              },
+                                        ),
+                                      )
+                                    : Icon(
+                                        active
+                                            ? (item.activeIcon ?? item.icon)
+                                            : item.icon,
+                                        color: activeColor,
+                                        size: 30,
+                                      ),
+                              ),
+                              const SizedBox(height: 1),
+                              Text(
+                                item.label,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: active
+                                      ? FontWeight.bold
+                                      : FontWeight.w500,
+                                  color: activeColor,
+                                  height: 1.0,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class FloatingNavItem {
+  final IconData? icon;
+  final IconData? activeIcon;
+  final String? assetPath;
+  final String label;
+
+  const FloatingNavItem({
+    this.icon,
+    this.activeIcon,
+    this.assetPath,
+    required this.label,
+  });
+}
