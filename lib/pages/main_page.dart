@@ -85,19 +85,16 @@ class _MainPageState extends State<MainPage> {
               onSelected: _onItemTapped,
               items: const [
                 FloatingNavItem(
-                  icon: Icons.chat_bubble_outline,
-                  activeIcon: Icons.chat_bubble,
+                  assetPath: 'assets/images/NavBar 訊息-1.webp',
                   label: '聊天',
                 ),
                 FloatingNavItem(
-                  icon: Icons.favorite_border,
-                  activeIcon: Icons.favorite,
-                  label: '心動對頻',
+                  assetPath: 'assets/images/NavBar 愛心.webp',
+                  label: '配對',
                 ),
                 FloatingNavItem(
-                  icon: Icons.person_outline,
-                  activeIcon: Icons.person,
-                  label: '個人頁面',
+                  assetPath: 'assets/images/NavBar 使用者主頁.webp',
+                  label: '個人',
                 ),
               ],
             ),

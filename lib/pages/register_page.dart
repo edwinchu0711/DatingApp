@@ -161,34 +161,57 @@ class _RegisterPageState extends State<RegisterPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      extendBodyBehindAppBar: true,
-      appBar: AppBar(),
       body: DreamyBackground(
         child: SafeArea(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
             child: Form(
               key: _formKey,
               child: Column(
                 children: [
-                  Text(
-                    '建立你的資料',
-                    style: Theme.of(context).textTheme.headlineMedium,
+                  Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: IconButton(
+                          onPressed: () => Navigator.pop(context),
+                          icon: Icon(
+                            Icons.arrow_back_ios_new_rounded,
+                            color: DreamyColors.textPrimaryColor(context),
+                            size: 20,
+                          ),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 40,
+                            minHeight: 40,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '建立你的資料',
+                        style: Theme.of(context).textTheme.headlineMedium
+                            ?.copyWith(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 22,
+                            ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 6),
                   Text(
-                    '先留下基本線索，AI 會用聊天把你理解得更完整。',
+                    '先留下基本線索，\nAI 會用聊天把你理解得更完整',
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
-                  const SizedBox(height: 26),
+                  const SizedBox(height: 14),
                   Center(
                     child: Stack(
                       children: [
                         PressableScale(
                           onTap: _pickImage,
                           child: GlowAvatar(
-                            size: 118,
+                            size: 78,
                             image: _profileImage != null
                                 ? FileImage(_profileImage!)
                                 : null,
@@ -202,19 +225,19 @@ class _RegisterPageState extends State<RegisterPage> {
                           child: GlowButton(
                             key: const Key('photo_picker_button'),
                             onPressed: _pickImage,
-                            height: 42,
-                            radius: DreamyColors.isPixelSnes(context) ? 0 : 22,
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            child: const Icon(Icons.camera_alt, size: 19),
+                            height: 30,
+                            radius: 15,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            child: const Icon(Icons.camera_alt, size: 14),
                           ),
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 28),
+                  const SizedBox(height: 14),
                   GlassCard(
-                    radius: 28,
-                    padding: const EdgeInsets.all(22),
+                    radius: 20,
+                    padding: const EdgeInsets.all(14),
                     child: Column(
                       children: [
                         AnimatedInputField(
@@ -224,7 +247,7 @@ class _RegisterPageState extends State<RegisterPage> {
                           prefixIcon: Icons.person_outline,
                           validator: (v) => v?.isEmpty ?? true ? '請輸入暱稱' : null,
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 10),
                         AnimatedInputField(
                           controller: _emailController,
                           label: 'Email',
@@ -236,7 +259,7 @@ class _RegisterPageState extends State<RegisterPage> {
                             return null;
                           },
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 10),
                         AnimatedInputField(
                           controller: _passwordController,
                           label: '密碼',
@@ -254,9 +277,9 @@ class _RegisterPageState extends State<RegisterPage> {
                             return null;
                           },
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 10),
                         _buildGenderDropdown(),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 10),
                         AnimatedInputField(
                           controller: _phoneController,
                           label: '電話',
@@ -264,7 +287,7 @@ class _RegisterPageState extends State<RegisterPage> {
                           keyboardType: TextInputType.phone,
                           validator: (v) => v?.isEmpty ?? true ? '請輸入電話' : null,
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 10),
                         AnimatedInputField(
                           key: const Key('age_field'),
                           controller: _ageController,
@@ -280,9 +303,9 @@ class _RegisterPageState extends State<RegisterPage> {
                             return null;
                           },
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 10),
                         _buildRegionDropdown(),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 10),
                         AnimatedInputField(
                           controller: _interestController,
                           label: '最近在意的事',
@@ -291,14 +314,16 @@ class _RegisterPageState extends State<RegisterPage> {
                           validator: (v) =>
                               v?.trim().isEmpty ?? true ? '請留一點線索給 AI' : null,
                         ),
-                        const SizedBox(height: 24),
+                        const SizedBox(height: 14),
                         GlowButton(
                           key: const Key('register_button'),
+                          height: 42,
+                          radius: 14,
                           onPressed: _isLoading ? null : _register,
                           child: _isLoading
                               ? SizedBox(
-                                  height: 20,
-                                  width: 20,
+                                  height: 16,
+                                  width: 16,
                                   child: CircularProgressIndicator(
                                     strokeWidth: 2,
                                     color: DreamyColors.brandForeground(
@@ -325,10 +350,23 @@ class _RegisterPageState extends State<RegisterPage> {
       key: const Key('gender_dropdown'),
       initialValue: _selectedGender,
       dropdownColor: DreamyColors.surface2(context),
-      style: TextStyle(color: DreamyColors.textPrimaryColor(context)),
-      decoration: const InputDecoration(
+      style: TextStyle(
+        color: DreamyColors.textPrimaryColor(context),
+        fontSize: 14,
+      ),
+      decoration: InputDecoration(
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         labelText: '性別',
-        prefixIcon: Icon(Icons.people_outline),
+        labelStyle: TextStyle(
+          fontSize: 13,
+          color: DreamyColors.textSubColor(context),
+        ),
+        prefixIcon: const Icon(Icons.people_outline, size: 18),
+        prefixIconConstraints: const BoxConstraints(
+          minWidth: 36,
+          minHeight: 36,
+        ),
       ),
       items: const [
         DropdownMenuItem(value: 'male', child: Text('男')),
@@ -343,10 +381,23 @@ class _RegisterPageState extends State<RegisterPage> {
       key: const Key('region_dropdown'),
       initialValue: _selectedRegion,
       dropdownColor: DreamyColors.surface2(context),
-      style: TextStyle(color: DreamyColors.textPrimaryColor(context)),
-      decoration: const InputDecoration(
+      style: TextStyle(
+        color: DreamyColors.textPrimaryColor(context),
+        fontSize: 14,
+      ),
+      decoration: InputDecoration(
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         labelText: '地區',
-        prefixIcon: Icon(Icons.location_on_outlined),
+        labelStyle: TextStyle(
+          fontSize: 13,
+          color: DreamyColors.textSubColor(context),
+        ),
+        prefixIcon: const Icon(Icons.location_on_outlined, size: 18),
+        prefixIconConstraints: const BoxConstraints(
+          minWidth: 36,
+          minHeight: 36,
+        ),
       ),
       items: _taiwanCities
           .map((v) => DropdownMenuItem(value: v, child: Text(v)))

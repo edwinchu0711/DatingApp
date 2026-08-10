@@ -546,13 +546,9 @@ class _MatchingPageState extends State<MatchingPage> {
               ),
               const Spacer(),
               if (_isLoadingAnalysis)
-                SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 1.8,
-                    color: DreamyColors.brand(context),
-                  ),
+                const AppLoadingIndicator(
+                  size: 20,
+                  showQuotes: false,
                 ),
             ],
           ),
@@ -698,9 +694,7 @@ class _MatchingPageState extends State<MatchingPage> {
           TweenAnimationBuilder<double>(
             tween: Tween(begin: 0, end: 1),
             duration: const Duration(milliseconds: 900),
-            curve: DreamyColors.isPixelSnes(context)
-                ? Curves.linear
-                : Curves.easeInOut,
+            curve: Curves.easeInOut,
             builder: (context, value, child) {
               return Transform.translate(
                 offset: Offset(3 * (value - 0.5), 0),
@@ -995,10 +989,9 @@ class _MatchingPageState extends State<MatchingPage> {
               const VibeTag('AI Profile', icon: Icons.bubble_chart),
               const Spacer(),
               if (_isLoadingAnalysis)
-                const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                const AppLoadingIndicator(
+                  size: 20,
+                  showQuotes: false,
                 ),
             ],
           ),

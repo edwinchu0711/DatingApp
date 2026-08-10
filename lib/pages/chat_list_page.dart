@@ -8,6 +8,7 @@ import '../services/matchmaking_api_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import 'chat_room_page.dart';
+import 'public_profile_page.dart';
 
 class ChatListPage extends StatefulWidget {
   const ChatListPage({super.key});
@@ -163,7 +164,13 @@ class _ChatListPageState extends State<ChatListPage> {
                           },
                           child: Row(
                             children: [
-                              _buildAvatar(contact.photoId),
+                              Builder(
+                                builder: (avatarCtx) => GestureDetector(
+                                  onLongPress: () =>
+                                      _showProfileMenu(avatarCtx, contact),
+                                  child: _buildAvatar(contact.photoId),
+                                ),
+                              ),
                               const SizedBox(width: 14),
                               Expanded(
                                 child: Column(
@@ -194,9 +201,7 @@ class _ChatListPageState extends State<ChatListPage> {
                                   width: 10,
                                   height: 10,
                                   decoration: BoxDecoration(
-                                    shape: DreamyColors.isPixelSnes(context)
-                                        ? BoxShape.rectangle
-                                        : BoxShape.circle,
+                                    shape: BoxShape.circle,
                                     color: DreamyColors.brand(context),
                                   ),
                                 )
@@ -385,33 +390,54 @@ class _ChatListPageState extends State<ChatListPage> {
   }
 
   Widget _buildDriftMatchAvatar(_ChatListContact contact) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 46,
-          height: 46,
-          padding: const EdgeInsets.all(2),
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: DreamyColors.bubbleUser(context),
-              width: 1.5,
+    return Builder(
+      builder: (avatarCtx) => GestureDetector(
+        onTap: () async {
+          if (_currentUserId == null) return;
+          await Navigator.push(
+            context,
+            _dreamRoute(
+              ChatRoomPage(
+                currentUserId: _currentUserId!,
+                otherUserId: contact.id,
+                otherUserName: contact.name,
+                otherUserPhotoId: contact.photoId,
+                mediatorUnreadCount: contact.mediatorUnreadCount,
+              ),
             ),
-          ),
-          child: ClipOval(child: _driftAvatarImage(contact.photoId, 46)),
+          );
+          await _loadUsers();
+        },
+        onLongPress: () => _showProfileMenu(avatarCtx, contact),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 46,
+              height: 46,
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: DreamyColors.bubbleUser(context),
+                  width: 1.5,
+                ),
+              ),
+              child: ClipOval(child: _driftAvatarImage(contact.photoId, 46)),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              contact.name,
+              style: TextStyle(
+                color: DreamyColors.textPrimaryColor(context),
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.05,
+              ),
+            ),
+          ],
         ),
-        const SizedBox(height: 4),
-        Text(
-          contact.name,
-          style: TextStyle(
-            color: DreamyColors.textPrimaryColor(context),
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.05,
-          ),
-        ),
-      ],
+      ),
     );
   }
 
@@ -438,10 +464,15 @@ class _ChatListPageState extends State<ChatListPage> {
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: Row(
           children: [
-            SizedBox(
-              width: 40,
-              height: 40,
-              child: ClipOval(child: _driftAvatarImage(contact.photoId, 40)),
+            Builder(
+              builder: (avatarCtx) => GestureDetector(
+                onLongPress: () => _showProfileMenu(avatarCtx, contact),
+                child: SizedBox(
+                  width: 40,
+                  height: 40,
+                  child: ClipOval(child: _driftAvatarImage(contact.photoId, 40)),
+                ),
+              ),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -511,13 +542,11 @@ class _ChatListPageState extends State<ChatListPage> {
 
   Widget _driftAvatarImage(String? photoId, double size) {
     if (photoId == null || photoId.isEmpty) {
-      return Container(
-        color: DreamyColors.surface2(context),
-        child: Icon(
-          Icons.person,
-          color: DreamyColors.brand(context),
-          size: size * 0.5,
-        ),
+      return Image.asset(
+        'assets/images/NavBar 使用者主頁.webp',
+        fit: BoxFit.cover,
+        width: size,
+        height: size,
       );
     }
     return FutureBuilder<List<int>>(
@@ -531,13 +560,11 @@ class _ChatListPageState extends State<ChatListPage> {
             height: size,
           );
         }
-        return Container(
-          color: DreamyColors.surface2(context),
-          child: Icon(
-            Icons.person,
-            color: DreamyColors.brand(context),
-            size: size * 0.5,
-          ),
+        return Image.asset(
+          'assets/images/NavBar 使用者主頁.webp',
+          fit: BoxFit.cover,
+          width: size,
+          height: size,
         );
       },
     );
@@ -581,6 +608,34 @@ class _ChatListPageState extends State<ChatListPage> {
           size: 56,
           fallbackIcon: Icons.person,
           useOtterMascot: true,
+        );
+      },
+    );
+  }
+
+  void _showProfileMenu(
+    BuildContext avatarContext,
+    _ChatListContact contact,
+  ) {
+    final RenderBox? box = avatarContext.findRenderObject() as RenderBox?;
+    final Offset targetOffset = box?.localToGlobal(Offset.zero) ?? Offset.zero;
+    final Size targetSize = box?.size ?? const Size(44, 44);
+
+    showAvatarContextMenu(
+      context: avatarContext,
+      targetOffset: targetOffset,
+      targetSize: targetSize,
+      userName: contact.name,
+      onViewProfile: () {
+        Navigator.push(
+          avatarContext,
+          _dreamRoute(
+            PublicProfilePage(
+              userId: contact.id,
+              userName: contact.name,
+              userPhotoId: contact.photoId,
+            ),
+          ),
         );
       },
     );

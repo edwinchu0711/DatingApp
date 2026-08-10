@@ -4,14 +4,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'ethereal_drift_tokens.dart';
 
-enum ThemeType { dark, light, nightBlue, retroAyue, pixelSnes, etherealDrift }
+enum ThemeType { dark, light, nightBlue, retroAyue, etherealDrift }
 
 const Map<ThemeType, String> themeNames = {
   ThemeType.dark: '黑色主題',
   ThemeType.light: '白色主題',
   ThemeType.nightBlue: '夜藍主題',
   ThemeType.retroAyue: '阿月像素主題',
-  ThemeType.pixelSnes: '像素 SNES 主題',
   ThemeType.etherealDrift: '水獺 Style',
 };
 
@@ -58,20 +57,6 @@ const Color kRetroTextSecondary = Color(0xFF9C7F70);
 const Color kRetroBorder = Color(0xFFE7C7B3);
 const Color kRetroBubbleUser = Color(0xFFE89567);
 const Color kRetroBubbleAI = Color(0xFFFFFCF8);
-
-// ── Pixel SNES Theme (pixel-style-guide.md) ───────────────────────
-// 16-bit SNES / Game Boy Color palette: fixed milk-tea orange, no gradient.
-const Color kPixelBackground = Color(0xFFF7EBDD);
-const Color kPixelSurface = Color(0xFFFDF6ED);
-const Color kPixelSurface2 = Color(0xFFF2C9A0);
-const Color kPixelPrimary = Color(0xFFE8935C);
-const Color kPixelPrimaryDark = Color(0xFFC97A45);
-const Color kPixelTextPrimary = Color(0xFF4A3B32);
-const Color kPixelTextSecondary = Color(0xFFA99184);
-const Color kPixelBorder = Color(0xFF4A3B32);
-const Color kPixelBubbleUser = Color(0xFFE8935C);
-const Color kPixelBubbleAI = Color(0xFFFDF6ED);
-const Color kPixelError = Color(0xFFC45A4E);
 
 class ThemeConfig {
   final Color primary;
@@ -241,36 +226,9 @@ class AppTheme {
     textPrimary: kRetroTextPrimary,
     textSecondary: kRetroTextSecondary,
     textMuted: kRetroTextSecondary,
-    previewColors: [
-      kRetroBackground,
-      kRetroSurface,
-      kRetroPeach,
-      kRetroMint,
-    ],
+    previewColors: [kRetroBackground, kRetroSurface, kRetroPeach, kRetroMint],
     name: '阿月像素主題',
     icon: Icons.grid_4x4_rounded,
-  );
-
-  static const ThemeConfig _pixelSnesConfig = ThemeConfig(
-    primary: kPixelPrimary,
-    primaryDark: kPixelPrimaryDark,
-    secondary: kPixelSurface2,
-    background: kPixelBackground,
-    surface: kPixelSurface,
-    accent: kPixelPrimary,
-    secondaryAccent: kPixelSurface2,
-    error: kPixelError,
-    textPrimary: kPixelTextPrimary,
-    textSecondary: kPixelTextSecondary,
-    textMuted: kPixelTextSecondary,
-    previewColors: [
-      kPixelBackground,
-      kPixelSurface,
-      kPixelPrimary,
-      kPixelTextPrimary,
-    ],
-    name: '像素 SNES 主題',
-    icon: Icons.videogame_asset,
   );
 
   static const ThemeConfig _etherealDriftConfig = ThemeConfig(
@@ -381,7 +339,6 @@ class AppTheme {
     ThemeType.light: _lightConfig,
     ThemeType.nightBlue: _nightBlueConfig,
     ThemeType.retroAyue: _retroAyueConfig,
-    ThemeType.pixelSnes: _pixelSnesConfig,
     ThemeType.etherealDrift: _etherealDriftConfig,
   };
 
@@ -397,14 +354,13 @@ class AppTheme {
     final isLight = type == ThemeType.light;
     final isNightBlue = type == ThemeType.nightBlue;
     final isRetro = type == ThemeType.retroAyue;
-    final isPixel = type == ThemeType.pixelSnes;
     final isDrift = type == ThemeType.etherealDrift;
     // Otter theme brightness follows the in-app toggle; other themes are
     // fixed (light/pixel/retro bright, everything else dark).
     final isOtterLight = isDrift && otterDarkMode == false;
     final scheme = ColorScheme.fromSeed(
       seedColor: config.primary,
-      brightness: isLight || isRetro || isPixel || isOtterLight
+      brightness: isLight || isRetro || isOtterLight
           ? Brightness.light
           : Brightness.dark,
       primary: config.primary,
@@ -413,8 +369,6 @@ class AppTheme {
       error: config.error,
       onPrimary: isNightBlue
           ? Colors.white
-          : isPixel
-          ? kPixelTextPrimary
           : isLight
           ? kLightTextPrimary
           : isRetro
@@ -424,8 +378,6 @@ class AppTheme {
           : kTextDark,
       onSecondary: isNightBlue
           ? Colors.white
-          : isPixel
-          ? kPixelTextPrimary
           : isLight
           ? kLightTextPrimary
           : isRetro
@@ -448,13 +400,15 @@ class AppTheme {
           decoration: base.decoration,
         );
       }
-      return base.apply(fontFamily: isPixel || isRetro ? 'monospace' : null);
+      return base.apply(fontFamily: isRetro ? 'monospace' : null);
     }
 
     return ThemeData(
       useMaterial3: true,
-      fontFamily: isDrift ? GoogleFonts.plusJakartaSans().fontFamily : (isPixel || isRetro ? 'monospace' : null),
-      brightness: isLight || isRetro || isPixel || isOtterLight
+      fontFamily: isDrift
+          ? GoogleFonts.plusJakartaSans().fontFamily
+          : (isRetro ? 'monospace' : null),
+      brightness: isLight || isRetro || isOtterLight
           ? Brightness.light
           : Brightness.dark,
       scaffoldBackgroundColor: config.background,
@@ -476,9 +430,7 @@ class AppTheme {
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
           backgroundColor: config.primary,
-          foregroundColor: isPixel
-              ? kPixelTextPrimary
-              : isRetro
+          foregroundColor: isRetro
               ? kRetroTextPrimary
               : isLight
               ? kLightTextPrimary
@@ -489,7 +441,11 @@ class AppTheme {
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 15),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(
-              isPixel ? 0 : isRetro ? 8 : isDrift ? 999 : 14,
+              isRetro
+                  ? 8
+                  : isDrift
+                  ? 999
+                  : 14,
             ),
           ),
           textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
@@ -499,9 +455,7 @@ class AppTheme {
         style: OutlinedButton.styleFrom(
           foregroundColor: config.textPrimary,
           side: BorderSide(
-            color: isPixel
-                ? kPixelBorder
-                : isRetro
+            color: isRetro
                 ? kRetroBorder
                 : isDrift
                 ? config.outlineVariant
@@ -510,7 +464,11 @@ class AppTheme {
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 15),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(
-              isPixel ? 0 : isRetro ? 8 : isDrift ? 999 : 14,
+              isRetro
+                  ? 8
+                  : isDrift
+                  ? 999
+                  : 14,
             ),
           ),
           textStyle: const TextStyle(fontWeight: FontWeight.w400),
@@ -524,9 +482,7 @@ class AppTheme {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: isPixel
-            ? kPixelSurface2
-            : isRetro
+        fillColor: isRetro
             ? kRetroSurface2
             : isLight
             ? kLightSurface2
@@ -536,17 +492,19 @@ class AppTheme {
             ? config.surfaceContainerLow
             : const Color(0xFF2A2A2A),
         contentPadding: const EdgeInsets.symmetric(
-          horizontal: 18,
-          vertical: 16,
+          horizontal: 14,
+          vertical: 8,
         ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(
-            isPixel ? 0 : isRetro ? 8 : isDrift ? 999 : 20,
+            isRetro
+                ? 8
+                : isDrift
+                ? 999
+                : 20,
           ),
           borderSide: BorderSide(
-            color: isPixel
-                ? kPixelBorder
-                : isRetro
+            color: isRetro
                 ? kRetroBorder
                 : isNightBlue
                 ? kNightBlueBorder
@@ -557,12 +515,14 @@ class AppTheme {
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(
-            isPixel ? 0 : isRetro ? 8 : isDrift ? 999 : 20,
+            isRetro
+                ? 8
+                : isDrift
+                ? 999
+                : 20,
           ),
           borderSide: BorderSide(
-            color: isPixel
-                ? kPixelBorder
-                : isRetro
+            color: isRetro
                 ? kRetroBorder
                 : isNightBlue
                 ? kNightBlueBorder
@@ -573,12 +533,14 @@ class AppTheme {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(
-            isPixel ? 0 : isRetro ? 8 : isDrift ? 999 : 20,
+            isRetro
+                ? 8
+                : isDrift
+                ? 999
+                : 20,
           ),
           borderSide: BorderSide(
-            color: isPixel
-                ? kPixelPrimary
-                : isRetro
+            color: isRetro
                 ? kRetroPeach
                 : isNightBlue
                 ? kNightBluePrimary
@@ -589,12 +551,14 @@ class AppTheme {
         ),
         errorBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(
-            isPixel ? 0 : isRetro ? 8 : isDrift ? 999 : 20,
+            isRetro
+                ? 8
+                : isDrift
+                ? 999
+                : 20,
           ),
           borderSide: BorderSide(
-            color: isPixel
-                ? kPixelBorder
-                : isRetro
+            color: isRetro
                 ? kRetroBorder
                 : isNightBlue
                 ? kNightBlueBorder
@@ -605,12 +569,14 @@ class AppTheme {
         ),
         focusedErrorBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(
-            isPixel ? 0 : isRetro ? 8 : isDrift ? 999 : 20,
+            isRetro
+                ? 8
+                : isDrift
+                ? 999
+                : 20,
           ),
           borderSide: BorderSide(
-            color: isPixel
-                ? kPixelBorder
-                : isRetro
+            color: isRetro
                 ? kRetroBorder
                 : isNightBlue
                 ? kNightBlueBorder
@@ -630,24 +596,24 @@ class AppTheme {
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(
-            isPixel ? 0 : isRetro ? 8 : isDrift ? kDriftRadiusLg : 24,
+            isRetro
+                ? 8
+                : isDrift
+                ? kDriftRadiusLg
+                : 24,
           ),
         ),
         margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       ),
       bottomNavigationBarTheme: BottomNavigationBarThemeData(
-        backgroundColor: isPixel
-            ? kPixelSurface2
-            : isRetro
+        backgroundColor: isRetro
             ? kRetroSurface2
             : isLight
             ? Colors.white.withValues(alpha: 0.95)
             : isDrift
             ? config.surfaceContainerHigh.withValues(alpha: 0.92)
             : kSurface2.withValues(alpha: 0.88),
-        selectedItemColor: isPixel
-            ? kPixelPrimary
-            : isRetro
+        selectedItemColor: isRetro
             ? kRetroPeach
             : isLight
             ? kLightTextPrimary
@@ -657,7 +623,11 @@ class AppTheme {
             ? config.primary
             : kBrand,
         unselectedItemColor: config.textPrimary.withValues(
-          alpha: isPixel || isRetro ? 0.6 : isLight ? 0.28 : 0.32,
+          alpha: isRetro
+              ? 0.6
+              : isLight
+              ? 0.28
+              : 0.32,
         ),
         type: BottomNavigationBarType.fixed,
         elevation: 0,
@@ -667,15 +637,17 @@ class AppTheme {
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(
-            isPixel ? 0 : isRetro ? 8 : isDrift ? kDriftRadiusLg : 28,
+            isRetro
+                ? 8
+                : isDrift
+                ? kDriftRadiusLg
+                : 28,
           ),
         ),
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
-        backgroundColor: isPixel
-            ? kPixelSurface2
-            : isRetro
+        backgroundColor: isRetro
             ? kRetroSurface2
             : isLight
             ? kLightSurface2
@@ -685,7 +657,11 @@ class AppTheme {
         contentTextStyle: TextStyle(color: config.textPrimary),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(
-            isPixel ? 0 : isRetro ? 8 : isDrift ? 999 : 16,
+            isRetro
+                ? 8
+                : isDrift
+                ? 999
+                : 16,
           ),
         ),
       ),
@@ -775,9 +751,7 @@ class AppTheme {
       ),
       iconTheme: IconThemeData(color: config.textSecondary),
       dividerTheme: DividerThemeData(
-        color: isPixel
-            ? kPixelBorder
-            : isRetro
+        color: isRetro
             ? kRetroBorder
             : isNightBlue
             ? kNightBlueBorder
@@ -801,11 +775,11 @@ class ThemeProvider extends ChangeNotifier {
   static const String _liquidGlassKey = 'enable_liquid_glass';
   static const String _otterDarkKey = 'otter_dark_mode';
 
-  ThemeType _currentTheme = ThemeType.light;
+  ThemeType _currentTheme = ThemeType.etherealDrift;
   bool _enableLiquidGlass = true;
   // In-app dark-mode toggle for the Otter (Ethereal Drift) theme. Only
   // affects Otter; other themes keep their fixed brightness.
-  bool _otterDarkMode = true;
+  bool _otterDarkMode = false;
 
   ThemeType get currentTheme => _currentTheme;
   bool get enableLiquidGlass => _enableLiquidGlass;
@@ -828,7 +802,7 @@ class ThemeProvider extends ChangeNotifier {
       _currentTheme = ThemeType.values[themeIndex];
     }
     _enableLiquidGlass = prefs.getBool(_liquidGlassKey) ?? true;
-    _otterDarkMode = prefs.getBool(_otterDarkKey) ?? true;
+    _otterDarkMode = prefs.getBool(_otterDarkKey) ?? false;
     notifyListeners();
   }
 
@@ -889,8 +863,7 @@ class ThemeProvider extends ChangeNotifier {
   List<BoxShadow> getCardShadow() {
     if (_currentTheme == ThemeType.dark ||
         _currentTheme == ThemeType.nightBlue ||
-        _currentTheme == ThemeType.retroAyue ||
-        _currentTheme == ThemeType.pixelSnes) {
+        _currentTheme == ThemeType.retroAyue) {
       return const [
         BoxShadow(
           color: Colors.transparent,

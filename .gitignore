@@ -3,6 +3,10 @@
 .flutter-plugins
 .flutter-plugins-dependencies
 .packages
+.claude
+.gitnexus
+.superpowers
+memory
 .pub-cache/
 .pub/
 build/
