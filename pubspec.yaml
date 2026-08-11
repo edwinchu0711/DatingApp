@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.0+1
+version: 1.0.0+2
 
 environment:
   sdk: ^3.11.3
@@ -48,6 +48,9 @@ dependencies:
   http: ^1.6.0
   liquid_glass_widgets: ^0.21.5
   google_fonts: ^6.2.1
+  photo_manager: ^3.11.0
+  photo_manager_image_provider: ^2.2.0
+  flutter_image_compress: ^2.5.1
 
 dev_dependencies:
   flutter_test:
@@ -62,14 +65,14 @@ dev_dependencies:
 flutter_launcher_icons:
   android: "launcher_icon"
   ios: true
-  image_path: "assets/images/otter_mascot_1.webp"
+  image_path: "assets/images/App Icon.webp"
   min_sdk_android: 21
   web:
     generate: true
-    image_path: "assets/images/otter_mascot_1.webp"
+    image_path: "assets/images/App Icon.webp"
   windows:
     generate: true
-    image_path: "assets/images/otter_mascot_1.webp"
+    image_path: "assets/images/App Icon.webp"
 
 dependency_overrides:
   flutter_web_auth_2: ^4.0.0
@@ -87,12 +90,8 @@ flutter:
 
   # To add assets to your application, add an assets section, like this:
   assets:
-    - assets/images/AI_photo.png
-    - assets/images/match_button.png
-    - assets/images/otter_background_light.webp
-    - assets/images/otter_background_light2.webp
-    - assets/images/otter_mascot_1.webp
-    - assets/images/otter_mascot_2.webp
+    - assets/images/
+    - assets/animation/
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

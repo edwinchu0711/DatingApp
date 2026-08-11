@@ -11,6 +11,9 @@ class AppwriteConfig {
 
   static const String bucketId = 'profile_photos';
 
+  static const String postsCollectionId = 'user_posts';
+  static const String postsBucketId = 'post_photos';
+
   static Client getClient() {
     Client client = Client();
     client

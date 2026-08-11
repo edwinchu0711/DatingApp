@@ -10,6 +10,7 @@ import '../services/matchmaking_api_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import 'mediator_private_chat_page.dart';
+import 'public_profile_page.dart';
 
 class ChatRoomPage extends StatefulWidget {
   final String currentUserId;
@@ -41,9 +42,6 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
 
   List<ChatMessage> _messages = [];
   bool _isLoading = true;
-  bool _isLoadingSuggestion = false;
-  String? _guidanceSuggestion;
-  String? _guidanceError;
   Timer? _pollingTimer;
   Timer? _mediatorUnreadTimer;
   bool _hasMediatorUnread = false;
@@ -230,7 +228,6 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           _messages[idx] = _messages[idx].copyWith(isPending: false);
         });
       }
-      unawaited(_reportGuidanceActivity());
     } catch (e) {
       debugPrint('Failed to send: $e');
       if (!mounted) return;
@@ -247,69 +244,6 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         context,
       ).showSnackBar(SnackBar(content: Text('訊息送不出去：$e')));
     }
-  }
-
-  Future<void> _reportGuidanceActivity() async {
-    try {
-      await _matchmakingService.reportGuidanceActivity(
-        userId: widget.currentUserId,
-        contactId: widget.otherUserId,
-      );
-    } catch (e) {
-      debugPrint('Failed to report guidance activity: $e');
-    }
-  }
-
-  String _guidanceSeedText() {
-    final draft = _messageController.text.trim();
-    if (draft.isNotEmpty) return draft;
-
-    for (final message in _messages) {
-      final content = message.content.trim();
-      if (message.senderId != widget.currentUserId && content.isNotEmpty) {
-        return '對方剛剛說：「$content」，請給我自然一點的回覆建議。';
-      }
-    }
-
-    return '請根據目前聊天狀態，給我一個自然、不尷尬的回覆方向。';
-  }
-
-  Future<void> _requestGuidanceSuggestion() async {
-    if (_isLoadingSuggestion) return;
-    setState(() {
-      _isLoadingSuggestion = true;
-      _guidanceError = null;
-    });
-
-    try {
-      final response = await _matchmakingService.getGuidanceSuggestion(
-        userId: widget.currentUserId,
-        contactId: widget.otherUserId,
-        inputText: _guidanceSeedText(),
-      );
-      if (!mounted) return;
-      final suggestion = response.suggestion.trim();
-      setState(() {
-        _guidanceSuggestion = suggestion.isEmpty
-            ? '目前沒有明確建議，可以先自然回應對方。'
-            : suggestion;
-      });
-    } catch (e) {
-      debugPrint('Failed to request guidance suggestion: $e');
-      if (!mounted) return;
-      setState(() => _guidanceError = '回覆建議暫時無法產生，稍後再試。');
-    } finally {
-      if (mounted) setState(() => _isLoadingSuggestion = false);
-    }
-  }
-
-  void _applyGuidanceSuggestion() {
-    final suggestion = _guidanceSuggestion?.trim();
-    if (suggestion == null || suggestion.isEmpty) return;
-    _messageController.text = suggestion;
-    _messageController.selection = TextSelection.fromPosition(
-      TextPosition(offset: suggestion.length),
-    );
   }
 
   @override
@@ -331,9 +265,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
             filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
             child: Container(
               decoration: BoxDecoration(
-                color: DreamyColors.isPixelSnes(context)
-                    ? DreamyColors.surface(context)
-                    : DreamyColors.isLight(context)
+                color: DreamyColors.isLight(context)
                     ? Colors.white.withValues(alpha: 0.85)
                     : DreamyColors.surface2(context).withValues(alpha: 0.75),
                 border: Border(
@@ -450,6 +382,33 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     await _refreshMediatorUnread();
   }
 
+  void _navigateToOtherUserProfile(BuildContext context) {
+    Navigator.push(
+      context,
+      _dreamRoute(
+        PublicProfilePage(
+          userId: widget.otherUserId,
+          userName: widget.otherUserName,
+          userPhotoId: widget.otherUserPhotoId,
+        ),
+      ),
+    );
+  }
+
+  void _openOtherUserProfileMenu(BuildContext avatarContext) {
+    final RenderBox? box = avatarContext.findRenderObject() as RenderBox?;
+    final Offset targetOffset = box?.localToGlobal(Offset.zero) ?? Offset.zero;
+    final Size targetSize = box?.size ?? const Size(40, 40);
+
+    showAvatarContextMenu(
+      context: avatarContext,
+      targetOffset: targetOffset,
+      targetSize: targetSize,
+      userName: widget.otherUserName,
+      onViewProfile: () => _navigateToOtherUserProfile(avatarContext),
+    );
+  }
+
   Widget _buildAppBarContent(BuildContext context) {
     final isDrift = DreamyColors.isEtherealDrift(context);
     return Row(
@@ -462,17 +421,28 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           ),
           onPressed: () => Navigator.pop(context),
         ),
-        _buildAvatar(isDrift ? 32 : 42),
-        const SizedBox(width: 10),
         Expanded(
-          child: Text(
-            widget.otherUserName,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: DreamyColors.textPrimaryColor(context),
-              fontSize: isDrift ? 16 : 18,
-              fontWeight: FontWeight.w700,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _navigateToOtherUserProfile(context),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _buildAvatar(isDrift ? 32 : 42),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text(
+                    widget.otherUserName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: DreamyColors.textPrimaryColor(context),
+                      fontSize: isDrift ? 16 : 18,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -480,50 +450,30 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         Tooltip(
           message: '阿月悄悄話',
           child: InkWell(
-            customBorder: DreamyColors.isPixelSnes(context)
-                ? const RoundedRectangleBorder()
-                : const CircleBorder(),
+            customBorder: const CircleBorder(),
             onTap: _openMediatorPrivateChat,
-            child: Container(
-              width: isDrift ? 32 : 40,
-              height: isDrift ? 32 : 40,
-              decoration: BoxDecoration(
-                shape: DreamyColors.isPixelSnes(context)
-                    ? BoxShape.rectangle
-                    : BoxShape.circle,
-                borderRadius: DreamyColors.isPixelSnes(context)
-                    ? BorderRadius.circular(0)
-                    : null,
-                border: Border.all(
-                  color: DreamyColors.isPixelSnes(context)
-                      ? DreamyColors.border(context)
-                      : DreamyColors.textPrimaryColor(
-                          context,
-                        ).withValues(alpha: 0.22),
-                  width: DreamyColors.isPixelSnes(context) ? 2 : 1,
-                ),
-                color: DreamyColors.brand(context).withValues(alpha: 0.18),
-              ),
+            child: SizedBox(
+              width: isDrift ? 36 : 40,
+              height: isDrift ? 36 : 40,
               child: Stack(
                 clipBehavior: Clip.none,
                 alignment: Alignment.center,
                 children: [
-                  Icon(
-                    Icons.dark_mode_rounded,
-                    size: isDrift ? 16 : 20,
-                    color: DreamyColors.textPrimaryColor(context),
+                  Image.asset(
+                    'assets/images/講悄悄話.webp',
+                    width: isDrift ? 32 : 36,
+                    height: isDrift ? 32 : 36,
+                    fit: BoxFit.contain,
                   ),
                   if (_hasMediatorUnread)
                     Positioned(
-                      top: -2,
-                      right: -2,
+                      top: 0,
+                      right: 0,
                       child: Container(
                         width: 8,
                         height: 8,
                         decoration: BoxDecoration(
-                          shape: DreamyColors.isPixelSnes(context)
-                              ? BoxShape.rectangle
-                              : BoxShape.circle,
+                          shape: BoxShape.circle,
                           color: const Color(0xFFE53935),
                           border: Border.all(
                             color: DreamyColors.surface(context),
@@ -576,7 +526,13 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
             if (isNextSameSender == true)
               SizedBox(width: (isDrift ? 32 : 40) + 8)
             else ...[
-              _buildAvatar(isDrift ? 32 : 40),
+              Builder(
+                builder: (avatarCtx) => GestureDetector(
+                  onTap: () => _openOtherUserProfileMenu(avatarCtx),
+                  onLongPress: () => _openOtherUserProfileMenu(avatarCtx),
+                  child: _buildAvatar(isDrift ? 32 : 40),
+                ),
+              ),
               const SizedBox(width: 8),
             ],
           ],
@@ -591,37 +547,29 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
               ),
               decoration: BoxDecoration(
                 color: bubbleColor,
-                borderRadius: DreamyColors.isPixelSnes(context)
-                    ? BorderRadius.circular(0)
-                    : BorderRadius.only(
-                        topLeft: const Radius.circular(18),
-                        topRight: const Radius.circular(18),
-                        bottomLeft: Radius.circular(isMe ? 18 : 4),
-                        bottomRight: Radius.circular(isMe ? 4 : 18),
-                      ),
+                borderRadius: BorderRadius.only(
+                  topLeft: const Radius.circular(18),
+                  topRight: const Radius.circular(18),
+                  bottomLeft: Radius.circular(isMe ? 18 : 4),
+                  bottomRight: Radius.circular(isMe ? 4 : 18),
+                ),
                 border: Border.all(
-                  color: DreamyColors.isPixelSnes(context)
-                      ? DreamyColors.border(context)
-                      : isFailed
+                  color: isFailed
                       ? const Color(0xFFE53935).withValues(alpha: 0.5)
                       : DreamyColors.textPrimaryColor(context).withValues(
                           alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
                         ),
-                  width: DreamyColors.isPixelSnes(context)
-                      ? 2
-                      : (isFailed ? 1 : 0.5),
+                  width: isFailed ? 1 : 0.5,
                 ),
-                boxShadow: DreamyColors.isPixelSnes(context)
-                    ? null
-                    : [
-                        BoxShadow(
-                          color: Colors.black.withValues(
-                            alpha: isMe ? 0.04 : 0.08,
-                          ),
-                          blurRadius: isMe ? 0 : 4,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(
+                      alpha: isMe ? 0.04 : 0.08,
+                    ),
+                    blurRadius: isMe ? 0 : 4,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -685,11 +633,10 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   }
 
   Widget _buildBottomInputArea() {
-    final isPixel = DreamyColors.isPixelSnes(context);
     final isDrift = DreamyColors.isEtherealDrift(context);
     return ClipRRect(
       borderRadius: BorderRadius.vertical(
-        top: Radius.circular(isPixel ? 0 : (isDrift ? 20 : 28)),
+        top: Radius.circular(isDrift ? 20 : 28),
       ),
       child: Container(
         padding: EdgeInsets.fromLTRB(
@@ -699,37 +646,30 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           isDrift ? 6 : 10,
         ),
         decoration: BoxDecoration(
-          color: isPixel
-              ? DreamyColors.surface(context)
-              : DreamyColors.isLight(context)
+          color: DreamyColors.isLight(context)
               ? Colors.white.withValues(alpha: 0.95)
               : DreamyColors.surface2(context).withValues(alpha: 0.9),
           border: Border(
             top: BorderSide(
-              color: isPixel
-                  ? DreamyColors.border(context)
-                  : DreamyColors.textPrimaryColor(context).withValues(
-                      alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-                    ),
-              width: isPixel ? 2 : 0.5,
+              color: DreamyColors.textPrimaryColor(context).withValues(
+                alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
+              ),
+              width: 0.5,
             ),
           ),
-          boxShadow: isPixel
-              ? null
-              : [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.08),
-                    blurRadius: 12,
-                    offset: const Offset(0, -2),
-                  ),
-                ],
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.08),
+              blurRadius: 12,
+              offset: const Offset(0, -2),
+            ),
+          ],
         ),
         child: SafeArea(
           top: false,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              _buildGuidancePanel(),
               Row(
                 children: [
                   Expanded(
@@ -760,7 +700,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                         ),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(
-                            isPixel ? 0 : (isDrift ? 18 : 24),
+                            isDrift ? 18 : 24,
                           ),
                           borderSide: BorderSide.none,
                         ),
@@ -771,7 +711,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                   GlowButton(
                     onPressed: _sendMessage,
                     height: isDrift ? 38 : 48,
-                    radius: isPixel ? 0 : (isDrift ? 18 : 24),
+                    radius: isDrift ? 18 : 24,
                     padding: EdgeInsets.symmetric(
                       horizontal: isDrift ? 10 : 14,
                     ),
@@ -790,106 +730,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     );
   }
 
-  Widget _buildGuidancePanel() {
-    if (_isLoadingSuggestion) {
-      return const Padding(
-        padding: EdgeInsets.only(bottom: 10),
-        child: GlassCard(
-          radius: 18,
-          padding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: TypingIndicator(label: 'AI 正在整理回覆方向'),
-        ),
-      );
-    }
 
-    final suggestion = _guidanceSuggestion;
-    final error = _guidanceError;
-    if (suggestion == null && error == null) {
-      return Align(
-        alignment: Alignment.centerLeft,
-        child: TextButton.icon(
-          onPressed: _requestGuidanceSuggestion,
-          icon: Icon(
-            Icons.auto_awesome_rounded,
-            size: 18,
-            color: DreamyColors.textPrimaryColor(context),
-          ),
-          label: Text(
-            '給我回覆建議',
-            style: TextStyle(color: DreamyColors.textPrimaryColor(context)),
-          ),
-        ),
-      );
-    }
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: GlassCard(
-        radius: 18,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        color: DreamyColors.surface2(context).withValues(alpha: 0.9),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  error == null
-                      ? Icons.auto_awesome_rounded
-                      : Icons.info_outline_rounded,
-                  size: 18,
-                  color: DreamyColors.textPrimaryColor(context),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  error == null ? 'AI 回覆建議' : '提示',
-                  style: Theme.of(context).textTheme.labelLarge,
-                ),
-                const Spacer(),
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  icon: Icon(
-                    Icons.close_rounded,
-                    color: DreamyColors.aiBubbleText(
-                      context,
-                    ).withValues(alpha: 0.6),
-                  ),
-                  onPressed: () {
-                    setState(() {
-                      _guidanceSuggestion = null;
-                      _guidanceError = null;
-                    });
-                  },
-                ),
-              ],
-            ),
-            Text(
-              error ?? suggestion ?? '',
-              style: TextStyle(
-                color: DreamyColors.textPrimaryColor(context),
-                height: 1.45,
-              ),
-            ),
-            if (error == null) ...[
-              const SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton(
-                  onPressed: _applyGuidanceSuggestion,
-                  child: Text(
-                    '套用到輸入框',
-                    style: TextStyle(
-                      color: DreamyColors.textPrimaryColor(context),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
 
   @override
   void dispose() {
@@ -899,5 +740,21 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     _messageController.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  Route<T> _dreamRoute<T>(Widget page) {
+    return PageRouteBuilder<T>(
+      pageBuilder: (context, animation, secondaryAnimation) => page,
+      transitionsBuilder: (context, animation, secondaryAnimation, child) {
+        final offset = Tween(
+          begin: const Offset(1, 0),
+          end: Offset.zero,
+        ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation);
+        return FadeTransition(
+          opacity: animation,
+          child: SlideTransition(position: offset, child: child),
+        );
+      },
+    );
   }
 }

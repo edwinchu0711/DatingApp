@@ -1,0 +1,258 @@
+import 'package:appwrite/appwrite.dart';
+import 'package:flutter/foundation.dart';
+import 'package:image_picker/image_picker.dart';
+
+import '../models/post_model.dart';
+import 'appwrite_config.dart';
+
+abstract class PostStorage {
+  Future<String> uploadFile(XFile file);
+  Future<void> deleteFile(String id);
+  Future<List<int>> readBytes(String id);
+}
+
+abstract class PostDb {
+  Future<PostModel> insert(Map<String, dynamic> data, String userId);
+  Future<void> remove(String docId);
+  Future<List<PostModel>> query(String userId, int limit, int offset);
+}
+
+class PostService {
+  final PostStorage _storage;
+  final PostDb _db;
+
+  PostService()
+      : _storage = _LivePostStorage(),
+        _db = _LivePostDb();
+
+  PostService.withDeps({PostStorage? storage, PostDb? db})
+      : _storage = storage ?? _LivePostStorage(),
+        _db = db ?? _LivePostDb();
+
+  static bool isNetworkError(Object e) {
+    final s = e.toString().toLowerCase();
+    return s.contains('connection') ||
+        s.contains('socket') ||
+        s.contains('network') ||
+        s.contains('timeout') ||
+        s.contains('handshake');
+  }
+
+  Future<PostsPage> listPosts({
+    required String userId,
+    int limit = 12,
+    int offset = 0,
+  }) async {
+    final items = await _db.query(userId, limit, offset);
+    return PostsPage(items: items, hasMore: items.length >= limit);
+  }
+
+  Future<PostModel> createPost({
+    required String userId,
+    required String userName,
+    String? userPhotoId,
+    String? caption,
+    required List<XFile> images,
+    List<String>? resumeUploadedIds,
+    void Function(int uploaded, int total)? onProgress,
+  }) async {
+    final uploadedIds = <String>[...(resumeUploadedIds ?? const [])];
+    final startCount = uploadedIds.length;
+    final total = images.length;
+    final failed = <int>[];
+
+    Future<void> uploadOne(int imgIndex) async {
+      try {
+        final id = await _storage.uploadFile(images[imgIndex]);
+        uploadedIds.add(id);
+      } catch (_) {
+        failed.add(imgIndex);
+      }
+      onProgress?.call(uploadedIds.length, total);
+    }
+
+    for (var i = startCount; i < total; i++) {
+      await uploadOne(i);
+    }
+
+    // Retry failed once.
+    if (failed.isNotEmpty) {
+      final stillFailed = <int>[];
+      Object? lastError;
+      for (final idx in failed) {
+        try {
+          final id = await _storage.uploadFile(images[idx]);
+          uploadedIds.add(id);
+          onProgress?.call(uploadedIds.length, total);
+        } catch (e) {
+          stillFailed.add(idx);
+          lastError = e;
+        }
+      }
+      if (stillFailed.isNotEmpty) {
+        throw PostUploadException(
+          uploadedIds: uploadedIds,
+          failedCount: stillFailed.length,
+          isNetworkError: lastError != null && PostService.isNetworkError(lastError),
+        );
+      }
+    }
+
+    // All images uploaded -> write document.
+    try {
+      return await _writeDocument(
+        userId: userId,
+        userName: userName,
+        userPhotoId: userPhotoId,
+        caption: caption,
+        imageIds: uploadedIds,
+      );
+    } catch (e) {
+      throw PostUploadException(
+        uploadedIds: uploadedIds,
+        failedCount: 0,
+        isNetworkError: false,
+      );
+    }
+  }
+
+  Future<PostModel> createDocumentOnly({
+    required String userId,
+    required String userName,
+    String? userPhotoId,
+    String? caption,
+    required List<String> imageIds,
+  }) =>
+      _writeDocument(
+        userId: userId,
+        userName: userName,
+        userPhotoId: userPhotoId,
+        caption: caption,
+        imageIds: imageIds,
+      );
+
+  Future<PostModel> _writeDocument({
+    required String userId,
+    required String userName,
+    String? userPhotoId,
+    String? caption,
+    required List<String> imageIds,
+  }) async {
+    final data = <String, dynamic>{
+      'userId': userId,
+      'userName': userName,
+      'userPhotoId': ?userPhotoId,
+      'caption': ?caption,
+      'imageIds': imageIds,
+      'createdAt': DateTime.now().toUtc().toIso8601String(),
+    };
+    return _db.insert(data, userId);
+  }
+
+  Future<void> deletePost({required PostModel post, required String userId}) async {
+    await _db.remove(post.id);
+    for (final id in post.imageIds) {
+      try {
+        await _storage.deleteFile(id);
+      } catch (e) {
+        debugPrint('post orphan file delete failed: $e');
+      }
+    }
+  }
+
+  Future<void> cleanupOrphans(List<String> fileIds) async {
+    for (final id in fileIds) {
+      try {
+        await _storage.deleteFile(id);
+      } catch (e) {
+        debugPrint('post orphan cleanup failed: $e');
+      }
+    }
+  }
+
+  Future<List<int>> getImageBytes(String fileId) async {
+    return _storage.readBytes(fileId);
+  }
+}
+
+class _LivePostStorage implements PostStorage {
+  Storage? _client;
+
+  Storage get _storage => _client ??= Storage(AppwriteConfig.getClient());
+
+  @override
+  Future<String> uploadFile(XFile file) async {
+    final bytes = await file.readAsBytes();
+    final filename =
+        file.name.isNotEmpty ? file.name : 'photo_${DateTime.now().millisecondsSinceEpoch}.jpg';
+    final f = await _storage.createFile(
+      bucketId: AppwriteConfig.postsBucketId,
+      fileId: ID.unique(),
+      file: InputFile.fromBytes(bytes: bytes, filename: filename),
+    );
+    return f.$id;
+  }
+
+  @override
+  Future<void> deleteFile(String id) async {
+    await _storage.deleteFile(
+      bucketId: AppwriteConfig.postsBucketId,
+      fileId: id,
+    );
+  }
+
+  @override
+  Future<List<int>> readBytes(String id) async {
+    final bytes = await _storage.getFileDownload(
+      bucketId: AppwriteConfig.postsBucketId,
+      fileId: id,
+    );
+    return bytes.toList();
+  }
+}
+
+class _LivePostDb implements PostDb {
+  Databases? _client;
+
+  Databases get _db => _client ??= Databases(AppwriteConfig.getClient());
+
+  @override
+  Future<PostModel> insert(Map<String, dynamic> data, String userId) async {
+    final doc = await _db.createDocument(
+      databaseId: AppwriteConfig.databaseId,
+      collectionId: AppwriteConfig.postsCollectionId,
+      documentId: ID.unique(),
+      data: data,
+      permissions: [
+        Permission.read(Role.any()),
+        Permission.update(Role.user(userId)),
+        Permission.delete(Role.user(userId)),
+      ],
+    );
+    return PostModel.fromDocument(doc);
+  }
+
+  @override
+  Future<void> remove(String docId) async {
+    await _db.deleteDocument(
+      databaseId: AppwriteConfig.databaseId,
+      collectionId: AppwriteConfig.postsCollectionId,
+      documentId: docId,
+    );
+  }
+
+  @override
+  Future<List<PostModel>> query(String userId, int limit, int offset) async {
+    final res = await _db.listDocuments(
+      databaseId: AppwriteConfig.databaseId,
+      collectionId: AppwriteConfig.postsCollectionId,
+      queries: [
+        Query.equal('userId', userId),
+        Query.orderDesc('createdAt'),
+        Query.limit(limit),
+        Query.offset(offset),
+      ],
+    );
+    return res.documents.map(PostModel.fromDocument).toList();
+  }
+}

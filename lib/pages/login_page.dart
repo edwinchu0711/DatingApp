@@ -177,50 +177,40 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                       child: DreamyColors.isEtherealDrift(context)
                           ? Image.asset(
                               kOtterMascot1Asset,
-                              width: 132,
-                              height: 132,
+                              width: 96,
+                              height: 96,
                               fit: BoxFit.contain,
                             )
                           : Container(
-                              width: 116,
-                              height: 116,
+                              width: 88,
+                              height: 88,
                               decoration: BoxDecoration(
-                                shape: DreamyColors.isPixelSnes(context)
-                                    ? BoxShape.rectangle
-                                    : BoxShape.circle,
-                                borderRadius: DreamyColors.isPixelSnes(context)
-                                    ? BorderRadius.circular(0)
-                                    : null,
-                                border: DreamyColors.isPixelSnes(context)
-                                    ? Border.all(
-                                        color: DreamyColors.border(context),
-                                        width: 2,
-                                      )
-                                    : null,
+                                shape: BoxShape.circle,
                                 color: DreamyColors.brand(context),
                                 boxShadow: DreamyColors.brandShadowFor(context),
                               ),
                               child: Icon(
                                 Icons.favorite,
                                 color: DreamyColors.brandForeground(context),
-                                size: 58,
+                                size: 44,
                               ),
                             ),
                     ),
-                    const SizedBox(height: 28),
+                    const SizedBox(height: 18),
                     Text(
                       'Folks',
-                      style: Theme.of(context).textTheme.headlineLarge,
+                      style: Theme.of(context).textTheme.headlineMedium
+                          ?.copyWith(fontWeight: FontWeight.bold, fontSize: 26),
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
                     Text(
                       '找尋此刻最懂你的人',
-                      style: Theme.of(context).textTheme.bodyLarge,
+                      style: Theme.of(context).textTheme.bodyMedium,
                     ),
-                    const SizedBox(height: 34),
+                    const SizedBox(height: 22),
                     GlassCard(
-                      radius: 28,
-                      padding: const EdgeInsets.all(22),
+                      radius: 24,
+                      padding: const EdgeInsets.all(18),
                       child: Column(
                         children: [
                           AnimatedInputField(
@@ -236,7 +226,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                               return null;
                             },
                           ),
-                          const SizedBox(height: 16),
+                          const SizedBox(height: 14),
                           AnimatedInputField(
                             controller: _passwordController,
                             label: '密碼',
@@ -255,14 +245,16 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                               return null;
                             },
                           ),
-                          const SizedBox(height: 22),
+                          const SizedBox(height: 18),
                           GlowButton(
                             key: const Key('login_button'),
+                            height: 46,
+                            radius: 16,
                             onPressed: _isLoading ? null : _login,
                             child: _isLoading
                                 ? SizedBox(
-                                    height: 20,
-                                    width: 20,
+                                    height: 18,
+                                    width: 18,
                                     child: CircularProgressIndicator(
                                       strokeWidth: 2,
                                       color: DreamyColors.brandForeground(
@@ -275,41 +267,106 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 22),
+                    const SizedBox(height: 16),
                     Row(
                       children: [
                         Expanded(
-                          child: Divider(color: DreamyColors.border(context)),
+                          child: Divider(
+                            color: DreamyColors.border(
+                              context,
+                            ).withValues(alpha: 0.5),
+                          ),
                         ),
                         Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 14),
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
                           child: Text(
                             '或',
                             style: TextStyle(
                               color: DreamyColors.textSubColor(context),
+                              fontSize: 13,
                             ),
                           ),
                         ),
                         Expanded(
-                          child: Divider(color: DreamyColors.border(context)),
+                          child: Divider(
+                            color: DreamyColors.border(
+                              context,
+                            ).withValues(alpha: 0.5),
+                          ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 14),
                     GlowButton(
+                      height: 44,
+                      radius: 14,
                       onPressed: _isLoading ? null : _signInWithGoogle,
                       outlined: true,
-
-                      child: const Text('用 Google 進入深夜配對'),
+                      icon: Icons.g_mobiledata_rounded,
+                      child: const Text(
+                        '使用 Google 帳號登入',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          '還沒有帳號？',
+                          style: TextStyle(
+                            color: DreamyColors.textSubColor(context),
+                            fontSize: 13,
+                          ),
+                        ),
+                        GestureDetector(
+                          key: const Key('register_button'),
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) => const RegisterPage(),
+                            ),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            child: Text(
+                              '立即註冊',
+                              style: TextStyle(
+                                color: DreamyColors.brand(context),
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
                     TextButton.icon(
                       onPressed: _isLoading ? null : _sendPing,
-                      icon: const Icon(Icons.network_check, size: 18),
-                      label: const Text('檢查 Appwrite 連線'),
+                      icon: const Icon(Icons.network_check, size: 14),
+                      label: const Text(
+                        '檢查連線狀態',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      style: TextButton.styleFrom(
+                        foregroundColor: DreamyColors.textSubColor(context),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
                     ),
                     if (_pingResult != null) ...[
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 4),
                       Text(
                         _pingResult!,
                         textAlign: TextAlign.center,
@@ -319,33 +376,10 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                               : DreamyColors.textPrimaryColor(
                                   context,
                                 ).withValues(alpha: 0.7),
-                          fontSize: 13,
+                          fontSize: 12,
                         ),
                       ),
                     ],
-                    const SizedBox(height: 18),
-                    Wrap(
-                      alignment: WrapAlignment.center,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          '還沒有帳號？',
-                          style: TextStyle(
-                            color: DreamyColors.textSubColor(context),
-                          ),
-                        ),
-                        TextButton(
-                          key: const Key('register_button'),
-                          onPressed: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (context) => const RegisterPage(),
-                            ),
-                          ),
-                          child: const Text('建立你的個性分析'),
-                        ),
-                      ],
-                    ),
                   ],
                 ),
               ),

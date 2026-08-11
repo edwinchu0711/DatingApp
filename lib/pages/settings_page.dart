@@ -5,11 +5,15 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
+import '../models/post_model.dart';
 import '../services/auth_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../services/post_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
+import '../widgets/post_detail_modal.dart';
+import 'create_post_page.dart';
 import 'login_page.dart';
 
 const List<String> _taiwanCities = [
@@ -54,10 +58,79 @@ class _SettingsPageState extends State<SettingsPage> {
   String? _userId;
   String _proactiveFrequency = 'none';
 
+  final PostService _postService = PostService();
+  final ScrollController _postsScrollController = ScrollController();
+  List<PostModel> _posts = [];
+  bool _isLoadingPosts = true;
+  bool _isLoadingMorePosts = false;
+  bool _hasMorePosts = true;
+  bool _postsLoadError = false;
+
   @override
   void initState() {
     super.initState();
     _loadUserData();
+    _postsScrollController.addListener(_onPostsScroll);
+  }
+
+  Future<void> _loadPosts() async {
+    try {
+      final page = await _postService.listPosts(
+        userId: _userId ?? '',
+        limit: 12,
+      );
+      if (!mounted) return;
+      setState(() {
+        _posts = page.items;
+        _hasMorePosts = page.hasMore;
+        _isLoadingPosts = false;
+        _postsLoadError = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isLoadingPosts = false;
+        _postsLoadError = true;
+      });
+    }
+  }
+
+  Future<void> _loadMorePosts() async {
+    if (_isLoadingMorePosts || !_hasMorePosts) return;
+    setState(() => _isLoadingMorePosts = true);
+    try {
+      final page = await _postService.listPosts(
+        userId: _userId ?? '',
+        limit: 12,
+        offset: _posts.length,
+      );
+      if (!mounted) return;
+      setState(() {
+        _posts.addAll(page.items);
+        _hasMorePosts = page.hasMore;
+        _isLoadingMorePosts = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _isLoadingMorePosts = false);
+    }
+  }
+
+  void _onPostsScroll() {
+    if (_postsScrollController.position.pixels <
+            _postsScrollController.position.maxScrollExtent - 200 &&
+        !_isLoadingMorePosts &&
+        _hasMorePosts) {
+      _loadMorePosts();
+    }
+  }
+
+  Future<void> _refreshPosts() async {
+    setState(() {
+      _isLoadingPosts = true;
+      _hasMorePosts = true;
+    });
+    await _loadPosts();
   }
 
   Future<void> _loadUserData() async {
@@ -68,6 +141,7 @@ class _SettingsPageState extends State<SettingsPage> {
         return;
       }
       _userId = user.$id;
+      await _loadPosts();
 
       final profile = await _authService.getUserProfile(user.$id);
       var proactiveFrequency = 'none';
@@ -169,7 +243,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   // Ethereal Drift Profile layout (1:1 mockup, adapted to "my settings"):
   // full-bleed hero photo with floating name/location, edit/camera actions,
-  // about me, my vibe bento, interests chips, settings group as glass cards.
+  // about me, posts grid, settings group as glass cards.
   Widget _buildDrift(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -178,6 +252,7 @@ class _SettingsPageState extends State<SettingsPage> {
         child: _isLoading
             ? const Center(child: TypingIndicator(label: '正在讀取你的設定'))
             : ListView(
+                controller: _postsScrollController,
                 padding: const EdgeInsets.only(bottom: 108),
                 children: [
                   _buildDriftHero(context),
@@ -191,7 +266,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       children: [
                         _buildDriftAbout(context),
                         const SizedBox(height: kDriftSectionMargin),
-                        _buildDriftVibe(context),
+                        _buildPostsSection(context),
                       ],
                     ),
                   ),
@@ -361,7 +436,8 @@ class _SettingsPageState extends State<SettingsPage> {
               children: [
                 Text(
                   name,
-                  style: TextStyle(color: DreamyColors.textPrimaryColor(context),
+                  style: TextStyle(
+                    color: DreamyColors.textPrimaryColor(context),
                     fontSize: 20,
                     fontWeight: FontWeight.w700,
                     letterSpacing: -0.02,
@@ -378,7 +454,8 @@ class _SettingsPageState extends State<SettingsPage> {
                     const SizedBox(width: 4),
                     Text(
                       region,
-                      style: TextStyle(color: DreamyColors.textSubColor(context),
+                      style: TextStyle(
+                        color: DreamyColors.textSubColor(context),
                         fontSize: 13,
                       ),
                     ),
@@ -450,7 +527,8 @@ class _SettingsPageState extends State<SettingsPage> {
           (userinfo != null && userinfo.isNotEmpty)
               ? userinfo
               : '再寫一點只有懂你的人才會懂的事。',
-          style: TextStyle(color: DreamyColors.textPrimaryColor(context),
+          style: TextStyle(
+            color: DreamyColors.textPrimaryColor(context),
             fontSize: 15,
             height: 1.55,
           ),
@@ -459,61 +537,155 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _buildDriftVibe(BuildContext context) {
+  Future<void> _openCreatePost() async {
+    final name = (_userData?['name']?.toString().isNotEmpty == true
+        ? _userData!['name'].toString()
+        : '還沒命名的你');
+    final photoId = _getPhotoId();
+    final published = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (context) => CreatePostPage(
+          userId: _userId ?? '',
+          userName: name,
+          userPhotoId: photoId,
+        ),
+      ),
+    );
+    if (published == true) await _refreshPosts();
+  }
+
+  Widget _buildPostsSection(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
-          'My Vibe',
-          style: TextStyle(
-            color: kDriftPrimary,
-            fontSize: 18,
-            fontWeight: FontWeight.w600,
-            letterSpacing: -0.01,
-          ),
-        ),
-        const SizedBox(height: kDriftStackGapMd),
-        GridView.count(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          crossAxisCount: 2,
-          mainAxisSpacing: 16,
-          crossAxisSpacing: 16,
-          childAspectRatio: 1.1,
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            _vibeTile(Icons.local_cafe_outlined, '深夜共鳴'),
-            _vibeTile(Icons.favorite_outline_rounded, 'AI 推薦'),
-            _vibeTile(
-              Icons.auto_awesome_outlined,
-              _frequencyLabel(_proactiveFrequency),
+            const Text(
+              '動態貼文',
+              style: TextStyle(
+                color: kDriftPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.01,
+              ),
             ),
-            _vibeTile(Icons.psychology_alt_outlined, 'AI 顧問'),
+            DriftGlassCircleButton(
+              onTap: _openCreatePost,
+              icon: Icons.add_rounded,
+              size: 34,
+              filled: true,
+              iconColor: DreamyColors.textPrimaryColor(context),
+            ),
           ],
         ),
+        const SizedBox(height: kDriftStackGapMd),
+        if (_isLoadingPosts)
+          const Center(
+            child: Padding(
+              padding: EdgeInsets.symmetric(vertical: 32),
+              child: SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          )
+        else if (_postsLoadError)
+          DreamyEmptyState(
+            icon: Icons.wifi_off_rounded,
+            title: '讀不到動態',
+            message: '點一下重新載入',
+            actionLabel: '重新載入',
+            onAction: _loadPosts,
+          )
+        else if (_posts.isEmpty)
+          const DreamyEmptyState(
+            icon: Icons.add_a_photo_outlined,
+            title: '還沒有發布任何動態',
+            message: '點擊上方 + 按鈕發布第一篇動態吧 ✨',
+          )
+        else
+          _buildPostsGrid(context),
       ],
     );
   }
 
-  Widget _vibeTile(IconData icon, String label) {
-    return DriftCard(
-      radius: kDriftRadiusLg,
-      padding: const EdgeInsets.all(16),
-      fill: DreamyColors.surface2(context),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(icon, color: kDriftPrimary, size: 28),
-          const SizedBox(height: 8),
-          Text(
-            label,
-            textAlign: TextAlign.center,
-            style: TextStyle(color: DreamyColors.textPrimaryColor(context),
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
+  Widget _buildPostsGrid(BuildContext context) {
+    return Column(
+      children: [
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 2,
+            childAspectRatio: 4 / 5,
+            crossAxisSpacing: 8,
+            mainAxisSpacing: 8,
+          ),
+          itemCount: _posts.length,
+          itemBuilder: (ctx, i) => _buildPostTile(context, _posts[i]),
+        ),
+        if (_isLoadingMorePosts)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 16),
+            child: Center(
+              child: SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
             ),
           ),
-        ],
+      ],
+    );
+  }
+
+  Widget _buildPostTile(BuildContext context, PostModel post) {
+    return GestureDetector(
+      onTap: () => _openPostDetail(post),
+      child: FutureBuilder<List<int>>(
+        future: _postService.getImageBytes(post.imageIds.first),
+        builder: (ctx, snap) {
+          if (snap.hasData) {
+            return ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Image.memory(
+                Uint8List.fromList(snap.data!),
+                fit: BoxFit.cover,
+                width: double.infinity,
+                height: double.infinity,
+              ),
+            );
+          }
+          return Container(
+            decoration: BoxDecoration(
+              color: DreamyColors.surface2(context),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: const Center(
+              child: SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          );
+        },
       ),
+    );
+  }
+
+  Future<void> _openPostDetail(PostModel post) async {
+    await showPostDetailModal(
+      context,
+      post: post,
+      isOwner: true,
+      onDeleted: () {
+        setState(() => _posts.removeWhere((p) => p.id == post.id));
+      },
+      postService: _postService,
     );
   }
 
@@ -804,6 +976,8 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void dispose() {
     _matchmakingService.dispose();
+    _postsScrollController.removeListener(_onPostsScroll);
+    _postsScrollController.dispose();
     super.dispose();
   }
 }
@@ -1099,14 +1273,10 @@ class ThemeSelectionPage extends StatelessWidget {
                 padding: const EdgeInsets.only(bottom: 14),
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 260),
-                  curve: DreamyColors.isPixelSnes(context)
-                      ? Curves.linear
-                      : Curves.easeOutCubic,
+                  curve: Curves.easeOutCubic,
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(
-                      DreamyColors.isPixelSnes(context) ? 0 : 28,
-                    ),
-                    boxShadow: isSelected && !DreamyColors.isPixelSnes(context)
+                    borderRadius: BorderRadius.circular(28),
+                    boxShadow: isSelected
                         ? [
                             BoxShadow(
                               color: Colors.black.withValues(alpha: 0.08),
@@ -1126,9 +1296,7 @@ class ThemeSelectionPage extends StatelessWidget {
                           : Theme.of(
                               context,
                             ).colorScheme.onSurface.withValues(alpha: 0.12),
-                      width: DreamyColors.isPixelSnes(context)
-                          ? 2
-                          : (isSelected ? 1.6 : 1),
+                      width: isSelected ? 1.6 : 1,
                     ),
                     onTap: () => themeProvider.setTheme(type),
                     child: Row(
@@ -1137,15 +1305,7 @@ class ThemeSelectionPage extends StatelessWidget {
                           width: 96,
                           height: 74,
                           decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(
-                              DreamyColors.isPixelSnes(context) ? 0 : 20,
-                            ),
-                            border: DreamyColors.isPixelSnes(context)
-                                ? Border.all(
-                                    color: DreamyColors.border(context),
-                                    width: 2,
-                                  )
-                                : null,
+                            borderRadius: BorderRadius.circular(20),
                             color: Theme.of(context).colorScheme.surface,
                           ),
                           child: Icon(
@@ -1199,8 +1359,6 @@ class ThemeSelectionPage extends StatelessWidget {
         return '深藍黑底、藍色重點與 GitHub 風格細框線。';
       case ThemeType.retroAyue:
         return '米白點陣、蜜桃描邊與像素復古字體。';
-      case ThemeType.pixelSnes:
-        return '16-bit 像素風：奶茶橘色盤、0 圓角、2px 硬邊框與點陣字體。';
       case ThemeType.etherealDrift:
         return '天空藍 Glassmorphism、Plus Jakarta Sans、pill 形狀與 tonal diffusion 層次。';
     }
@@ -1292,7 +1450,8 @@ class DriftSettingsPage extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
                 child: Column(
                   children: [
-                                      _driftTile(context,
+                    _driftTile(
+                      context,
                       icon: Icons.person_outline_rounded,
                       title: '編輯個人資料',
                       subtitle: '讓 AI 看見更立體的你',
@@ -1312,7 +1471,8 @@ class DriftSettingsPage extends StatelessWidget {
                       ),
                     ),
                     _driftDivider(context),
-                      _driftTile(context,
+                    _driftTile(
+                      context,
                       icon: Icons.notifications_active_outlined,
                       title: 'AI 主動關心',
                       subtitle:
@@ -1330,7 +1490,9 @@ class DriftSettingsPage extends StatelessWidget {
                               child: DropdownButton<String>(
                                 value: proactiveFrequency,
                                 dropdownColor: DreamyColors.surface2(context),
-                                style: TextStyle(color: DreamyColors.textPrimaryColor(context)),
+                                style: TextStyle(
+                                  color: DreamyColors.textPrimaryColor(context),
+                                ),
                                 items: const [
                                   DropdownMenuItem(
                                     value: 'none',
@@ -1357,7 +1519,8 @@ class DriftSettingsPage extends StatelessWidget {
                             ),
                     ),
                     _driftDivider(context),
-                      _driftTile(context,
+                    _driftTile(
+                      context,
                       icon: Icons.blur_on_outlined,
                       title: '流體玻璃導覽列',
                       subtitle: '啟用毛玻璃背景與果凍滑動效果',
@@ -1370,7 +1533,8 @@ class DriftSettingsPage extends StatelessWidget {
                       ),
                     ),
                     _driftDivider(context),
-                      _driftTile(context,
+                    _driftTile(
+                      context,
                       icon: Icons.palette_outlined,
                       title: '選擇主題',
                       subtitle: '切換不同的深夜氛圍',
@@ -1386,7 +1550,8 @@ class DriftSettingsPage extends StatelessWidget {
                       ),
                     ),
                     _driftDivider(context),
-                      _driftTile(context,
+                    _driftTile(
+                      context,
                       icon: Icons.dark_mode_outlined,
                       title: '深色模式',
                       subtitle: themeProvider.otterDarkMode
@@ -1401,7 +1566,8 @@ class DriftSettingsPage extends StatelessWidget {
                       ),
                     ),
                     _driftDivider(context),
-                      _driftTile(context,
+                    _driftTile(
+                      context,
                       icon: Icons.warning_amber_outlined,
                       title: '安全與隱私',
                       subtitle: '管理帳號與互動安全',
@@ -1412,7 +1578,8 @@ class DriftSettingsPage extends StatelessWidget {
                       onTap: () {},
                     ),
                     _driftDivider(context),
-                      _driftTile(context,
+                    _driftTile(
+                      context,
                       icon: Icons.help_outline_rounded,
                       title: '使用說明',
                       subtitle: '了解 AI 如何校準推薦',
@@ -1423,7 +1590,8 @@ class DriftSettingsPage extends StatelessWidget {
                       onTap: () {},
                     ),
                     _driftDivider(context),
-                      _driftTile(context,
+                    _driftTile(
+                      context,
                       icon: Icons.info_outline_rounded,
                       title: '關於 App',
                       subtitle: 'AI 深夜配對',
@@ -1490,7 +1658,8 @@ class DriftSettingsPage extends StatelessWidget {
                 children: [
                   Text(
                     title,
-                    style: TextStyle(color: DreamyColors.textPrimaryColor(context),
+                    style: TextStyle(
+                      color: DreamyColors.textPrimaryColor(context),
                       fontSize: 13.5,
                       fontWeight: FontWeight.w700,
                     ),
@@ -1498,7 +1667,8 @@ class DriftSettingsPage extends StatelessWidget {
                   const SizedBox(height: 2),
                   Text(
                     subtitle,
-                    style: TextStyle(color: DreamyColors.textSubColor(context),
+                    style: TextStyle(
+                      color: DreamyColors.textSubColor(context),
                       fontSize: 11.5,
                     ),
                   ),
