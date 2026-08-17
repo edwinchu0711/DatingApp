@@ -10,9 +10,13 @@ class AppwriteConfig {
   static const String chatCollectionId = 'chat_messages';
 
   static const String bucketId = 'profile_photos';
+  static const String chatAttachmentsBucketId = '69c77a4800264a720b8a';
 
   static const String postsCollectionId = 'user_posts';
   static const String postsBucketId = 'post_photos';
+
+  /// Appwrite Messaging FCM provider id (console → Messaging → Providers).
+  static const String fcmProviderId = '6a81bf000036a6eaf5e0';
 
   static Client getClient() {
     Client client = Client();

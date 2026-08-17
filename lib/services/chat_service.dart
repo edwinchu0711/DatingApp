@@ -5,6 +5,7 @@ import 'package:appwrite/models.dart' as models;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import '../models/chat_media.dart';
 import 'appwrite_config.dart';
 
 class ChatMessage {
@@ -16,6 +17,11 @@ class ChatMessage {
   final DateTime timestamp;
   final bool isPending;
   final bool isFailed;
+  final String riskLevel;
+  final String riskDelivery;
+  final String messageType;
+  final Map<String, dynamic> metadata;
+  final ChatMedia? media;
 
   ChatMessage({
     required this.id,
@@ -26,6 +32,11 @@ class ChatMessage {
     required this.timestamp,
     this.isPending = false,
     this.isFailed = false,
+    this.riskLevel = 'safe',
+    this.riskDelivery = 'delivered',
+    this.messageType = 'text',
+    this.metadata = const <String, dynamic>{},
+    this.media,
   });
 
   ChatMessage copyWith({
@@ -33,6 +44,8 @@ class ChatMessage {
     String? content,
     bool? isPending,
     bool? isFailed,
+    String? riskLevel,
+    String? riskDelivery,
   }) {
     return ChatMessage(
       id: id ?? this.id,
@@ -43,6 +56,11 @@ class ChatMessage {
       timestamp: timestamp,
       isPending: isPending ?? this.isPending,
       isFailed: isFailed ?? this.isFailed,
+      riskLevel: riskLevel ?? this.riskLevel,
+      riskDelivery: riskDelivery ?? this.riskDelivery,
+      messageType: messageType,
+      metadata: metadata,
+      media: media,
     );
   }
 
@@ -53,18 +71,38 @@ class ChatMessage {
   }) {
     final senderId = json['sender_id']?.toString() ?? '';
     final rawTimestamp = json['timestamp'];
+    final rawMetadata = json['metadata'];
+    final metadata = rawMetadata is Map
+        ? Map<String, dynamic>.from(rawMetadata)
+        : const <String, dynamic>{};
+    final risk = metadata['risk'] is Map
+        ? Map<String, dynamic>.from(metadata['risk'] as Map)
+        : const <String, dynamic>{};
     final timestamp = rawTimestamp is num
         ? DateTime.fromMillisecondsSinceEpoch((rawTimestamp * 1000).round())
         : DateTime.tryParse(rawTimestamp?.toString() ?? '') ?? DateTime.now();
+    final messageType = json['message_type']?.toString() ?? 'text';
 
     return ChatMessage(
-      id: json['id']?.toString() ??
+      id:
+          json['message_id']?.toString() ??
+          json['_id']?.toString() ??
+          json['id']?.toString() ??
           '${json['room_id']}_${senderId}_${timestamp.microsecondsSinceEpoch}',
       senderId: senderId,
       receiverId: senderId == currentUserId ? contactId : currentUserId,
       roomId: json['room_id']?.toString() ?? '',
       content: json['content']?.toString() ?? '',
       timestamp: timestamp,
+      riskLevel:
+          risk['level']?.toString() ?? json['risk_level']?.toString() ?? 'safe',
+      riskDelivery: risk['delivery']?.toString() ?? 'delivered',
+      messageType: messageType,
+      metadata: metadata,
+      media: ChatMedia.fromMessage(
+        messageType: messageType,
+        metadata: rawMetadata,
+      ),
     );
   }
 
@@ -74,6 +112,8 @@ class ChatMessage {
     required String roomId,
     required String content,
     String? id,
+    String riskLevel = 'safe',
+    String riskDelivery = 'delivered',
   }) {
     return ChatMessage(
       id: id ?? 'local_${DateTime.now().microsecondsSinceEpoch}',
@@ -82,6 +122,85 @@ class ChatMessage {
       roomId: roomId,
       content: content,
       timestamp: DateTime.now(),
+      riskLevel: riskLevel,
+      riskDelivery: riskDelivery,
+    );
+  }
+
+  factory ChatMessage.image({
+    required String senderId,
+    required String receiverId,
+    required String roomId,
+    required String fileId,
+    String? id,
+    String? localPath,
+  }) {
+    return ChatMessage(
+      id: id ?? 'local_${DateTime.now().microsecondsSinceEpoch}',
+      senderId: senderId,
+      receiverId: receiverId,
+      roomId: roomId,
+      content: '',
+      timestamp: DateTime.now(),
+      messageType: 'image',
+      metadata: <String, dynamic>{'file_id': fileId},
+      media: localPath != null && localPath.isNotEmpty
+          ? ChatMedia(uri: Uri.file(localPath), altText: '聊天圖片')
+          : ChatMedia.fromMessage(
+              messageType: 'image',
+              metadata: <String, dynamic>{'file_id': fileId},
+            ),
+    );
+  }
+
+  factory ChatMessage.fromRealtimeEvent(
+    Map<String, dynamic> payload, {
+    required String currentUserId,
+    required String contactId,
+  }) {
+    final senderId = payload['sender_id']?.toString() ?? '';
+    final rawTimestamp = payload['timestamp'];
+    final rawMetadata = payload['metadata'];
+    Map<String, dynamic> metadata = const <String, dynamic>{};
+    if (rawMetadata is Map) {
+      metadata = Map<String, dynamic>.from(rawMetadata);
+    } else if (rawMetadata is String && rawMetadata.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawMetadata);
+        if (decoded is Map) metadata = Map<String, dynamic>.from(decoded);
+      } catch (_) {
+        // Ignore malformed metadata; fall back to empty.
+      }
+    }
+    final risk = metadata['risk'] is Map
+        ? Map<String, dynamic>.from(metadata['risk'] as Map)
+        : const <String, dynamic>{};
+    final timestamp = rawTimestamp is num
+        ? DateTime.fromMillisecondsSinceEpoch((rawTimestamp * 1000).round())
+        : DateTime.tryParse(rawTimestamp?.toString() ?? '') ?? DateTime.now();
+    final messageType = payload['message_type']?.toString() ?? 'text';
+
+    return ChatMessage(
+      id:
+          payload['\$id']?.toString() ??
+          payload['message_id']?.toString() ??
+          '${payload['room_id']}_${senderId}_${timestamp.microsecondsSinceEpoch}',
+      senderId: senderId,
+      receiverId: senderId == currentUserId ? contactId : currentUserId,
+      roomId: payload['room_id']?.toString() ?? '',
+      content: payload['content']?.toString() ?? '',
+      timestamp: timestamp,
+      riskLevel:
+          risk['level']?.toString() ??
+          payload['risk_level']?.toString() ??
+          'safe',
+      riskDelivery: risk['delivery']?.toString() ?? 'delivered',
+      messageType: messageType,
+      metadata: metadata,
+      media: ChatMedia.fromMessage(
+        messageType: messageType,
+        metadata: rawMetadata,
+      ),
     );
   }
 }
@@ -92,8 +211,8 @@ class ChatService {
     defaultValue: '',
   );
 
-  final Databases _databases = Databases(AppwriteConfig.getClient());
-  final Realtime _realtime = Realtime(AppwriteConfig.getClient());
+  late final Databases _databases = Databases(AppwriteConfig.getClient());
+  late final Realtime _realtime = Realtime(AppwriteConfig.getClient());
   final http.Client _client;
 
   ChatService({http.Client? client}) : _client = client ?? http.Client();
@@ -115,10 +234,7 @@ class ChatService {
       final response = await _databases.listDocuments(
         databaseId: AppwriteConfig.databaseId,
         collectionId: AppwriteConfig.collectionId,
-        queries: [
-          Query.notEqual('\$id', currentUserId),
-          Query.limit(50),
-        ],
+        queries: [Query.notEqual('\$id', currentUserId), Query.limit(50)],
       );
       return response.documents;
     } catch (e) {
@@ -132,11 +248,12 @@ class ChatService {
     required String contactId,
   }) async {
     try {
-      final uri = Uri.parse('$_baseUrl/api/messages/$contactId')
-          .replace(queryParameters: {'user_id': currentUserId});
-      final response = await _client.get(uri).timeout(
-            const Duration(seconds: 45),
-          );
+      final uri = Uri.parse(
+        '$_baseUrl/api/messages/$contactId',
+      ).replace(queryParameters: {'user_id': currentUserId});
+      final response = await _client
+          .get(uri)
+          .timeout(const Duration(seconds: 45));
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw Exception('Failed to load messages (${response.statusCode})');
       }
@@ -144,7 +261,7 @@ class ChatService {
           jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
       final rawMessages = json['messages'];
       if (rawMessages is! List) return [];
-      return rawMessages
+      final messages = rawMessages
           .whereType<Map<String, dynamic>>()
           .map(
             (item) => ChatMessage.fromApiJson(
@@ -153,9 +270,9 @@ class ChatService {
               contactId: contactId,
             ),
           )
-          .toList()
-          .reversed
           .toList();
+      messages.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+      return messages;
     } catch (e) {
       debugPrint('getMessages Error: $e');
       rethrow;
@@ -166,9 +283,11 @@ class ChatService {
     required String senderId,
     required String receiverId,
     required String content,
+    required String clientMessageId,
+    String? fileId,
   }) async {
     final roomId = getRoomId(senderId, receiverId);
-    final localId = 'local_${DateTime.now().microsecondsSinceEpoch}';
+    final localId = clientMessageId;
     try {
       final response = await _client
           .post(
@@ -178,6 +297,8 @@ class ChatService {
               'user_id': senderId,
               'contact_id': receiverId,
               'message': content,
+              'client_message_id': clientMessageId,
+              if (fileId != null && fileId.isNotEmpty) 'file_id': fileId,
             }),
           )
           .timeout(const Duration(seconds: 45));
@@ -187,14 +308,42 @@ class ChatService {
       final body = response.body.isEmpty
           ? <String, dynamic>{}
           : jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      final rawRisk = body['risk_assessment'];
+      final risk = rawRisk is Map
+          ? Map<String, dynamic>.from(rawRisk)
+          : const <String, dynamic>{};
+      final riskLevel = risk['level']?.toString() ?? 'safe';
+      final riskDelivery = risk['delivery']?.toString() ?? 'delivered';
       if (body['is_blocked'] == true) {
-        return ChatMessage.local(
+        final blocked = fileId != null && fileId.isNotEmpty
+            ? ChatMessage.image(
+                senderId: senderId,
+                receiverId: receiverId,
+                roomId: roomId,
+                fileId: fileId,
+                id: localId,
+              )
+            : ChatMessage.local(
+                senderId: senderId,
+                receiverId: receiverId,
+                roomId: roomId,
+                content: content,
+                id: localId,
+              );
+        return blocked.copyWith(
+          isFailed: true,
+          riskLevel: riskLevel,
+          riskDelivery: riskDelivery,
+        );
+      }
+      if (fileId != null && fileId.isNotEmpty) {
+        return ChatMessage.image(
           senderId: senderId,
           receiverId: receiverId,
           roomId: roomId,
-          content: content,
+          fileId: fileId,
           id: localId,
-        ).copyWith(isFailed: true);
+        );
       }
       return ChatMessage.local(
         senderId: senderId,
@@ -202,6 +351,8 @@ class ChatService {
         roomId: roomId,
         content: content,
         id: localId,
+        riskLevel: riskLevel,
+        riskDelivery: riskDelivery,
       );
     } catch (e) {
       debugPrint('sendMessage Error: $e');
@@ -209,9 +360,56 @@ class ChatService {
     }
   }
 
-  RealtimeSubscription subscribeToMessages() {
-    return _realtime.subscribe([
-      'databases.${AppwriteConfig.databaseId}.collections.${AppwriteConfig.chatCollectionId}.documents',
-    ]);
+  RealtimeSubscription? subscribeToMessages() {
+    try {
+      return _realtime.subscribe([
+        'databases.${AppwriteConfig.databaseId}.collections.${AppwriteConfig.chatCollectionId}.documents',
+      ]);
+    } catch (e) {
+      debugPrint('Realtime subscribe exception: $e');
+      return null;
+    }
   }
+
+  late final Storage _storage = Storage(AppwriteConfig.getClient());
+
+  Future<String> uploadChatImage(
+    Uint8List bytes, {
+    String filename = 'chat_image.jpg',
+  }) async {
+    try {
+      final file = await _storage.createFile(
+        bucketId: AppwriteConfig.chatAttachmentsBucketId,
+        fileId: ID.unique(),
+        file: InputFile.fromBytes(bytes: bytes, filename: filename),
+      );
+      return file.$id;
+    } catch (e) {
+      debugPrint('uploadChatImage Error: $e');
+      rethrow;
+    }
+  }
+}
+
+List<ChatMessage> reconcileChatMessages(
+  List<ChatMessage> current,
+  List<ChatMessage> server,
+) {
+  final remainingLocal = current.where((message) {
+    if (!message.id.startsWith('local_')) return false;
+    if (message.isFailed) return true;
+    return !server.any(
+      (remote) =>
+          remote.senderId == message.senderId &&
+          remote.content.trim() == message.content.trim() &&
+          remote.timestamp.difference(message.timestamp).abs() <
+              const Duration(minutes: 2),
+    );
+  });
+
+  final merged = <ChatMessage>[...remainingLocal, ...server];
+  final seenIds = <String>{};
+  merged.removeWhere((message) => !seenIds.add(message.id));
+  merged.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+  return merged;
 }

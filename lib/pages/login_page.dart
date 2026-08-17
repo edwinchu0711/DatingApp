@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:appwrite/appwrite.dart';
 import 'package:flutter/material.dart';
 
 import '../services/appwrite_config.dart';
 import '../services/auth_service.dart';
+import '../services/push_notification_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import 'main_page.dart';
@@ -50,6 +53,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
         _emailController.text.trim(),
         _passwordController.text,
       );
+      unawaited(PushNotificationService.instance.registerCurrentUser());
       if (mounted) await _navigateAfterLogin();
     } catch (e) {
       if (mounted) _showSnack('登入失敗：$e');
@@ -65,6 +69,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
       await _authService.signInWithGoogle();
       final isLoggedIn = await _authService.isLoggedIn;
       if (!isLoggedIn || !mounted) return;
+      unawaited(PushNotificationService.instance.registerCurrentUser());
       final user = await _authService.getCurrentUser();
       if (user == null || !mounted) return;
       try {

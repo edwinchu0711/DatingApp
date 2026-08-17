@@ -2,13 +2,21 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui';
 
+import 'package:appwrite/appwrite.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../services/auth_service.dart';
+import '../services/chat_image_cache.dart';
 import '../services/chat_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
+import '../widgets/chat_gif_content.dart';
+import '../widgets/chat_image_content.dart';
+import '../widgets/chat_image_picker_sheet.dart';
 import '../widgets/custom_widgets.dart';
+import '../widgets/relationship_date_coordination_card.dart';
+import 'ayue_calendar_page.dart';
 import 'mediator_private_chat_page.dart';
 import 'public_profile_page.dart';
 
@@ -38,13 +46,16 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
   final TextEditingController _messageController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
-  final GlobalKey<AnimatedListState> _listKey = GlobalKey<AnimatedListState>();
-
+  final FocusNode _messageFocusNode = FocusNode();
   List<ChatMessage> _messages = [];
   bool _isLoading = true;
+  bool _userScrolledAway = false;
   Timer? _pollingTimer;
   Timer? _mediatorUnreadTimer;
   bool _hasMediatorUnread = false;
+  bool _isSendingImage = false;
+  bool _showImagePicker = false;
+  RealtimeSubscription? _realtimeSubscription;
   Future<List<int>>? _otherAvatarFuture;
 
   @override
@@ -57,9 +68,41 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
       );
     }
     _hasMediatorUnread = widget.mediatorUnreadCount > 0;
+    _scrollController.addListener(_onScrollChanged);
     _loadMessages();
     _startPolling();
     _startMediatorUnreadPolling();
+  }
+
+  void _onScrollChanged() {
+    if (!_scrollController.hasClients) return;
+    final current = _scrollController.offset;
+    if (current > 40) {
+      _userScrolledAway = true;
+    } else if (_userScrolledAway && current < 10) {
+      _userScrolledAway = false;
+    }
+  }
+
+  bool _onScrollNotification(ScrollNotification notification) {
+    if (notification is ScrollStartNotification &&
+        notification.dragDetails != null) {
+      _userScrolledAway = true;
+    }
+    return false;
+  }
+
+  void _scrollToBottomIfNear() {
+    if (!_scrollController.hasClients) return;
+    if (_userScrolledAway) return;
+    final current = _scrollController.offset;
+    if (current < 200) {
+      _scrollController.animateTo(
+        0.0,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOut,
+      );
+    }
   }
 
   Future<void> _loadMessages() async {
@@ -69,70 +112,44 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         contactId: widget.otherUserId,
       );
       if (!mounted) return;
-      if (_messages.isEmpty) {
-        setState(() {
-          _messages = messages;
-          _isLoading = false;
-        });
-        return;
+      final reconciled = reconcileChatMessages(_messages, messages);
+      final changed = _isLoading || !_sameMessages(_messages, reconciled);
+      if (!changed) return;
+      if (_isLoading) {
+        await _prefetchRemoteImages(reconciled);
+        if (!mounted) return;
       }
-
-      final pendingLocal = _messages.where((m) => m.isPending).toList();
-      if (pendingLocal.isEmpty) {
-        if (_messages.first.id != messages.first.id) {
-          var newCount = 0;
-          for (final message in messages) {
-            if (message.id == _messages.first.id) break;
-            newCount++;
-          }
-          if (newCount > 0 && newCount < messages.length) {
-            for (var i = newCount - 1; i >= 0; i--) {
-              _messages.insert(0, messages[i]);
-              _listKey.currentState?.insertItem(
-                0,
-                duration: const Duration(milliseconds: 300),
-              );
-            }
-          } else {
-            setState(() {
-              _messages = messages;
-              _isLoading = false;
-            });
-          }
-        }
-        return;
-      }
-
-      // Pending messages exist: detect which ones the server has confirmed
-      // by matching senderId + content (ids differ between local and server).
-      final serverSentContents = messages
-          .where((m) => m.senderId == widget.currentUserId)
-          .map((m) => m.content.trim())
-          .toSet();
-      final stillPending = pendingLocal
-          .where((m) => !serverSentContents.contains(m.content.trim()))
-          .toList();
-
-      // Remove confirmed pending locals from _messages; then prepend any
-      // server messages we don't already know by id.
-      final nonPending = _messages.where((m) => !m.isPending).toList();
-      final knownIds = nonPending.map((m) => m.id).toSet();
-      final toPrepend = messages
-          .where((m) => !knownIds.contains(m.id))
-          .toList();
       setState(() {
-        _messages = [...stillPending, ...toPrepend, ...nonPending];
+        _messages = reconciled;
         _isLoading = false;
       });
-      for (var i = 0; i < toPrepend.length; i++) {
-        _listKey.currentState?.insertItem(
-          stillPending.length + i,
-          duration: const Duration(milliseconds: 300),
-        );
-      }
+      _scrollToBottomIfNear();
     } catch (e) {
       debugPrint('Error loading messages: $e');
       if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _prefetchRemoteImages(List<ChatMessage> messages) async {
+    final cache = ChatImageCacheService();
+    final fileIds = <String>{
+      for (final message in messages)
+        if (message.media?.appwriteFileId != null &&
+            message.media!.appwriteFileId!.isNotEmpty)
+          message.media!.appwriteFileId!,
+    };
+    if (fileIds.isEmpty) return;
+    try {
+      await Future.wait(
+        fileIds.map(
+          (id) => cache.prefetch(id).catchError((_) {}),
+        ),
+      ).timeout(
+        const Duration(seconds: 4),
+        onTimeout: () => <void>[],
+      );
+    } catch (_) {
+      // Never block showing the chat on image prefetch failures.
     }
   }
 
@@ -187,11 +204,8 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
 
     setState(() {
       _messages.insert(0, localMsg);
+      _userScrolledAway = false;
     });
-    _listKey.currentState?.insertItem(
-      0,
-      duration: const Duration(milliseconds: 300),
-    );
     _scrollController.animateTo(
       0.0,
       duration: const Duration(milliseconds: 300),
@@ -203,6 +217,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         senderId: widget.currentUserId,
         receiverId: widget.otherUserId,
         content: text,
+        clientMessageId: localMsg.id,
       );
 
       if (!mounted) return;
@@ -213,20 +228,37 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
             _messages[idx] = _messages[idx].copyWith(
               isPending: false,
               isFailed: true,
+              riskLevel: result.riskLevel,
+              riskDelivery: result.riskDelivery,
             );
           });
         }
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('訊息因安全考量未送出')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result.riskLevel == 'unavailable'
+                  ? '安全檢查暫時無法完成，訊息未送出'
+                  : '訊息因安全考量未送出',
+            ),
+          ),
+        );
         return;
       }
 
       final idx = _messages.indexWhere((m) => m.id == localMsg.id);
       if (idx >= 0) {
         setState(() {
-          _messages[idx] = _messages[idx].copyWith(isPending: false);
+          _messages[idx] = _messages[idx].copyWith(
+            isPending: false,
+            riskLevel: result.riskLevel,
+            riskDelivery: result.riskDelivery,
+          );
         });
+      }
+      if ({'warning', 'restricted'}.contains(result.riskLevel) && mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('這則訊息已送出，安全系統建議留意對方的界線。')));
       }
     } catch (e) {
       debugPrint('Failed to send: $e');
@@ -243,6 +275,106 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('訊息送不出去：$e')));
+    }
+  }
+
+  void _toggleImagePicker() {
+    if (_isSendingImage) return;
+    if (!_showImagePicker) {
+      FocusScope.of(context).unfocus();
+    }
+    setState(() {
+      _showImagePicker = !_showImagePicker;
+    });
+  }
+
+  Future<void> _onImagePickedFromInline(XFile picked) async {
+    setState(() {
+      _showImagePicker = false;
+    });
+    await _uploadAndSendImage(picked);
+  }
+
+  Future<void> _uploadAndSendImage(XFile picked) async {
+    if (_isSendingImage) return;
+    setState(() => _isSendingImage = true);
+    late final ChatMessage localMsg;
+    try {
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return;
+
+      localMsg = ChatMessage.image(
+        senderId: widget.currentUserId,
+        receiverId: widget.otherUserId,
+        roomId: _chatService.getRoomId(widget.currentUserId, widget.otherUserId),
+        fileId: '',
+        localPath: picked.path,
+      ).copyWith(isPending: true);
+
+      setState(() {
+        _messages.insert(0, localMsg);
+        _userScrolledAway = false;
+      });
+      _scrollController.animateTo(
+        0.0,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOut,
+      );
+
+      final fileId = await _chatService.uploadChatImage(
+        bytes,
+        filename: picked.name.isNotEmpty
+            ? picked.name
+            : 'chat_${DateTime.now().millisecondsSinceEpoch}.jpg',
+      );
+      if (!mounted) return;
+      final result = await _chatService.sendMessage(
+        senderId: widget.currentUserId,
+        receiverId: widget.otherUserId,
+        content: '',
+        clientMessageId: localMsg.id,
+        fileId: fileId,
+      );
+      if (!mounted) return;
+      final idx = _messages.indexWhere((m) => m.id == localMsg.id);
+      if (result.isFailed) {
+        if (idx >= 0) {
+          setState(() {
+            _messages[idx] = _messages[idx].copyWith(
+              isPending: false,
+              isFailed: true,
+              riskLevel: result.riskLevel,
+              riskDelivery: result.riskDelivery,
+            );
+          });
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('圖片因安全考量未送出')),
+        );
+        return;
+      }
+      if (idx >= 0) {
+        setState(() {
+          _messages[idx] = _messages[idx].copyWith(isPending: false);
+        });
+      }
+    } catch (e) {
+      debugPrint('Failed to send image: $e');
+      if (!mounted) return;
+      final idx = _messages.indexWhere((m) => m.id == localMsg.id);
+      if (idx >= 0) {
+        setState(() {
+          _messages[idx] = _messages[idx].copyWith(
+            isPending: false,
+            isFailed: true,
+          );
+        });
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('圖片送不出去：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _isSendingImage = false);
     }
   }
 
@@ -311,43 +443,58 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                         ),
                       ),
                     )
-                  : AnimatedList(
-                      key: _listKey,
-                      controller: _scrollController,
-                      reverse: true,
-                      padding: EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: isDrift ? 10 : 20,
+                  : NotificationListener<ScrollNotification>(
+                      onNotification: _onScrollNotification,
+                      child: ListView.builder(
+                        controller: _scrollController,
+                        reverse: true,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: isDrift ? 10 : 20,
+                        ),
+                        itemCount: _messages.length,
+                        itemBuilder: (context, index) {
+                          final msg = _messages[index];
+                          final isMe = msg.senderId == widget.currentUserId;
+                          final bool? isNextSameSender = index > 0
+                              ? (_messages[index - 1].senderId == msg.senderId)
+                              : null;
+                          return _buildChatBubble(
+                            msg,
+                            isMe,
+                            isNextSameSender: isNextSameSender,
+                            key: ValueKey(msg.id),
+                          );
+                        },
                       ),
-                      initialItemCount: _messages.length,
-                      itemBuilder: (context, index, animation) {
-                        final msg = _messages[index];
-                        final isMe = msg.senderId == widget.currentUserId;
-                        final bool? isNextSameSender = index > 0
-                            ? (_messages[index - 1].senderId == msg.senderId)
-                            : null;
-                        return SlideTransition(
-                          position: animation.drive(
-                            Tween(
-                              begin: const Offset(0, 0.16),
-                              end: Offset.zero,
-                            ).chain(CurveTween(curve: Curves.easeOutCubic)),
-                          ),
-                          child: FadeTransition(
-                            opacity: animation,
-                            child: _buildChatBubble(
-                              msg.content,
-                              isMe,
-                              isPending: msg.isPending,
-                              isFailed: msg.isFailed,
-                              isNextSameSender: isNextSameSender,
-                            ),
-                          ),
-                        );
-                      },
                     ),
             ),
             _buildBottomInputArea(),
+            AnimatedSize(
+              duration: const Duration(milliseconds: 250),
+              curve: Curves.easeInOut,
+              child: _showImagePicker
+                  ? Container(
+                      decoration: BoxDecoration(
+                        color: DreamyColors.surface(context),
+                        border: Border(
+                          top: BorderSide(
+                            color: DreamyColors.border(context).withValues(alpha: 0.5),
+                            width: 0.5,
+                          ),
+                        ),
+                      ),
+                      child: ChatImagePickerSheet(
+                        onImagePicked: _onImagePickedFromInline,
+                        onClose: () {
+                          setState(() {
+                            _showImagePicker = false;
+                          });
+                        },
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
           ],
         ),
       ),
@@ -492,12 +639,37 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   }
 
   Widget _buildChatBubble(
-    String text,
+    ChatMessage message,
     bool isMe, {
-    bool isPending = false,
-    bool isFailed = false,
     bool? isNextSameSender,
+    Key? key,
   }) {
+    final eventType = message.metadata['event_type']?.toString() ?? '';
+    if (message.messageType == 'mediator_card' &&
+        const {
+          'date_coordination_invite',
+          'date_coordination_form',
+          'date_coordination_success',
+          'date_coordination_cancelled',
+        }.contains(eventType)) {
+      final coordinationId =
+          message.metadata['coordination_id']?.toString() ?? message.id;
+      return RelationshipDateCoordinationCard(
+        key: ValueKey('date-coordination-$coordinationId'),
+        currentUserId: widget.currentUserId,
+        otherUserId: widget.otherUserId,
+        metadata: message.metadata,
+        description: message.content,
+        onChanged: _loadMessages,
+        onOpenCalendar: () => Navigator.push(
+          context,
+          _dreamRoute(AyueCalendarPage(userId: widget.currentUserId)),
+        ),
+      );
+    }
+    final text = message.content;
+    final isFailed = message.isFailed;
+    final riskLevel = message.riskLevel;
     final isDrift = DreamyColors.isEtherealDrift(context);
     final double bottomMargin = isNextSameSender == true
         ? (isDrift ? 4.0 : 6.0)
@@ -514,7 +686,113 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         : isMe
         ? DreamyColors.userBubbleText(context)
         : DreamyColors.aiBubbleText(context);
+    final isImage = message.media != null && message.messageType == 'image';
+    final timeStr = _formatMessageTime(message.timestamp);
+
+    final timeWidget = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      child: Text(
+        timeStr,
+        style: TextStyle(
+          color: DreamyColors.textSubColor(context).withValues(alpha: 0.7),
+          fontSize: 11,
+          fontWeight: FontWeight.w400,
+        ),
+      ),
+    );
+
+    Widget messageBody;
+    if (isImage) {
+      messageBody = ChatImageContent(
+        media: message.media!,
+        caption: text,
+        textColor: textColor,
+        isPending: message.isPending,
+      );
+    } else {
+      messageBody = Container(
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * 0.75,
+        ),
+        padding: EdgeInsets.symmetric(
+          horizontal: isDrift ? 12 : 16,
+          vertical: isDrift ? 7 : 12,
+        ),
+        decoration: BoxDecoration(
+          color: bubbleColor,
+          borderRadius: BorderRadius.only(
+            topLeft: const Radius.circular(18),
+            topRight: const Radius.circular(18),
+            bottomLeft: Radius.circular(isMe ? 18 : 4),
+            bottomRight: Radius.circular(isMe ? 4 : 18),
+          ),
+          border: Border.all(
+            color: isFailed
+                ? const Color(0xFFE53935).withValues(alpha: 0.5)
+                : DreamyColors.textPrimaryColor(context).withValues(
+                    alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
+                  ),
+            width: isFailed ? 1 : 0.5,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isMe ? 0.04 : 0.08),
+              blurRadius: isMe ? 0 : 4,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: message.media != null
+            ? ChatGifContent(
+                media: message.media!,
+                caption: text,
+                textColor: textColor,
+              )
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Flexible(
+                    child: MarkdownMessageText(
+                      text: text,
+                      color: textColor,
+                      fontSize: isDrift ? 15 : 16,
+                      height: isDrift ? 1.4 : 1.5,
+                      decoration: isFailed
+                          ? TextDecoration.lineThrough
+                          : null,
+                    ),
+                  ),
+                  if (isFailed) ...[
+                    const SizedBox(width: 6),
+                    Icon(
+                      Icons.error_outline_rounded,
+                      size: 14,
+                      color: const Color(
+                        0xFFE53935,
+                      ).withValues(alpha: 0.8),
+                    ),
+                  ] else if ({
+                    'warning',
+                    'restricted',
+                  }.contains(riskLevel)) ...[
+                    const SizedBox(width: 6),
+                    Tooltip(
+                      message: '已送出；安全系統建議留意互動界線',
+                      child: Icon(
+                        Icons.shield_outlined,
+                        size: 14,
+                        color: DreamyColors.textSubColor(context),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+      );
+    }
+
     return Padding(
+      key: key,
       padding: EdgeInsets.only(bottom: bottomMargin),
       child: Row(
         mainAxisAlignment: isMe
@@ -536,73 +814,39 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
               const SizedBox(width: 8),
             ],
           ],
+          if (isMe) timeWidget,
           Flexible(
-            child: Container(
-              constraints: BoxConstraints(
-                maxWidth: MediaQuery.of(context).size.width * 0.75,
-              ),
-              padding: EdgeInsets.symmetric(
-                horizontal: isDrift ? 12 : 16,
-                vertical: isDrift ? 7 : 12,
-              ),
-              decoration: BoxDecoration(
-                color: bubbleColor,
-                borderRadius: BorderRadius.only(
-                  topLeft: const Radius.circular(18),
-                  topRight: const Radius.circular(18),
-                  bottomLeft: Radius.circular(isMe ? 18 : 4),
-                  bottomRight: Radius.circular(isMe ? 4 : 18),
-                ),
-                border: Border.all(
-                  color: isFailed
-                      ? const Color(0xFFE53935).withValues(alpha: 0.5)
-                      : DreamyColors.textPrimaryColor(context).withValues(
-                          alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-                        ),
-                  width: isFailed ? 1 : 0.5,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(
-                      alpha: isMe ? 0.04 : 0.08,
-                    ),
-                    blurRadius: isMe ? 0 : 4,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Flexible(
-                    child: Text(
-                      text,
-                      style: TextStyle(
-                        color: textColor,
-                        fontSize: isDrift ? 15 : 16,
-                        height: isDrift ? 1.4 : 1.5,
-                        decoration: isFailed
-                            ? TextDecoration.lineThrough
-                            : null,
-                      ),
-                    ),
-                  ),
-                  if (isFailed) ...[
-                    const SizedBox(width: 6),
-                    Icon(
-                      Icons.error_outline_rounded,
-                      size: 14,
-                      color: const Color(0xFFE53935).withValues(alpha: 0.8),
-                    ),
-                  ],
-                ],
-              ),
-            ),
+            child: messageBody,
           ),
+          if (!isMe) timeWidget,
         ],
       ),
     );
+  }
+
+  String _formatMessageTime(DateTime dt) {
+    final hour = dt.hour.toString().padLeft(2, '0');
+    final minute = dt.minute.toString().padLeft(2, '0');
+    return '$hour:$minute';
+  }
+
+  bool _sameMessages(List<ChatMessage> left, List<ChatMessage> right) {
+    if (left.length != right.length) return false;
+    for (var i = 0; i < left.length; i++) {
+      final a = left[i];
+      final b = right[i];
+      if (a.id != b.id ||
+          a.content != b.content ||
+          a.isPending != b.isPending ||
+          a.isFailed != b.isFailed ||
+          a.riskLevel != b.riskLevel ||
+          a.messageType != b.messageType ||
+          a.metadata.toString() != b.metadata.toString() ||
+          a.media?.uri != b.media?.uri) {
+        return false;
+      }
+    }
+    return true;
   }
 
   Widget _buildAvatar(double size) {
@@ -651,9 +895,9 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
               : DreamyColors.surface2(context).withValues(alpha: 0.9),
           border: Border(
             top: BorderSide(
-              color: DreamyColors.textPrimaryColor(context).withValues(
-                alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-              ),
+              color: DreamyColors.textPrimaryColor(
+                context,
+              ).withValues(alpha: DreamyColors.isLight(context) ? 0.08 : 0.15),
               width: 0.5,
             ),
           ),
@@ -672,9 +916,31 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
             children: [
               Row(
                 children: [
+                  IconButton(
+                    tooltip: '傳送圖片',
+                    onPressed: _isSendingImage ? null : _toggleImagePicker,
+                    icon: Icon(
+                      _showImagePicker
+                          ? Icons.keyboard_hide_outlined
+                          : Icons.image_outlined,
+                    ),
+                    color: _showImagePicker
+                        ? DreamyColors.brand(context)
+                        : DreamyColors.textSubColor(context),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  const SizedBox(width: 4),
                   Expanded(
                     child: TextField(
                       controller: _messageController,
+                      focusNode: _messageFocusNode,
+                      onTap: () {
+                        if (_showImagePicker) {
+                          setState(() {
+                            _showImagePicker = false;
+                          });
+                        }
+                      },
                       minLines: 1,
                       maxLines: 5,
                       textInputAction: TextInputAction.send,
@@ -730,14 +996,15 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     );
   }
 
-
-
   @override
   void dispose() {
+    _realtimeSubscription?.close();
     _pollingTimer?.cancel();
     _mediatorUnreadTimer?.cancel();
     _matchmakingService.dispose();
     _messageController.dispose();
+    _messageFocusNode.dispose();
+    _scrollController.removeListener(_onScrollChanged);
     _scrollController.dispose();
     super.dispose();
   }

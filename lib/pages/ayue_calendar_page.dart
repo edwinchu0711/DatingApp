@@ -1,0 +1,814 @@
+import 'package:flutter/material.dart';
+
+import '../services/ayue_v3_api_service.dart';
+import '../widgets/custom_widgets.dart';
+
+class AyueCalendarPage extends StatefulWidget {
+  final String userId;
+
+  const AyueCalendarPage({super.key, required this.userId});
+
+  @override
+  State<AyueCalendarPage> createState() => _AyueCalendarPageState();
+}
+
+class _AyueCalendarPageState extends State<AyueCalendarPage> {
+  final AyueV3ApiService _service = AyueV3ApiService();
+  List<AyueCalendarEvent> _events = const [];
+  bool _loading = true;
+  bool _saving = false;
+  bool _mediatorAccess = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    if (mounted) setState(() => _loading = true);
+    final now = DateTime.now();
+    try {
+      final results = await Future.wait<dynamic>([
+        _service.getCalendarEvents(
+          userId: widget.userId,
+          from: now.subtract(const Duration(days: 1)),
+          to: now.add(const Duration(days: 90)),
+        ),
+        _service.getMediatorCalendarAccess(widget.userId),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _events = results[0] as List<AyueCalendarEvent>;
+        _mediatorAccess = results[1] as bool;
+      });
+    } catch (error) {
+      if (mounted) _showError(error.toString());
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _toggleMediatorAccess(bool enabled) async {
+    final previous = _mediatorAccess;
+    setState(() => _mediatorAccess = enabled);
+    try {
+      final saved = await _service.updateMediatorCalendarAccess(
+        userId: widget.userId,
+        enabled: enabled,
+      );
+      if (mounted) setState(() => _mediatorAccess = saved);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _mediatorAccess = previous);
+      _showError(error.toString());
+    }
+  }
+
+  Future<void> _createEvent() async {
+    final draft = await showDialog<_CalendarDraft>(
+      context: context,
+      builder: (context) => const _CalendarEditorDialog(),
+    );
+    if (draft == null || _saving) return;
+    setState(() => _saving = true);
+    try {
+      await _service.createCalendarEvent(
+        userId: widget.userId,
+        title: draft.title,
+        date: draft.date,
+        startTime: draft.startTime,
+        endTime: draft.endTime,
+        location: draft.location,
+        notes: draft.notes,
+      );
+      await _load();
+    } catch (error) {
+      if (mounted) _showError(error.toString());
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _cancelEvent(AyueCalendarEvent event) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text(
+          '取消行程？',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+        ),
+        content: Text(
+          '「${event.title}」取消後，會以目前 revision 送交後端確認。',
+          style: const TextStyle(fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              textStyle: const TextStyle(fontSize: 12.5),
+            ),
+            child: const Text('保留'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: FilledButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              textStyle: const TextStyle(fontSize: 12.5),
+            ),
+            child: const Text('取消行程'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await _service.cancelCalendarEvent(userId: widget.userId, event: event);
+      await _load();
+    } on AyueV3ApiException catch (error) {
+      if (error.statusCode == 409) await _load();
+      if (mounted) _showError(error.toString());
+    }
+  }
+
+  Future<void> _rescheduleEvent(AyueCalendarEvent event) async {
+    final draft = await showDialog<_CalendarDraft>(
+      context: context,
+      builder: (context) => _CalendarEditorDialog(event: event),
+    );
+    if (draft == null || _saving) return;
+    setState(() => _saving = true);
+    try {
+      await _service.rescheduleCalendarEvent(
+        userId: widget.userId,
+        event: event,
+        date: draft.date,
+        startTime: draft.startTime,
+        endTime: draft.endTime,
+        location: draft.location,
+        notes: draft.notes,
+      );
+      await _load();
+    } on AyueV3ApiException catch (error) {
+      if (error.statusCode == 409) await _load();
+      if (mounted) _showError(error.toString());
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _withdrawReschedule(AyueCalendarEvent event) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await _service.cancelCalendarReschedule(
+        userId: widget.userId,
+        event: event,
+      );
+      await _load();
+    } on AyueV3ApiException catch (error) {
+      if (error.statusCode == 409) await _load();
+      if (mounted) _showError(error.toString());
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  void _showError(String message) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('阿月行事曆'),
+        actions: [
+          IconButton(
+            onPressed: _loading ? null : _load,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _saving ? null : _createEvent,
+        icon: const Icon(Icons.add, size: 18),
+        label: const Text('新增行程', style: TextStyle(fontSize: 13)),
+      ),
+      body: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          children: [
+            GlassCard(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+              radius: 14,
+              child: SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                visualDensity: VisualDensity.compact,
+                title: Text(
+                  '允許阿月查看行事曆',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: DreamyColors.textPrimaryColor(context),
+                  ),
+                ),
+                subtitle: Text(
+                  '只由後端依權限提供必要的忙碌狀態。',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: DreamyColors.textSubColor(context),
+                  ),
+                ),
+                value: _mediatorAccess,
+                onChanged: _toggleMediatorAccess,
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (_loading)
+              const Padding(
+                padding: EdgeInsets.all(32),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_events.isEmpty)
+              GlassCard(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 24,
+                ),
+                radius: 14,
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.event_note_outlined,
+                        size: 28,
+                        color: DreamyColors.textSubColor(context),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '接下來 90 天還沒有行程。',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: DreamyColors.textSubColor(context),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              ..._events.map(
+                (event) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _CalendarEventCard(
+                    event: event,
+                    onReschedule:
+                        event.sourceType == 'date' &&
+                            event.status == 'confirmed'
+                        ? () => _rescheduleEvent(event)
+                        : null,
+                    onWithdraw:
+                        event.sourceType == 'date' &&
+                            event.status == 'pending_reconfirmation'
+                        ? () => _withdrawReschedule(event)
+                        : null,
+                    onCancel: event.status == 'cancelled'
+                        ? null
+                        : () => _cancelEvent(event),
+                  ),
+                ),
+              ),
+            const SizedBox(height: 80),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _service.dispose();
+    super.dispose();
+  }
+}
+
+class _CalendarEventCard extends StatelessWidget {
+  final AyueCalendarEvent event;
+  final VoidCallback? onCancel;
+  final VoidCallback? onReschedule;
+  final VoidCallback? onWithdraw;
+
+  const _CalendarEventCard({
+    required this.event,
+    this.onCancel,
+    this.onReschedule,
+    this.onWithdraw,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final start = event.startAt?.toLocal();
+    final end = event.endAt?.toLocal();
+    final isDate = event.sourceType == 'date';
+    final isLight = DreamyColors.isLight(context);
+
+    return GlassCard(
+      padding: const EdgeInsets.all(14),
+      radius: 14,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  event.title,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    color: DreamyColors.textPrimaryColor(context),
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 7,
+                  vertical: 2.5,
+                ),
+                decoration: BoxDecoration(
+                  color: isDate
+                      ? DreamyColors.brand(context).withValues(alpha: 0.15)
+                      : DreamyColors.textSubColor(
+                          context,
+                        ).withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: isDate
+                        ? DreamyColors.brand(context).withValues(alpha: 0.35)
+                        : DreamyColors.border(context),
+                    width: 0.8,
+                  ),
+                ),
+                child: Text(
+                  isDate ? '共同約會' : '個人行程',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: isDate
+                        ? (isLight
+                            ? const Color(0xFF8A5800)
+                            : DreamyColors.brand(context))
+                        : DreamyColors.textSubColor(context),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (start != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(
+                  Icons.access_time_rounded,
+                  size: 13.5,
+                  color: DreamyColors.textSubColor(context),
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  '${_dateLabel(start)} ${_timeLabel(start)}${end == null ? '' : '–${_timeLabel(end)}'}',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: DreamyColors.textPrimaryColor(context),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (event.location.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Row(
+              children: [
+                Icon(
+                  Icons.location_on_outlined,
+                  size: 13.5,
+                  color: DreamyColors.textSubColor(context),
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    '地點：${event.location}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: DreamyColors.textSubColor(context),
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (event.pendingChange != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+              decoration: BoxDecoration(
+                color: Colors.amber.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: Colors.amber.withValues(alpha: 0.35),
+                  width: 0.8,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.info_outline_rounded,
+                    size: 13,
+                    color: Colors.amber,
+                  ),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      _pendingChangeLabel(event.pendingChange!),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                        color: isLight
+                            ? const Color(0xFF8A5800)
+                            : Colors.amber.shade200,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (onCancel != null ||
+              onReschedule != null ||
+              onWithdraw != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (onCancel != null)
+                  TextButton(
+                    onPressed: onCancel,
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      textStyle: const TextStyle(fontSize: 12),
+                    ),
+                    child: const Text('取消'),
+                  ),
+                if (onReschedule != null)
+                  FilledButton.tonal(
+                    onPressed: onReschedule,
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      textStyle: const TextStyle(fontSize: 12),
+                    ),
+                    child: const Text('提出改期'),
+                  ),
+                if (onWithdraw != null)
+                  OutlinedButton(
+                    onPressed: onWithdraw,
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      textStyle: const TextStyle(fontSize: 12),
+                    ),
+                    child: const Text('撤回改期'),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _CalendarDraft {
+  final String title;
+  final String date;
+  final String startTime;
+  final String endTime;
+  final String location;
+  final String notes;
+
+  const _CalendarDraft({
+    required this.title,
+    required this.date,
+    required this.startTime,
+    required this.endTime,
+    required this.location,
+    required this.notes,
+  });
+}
+
+class _CalendarEditorDialog extends StatefulWidget {
+  final AyueCalendarEvent? event;
+
+  const _CalendarEditorDialog({this.event});
+
+  @override
+  State<_CalendarEditorDialog> createState() => _CalendarEditorDialogState();
+}
+
+class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
+  static final List<TimeOfDay> _timeOptions = List<TimeOfDay>.unmodifiable(
+    List<TimeOfDay>.generate(
+      48,
+      (index) => TimeOfDay(hour: index ~/ 2, minute: (index % 2) * 30),
+    ),
+  );
+
+  late final TextEditingController _title;
+  late final TextEditingController _location;
+  late final TextEditingController _notes;
+  late DateTime _date;
+  late TimeOfDay _start;
+  late TimeOfDay _end;
+
+  bool get _isReschedule => widget.event != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final event = widget.event;
+    final start = event?.startAt?.toLocal();
+    final end = event?.endAt?.toLocal();
+    _title = TextEditingController(text: event?.title ?? '');
+    _location = TextEditingController(text: event?.location ?? '');
+    _notes = TextEditingController(text: event?.notes ?? '');
+    _date = start ?? DateTime.now().add(const Duration(days: 1));
+    _start = start == null
+        ? const TimeOfDay(hour: 19, minute: 0)
+        : TimeOfDay.fromDateTime(start);
+    _end = end == null
+        ? const TimeOfDay(hour: 20, minute: 0)
+        : TimeOfDay.fromDateTime(end);
+    if (_minutesOfDay(_end) <= _minutesOfDay(_start)) {
+      _end = _timeFromMinutes(
+        (_minutesOfDay(_start) + 60).clamp(30, 23 * 60 + 30),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(
+        _isReschedule ? '提出約會改期' : '新增行程',
+        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (!_isReschedule) ...[
+              TextField(
+                controller: _title,
+                style: const TextStyle(fontSize: 13.5),
+                decoration: const InputDecoration(
+                  labelText: '標題',
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  labelStyle: TextStyle(fontSize: 12.5),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            Material(
+              type: MaterialType.transparency,
+              child: ListTile(
+                dense: true,
+                visualDensity: VisualDensity.compact,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                leading: const Icon(Icons.calendar_today_outlined, size: 18),
+                title: const Text('日期 *', style: TextStyle(fontSize: 12.5)),
+                subtitle: Text(
+                  _dateOnly(_date),
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                onTap: () async {
+                  final now = DateTime.now();
+                  final today = DateTime(now.year, now.month, now.day);
+                  final initialDate = _date.isBefore(today) ? today : _date;
+                  final picked = await showDatePicker(
+                    context: context,
+                    firstDate: today,
+                    lastDate: today.add(const Duration(days: 365)),
+                    initialDate: initialDate,
+                  );
+                  if (picked != null) setState(() => _date = picked);
+                },
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: _timeDropdown(
+                    '開始時間 *',
+                    _start,
+                    _availableTimes(_start, maximum: 23 * 60),
+                    (value) {
+                      _start = value;
+                      if (_minutesOfDay(_end) <= _minutesOfDay(_start)) {
+                        final adjusted = (_minutesOfDay(_start) + 60).clamp(
+                          30,
+                          23 * 60 + 30,
+                        );
+                        _end = _timeFromMinutes(adjusted.toInt());
+                      }
+                    },
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _timeDropdown(
+                    '結束時間 *',
+                    _end,
+                    _availableTimes(_end, minimum: _minutesOfDay(_start) + 1),
+                    (value) => _end = value,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _location,
+              style: const TextStyle(fontSize: 13.5),
+              decoration: const InputDecoration(
+                labelText: '地點',
+                isDense: true,
+                contentPadding: EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                labelStyle: TextStyle(fontSize: 12.5),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _notes,
+              style: const TextStyle(fontSize: 13.5),
+              decoration: const InputDecoration(
+                labelText: '備註',
+                isDense: true,
+                contentPadding: EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                labelStyle: TextStyle(fontSize: 12.5),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          style: TextButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            textStyle: const TextStyle(fontSize: 12.5),
+          ),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () {
+            if (_title.text.trim().isEmpty) return;
+            Navigator.pop(
+              context,
+              _CalendarDraft(
+                title: _title.text.trim(),
+                date: _dateOnly(_date),
+                startTime: _clock(_start),
+                endTime: _clock(_end),
+                location: _location.text.trim(),
+                notes: _notes.text.trim(),
+              ),
+            );
+          },
+          style: FilledButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            textStyle: const TextStyle(fontSize: 12.5),
+          ),
+          child: Text(_isReschedule ? '送出改期' : '建立'),
+        ),
+      ],
+    );
+  }
+
+  Widget _timeDropdown(
+    String label,
+    TimeOfDay value,
+    List<TimeOfDay> options,
+    ValueChanged<TimeOfDay> save,
+  ) {
+    return DropdownButtonFormField<int>(
+      initialValue: _minutesOfDay(value),
+      isExpanded: true,
+      style: TextStyle(
+        fontSize: 13,
+        color: DreamyColors.textPrimaryColor(context),
+      ),
+      decoration: InputDecoration(
+        labelText: label,
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        labelStyle: const TextStyle(fontSize: 12),
+      ),
+      items: options
+          .map(
+            (option) => DropdownMenuItem<int>(
+              value: _minutesOfDay(option),
+              child: Text(_clock(option), style: const TextStyle(fontSize: 13)),
+            ),
+          )
+          .toList(),
+      onChanged: (minutes) {
+        if (minutes == null) return;
+        setState(() => save(_timeFromMinutes(minutes)));
+      },
+    );
+  }
+
+  List<TimeOfDay> _availableTimes(
+    TimeOfDay current, {
+    int minimum = 0,
+    int maximum = 23 * 60 + 30,
+  }) {
+    final minutes = <int>{
+      ..._timeOptions.map(_minutesOfDay),
+      _minutesOfDay(current),
+    }.where((value) => value >= minimum && value <= maximum).toList()..sort();
+    return minutes.map(_timeFromMinutes).toList();
+  }
+
+  int _minutesOfDay(TimeOfDay value) => value.hour * 60 + value.minute;
+
+  TimeOfDay _timeFromMinutes(int minutes) {
+    return TimeOfDay(hour: minutes ~/ 60, minute: minutes % 60);
+  }
+
+  @override
+  void dispose() {
+    _title.dispose();
+    _location.dispose();
+    _notes.dispose();
+    super.dispose();
+  }
+}
+
+String _dateOnly(DateTime value) {
+  return '${value.year}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')}';
+}
+
+String _clock(TimeOfDay value) {
+  return '${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
+}
+
+String _dateLabel(DateTime value) => '${value.month}/${value.day}';
+
+String _timeLabel(DateTime value) {
+  return '${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
+}
+
+String _pendingChangeLabel(Map<String, dynamic> change) {
+  final date = change['date']?.toString() ?? '';
+  final start = change['start_time']?.toString() ?? '';
+  final end = change['end_time']?.toString() ?? '';
+  final schedule = [
+    date,
+    [start, end].where((value) => value.isNotEmpty).join('–'),
+  ].where((value) => value.isNotEmpty).join(' ');
+  return schedule.isEmpty ? '有一筆待雙方確認的改期' : '提議改到 $schedule';
+}

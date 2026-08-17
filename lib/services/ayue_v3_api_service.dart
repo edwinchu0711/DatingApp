@@ -1,0 +1,1060 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+const _publicStreamEventTypes = <String>{
+  'run_started',
+  'tool_started',
+  'tool_finished',
+  'token',
+  'final',
+  'error',
+};
+
+class AyueV3ApiException implements Exception {
+  final String message;
+  final int? statusCode;
+  final String? currentStatus;
+  final int? currentRevision;
+
+  const AyueV3ApiException(
+    this.message, {
+    this.statusCode,
+    this.currentStatus,
+    this.currentRevision,
+  });
+
+  bool get isStaleMatchDecision => statusCode == 409;
+
+  @override
+  String toString() => message;
+}
+
+class AyueV3StreamEvent {
+  final String type;
+  final String? agentRunId;
+  final String? text;
+  final String? outcome;
+  final String? reply;
+  final AyueV3FinalResponse? response;
+
+  const AyueV3StreamEvent({
+    required this.type,
+    this.agentRunId,
+    this.text,
+    this.outcome,
+    this.reply,
+    this.response,
+  });
+
+  bool get isTerminal => type == 'final' || type == 'error';
+
+  factory AyueV3StreamEvent.fromJson(Map<String, dynamic> json) {
+    final type = json['type']?.toString() ?? '';
+    if (!_publicStreamEventTypes.contains(type)) {
+      throw const FormatException('Unsupported Ayue stream event.');
+    }
+    final rawResponse = json['response'];
+    return AyueV3StreamEvent(
+      type: type,
+      agentRunId: json['agent_run_id']?.toString(),
+      text: json['text']?.toString(),
+      outcome: json['outcome']?.toString(),
+      reply: json['reply']?.toString(),
+      response: rawResponse is Map
+          ? AyueV3FinalResponse.fromJson(Map<String, dynamic>.from(rawResponse))
+          : null,
+    );
+  }
+}
+
+class AyueV3FinalResponse {
+  final String reply;
+  final List<String> messages;
+  final List<Map<String, dynamic>> presentationBlocks;
+  final List<Map<String, dynamic>> placeCards;
+  final List<Map<String, dynamic>> sources;
+  final Map<String, dynamic>? mediatorCard;
+  final String assessmentState;
+  final String assessmentKind;
+  final int? assessmentRevision;
+  final bool contextConfirmationNeeded;
+  final bool profileUpdatePending;
+  final String? profileProcessRunKey;
+  final bool calendarStateChanged;
+  final String matchReadinessState;
+  final num? matchReadinessScore;
+  final String agentVersion;
+
+  const AyueV3FinalResponse({
+    required this.reply,
+    required this.messages,
+    required this.presentationBlocks,
+    required this.placeCards,
+    required this.sources,
+    required this.mediatorCard,
+    required this.assessmentState,
+    required this.assessmentKind,
+    required this.assessmentRevision,
+    required this.contextConfirmationNeeded,
+    required this.profileUpdatePending,
+    required this.profileProcessRunKey,
+    required this.calendarStateChanged,
+    required this.matchReadinessState,
+    required this.matchReadinessScore,
+    required this.agentVersion,
+  });
+
+  factory AyueV3FinalResponse.fromJson(Map<String, dynamic> json) {
+    final parsedMessages = _stringList(json['messages']);
+    final reply = json['reply']?.toString() ?? '';
+    return AyueV3FinalResponse(
+      reply: reply,
+      messages: parsedMessages.isEmpty && reply.isNotEmpty
+          ? <String>[reply]
+          : parsedMessages,
+      presentationBlocks: _mapList(json['presentation_blocks']),
+      placeCards: _mapList(json['place_cards']),
+      sources: _mapList(json['sources']),
+      mediatorCard: json['mediator_card'] is Map
+          ? Map<String, dynamic>.from(json['mediator_card'] as Map)
+          : null,
+      assessmentState: json['assessment_state']?.toString() ?? '',
+      assessmentKind: json['assessment_kind']?.toString() ?? '',
+      assessmentRevision: _nullableInt(json['assessment_revision']),
+      contextConfirmationNeeded: json['context_confirmation_needed'] == true,
+      profileUpdatePending: json['profile_update_pending'] == true,
+      profileProcessRunKey: json['profile_process_run_key']?.toString(),
+      calendarStateChanged: json['calendar_state_changed'] == true,
+      matchReadinessState: json['match_readiness_state']?.toString() ?? '',
+      matchReadinessScore: json['match_readiness_score'] is num
+          ? json['match_readiness_score'] as num
+          : null,
+      agentVersion: json['agent_version']?.toString() ?? '',
+    );
+  }
+}
+
+class AyuePublicConversationState {
+  final List<Map<String, dynamic>> messages;
+  final String assessmentState;
+  final String assessmentKind;
+  final int? assessmentRevision;
+
+  const AyuePublicConversationState({
+    required this.messages,
+    required this.assessmentState,
+    required this.assessmentKind,
+    required this.assessmentRevision,
+  });
+
+  factory AyuePublicConversationState.fromJson(Map<String, dynamic> json) {
+    return AyuePublicConversationState(
+      messages: _mapList(json['messages']),
+      assessmentState: json['assessment_state']?.toString() ?? '',
+      assessmentKind: json['assessment_kind']?.toString() ?? '',
+      assessmentRevision: _nullableInt(json['assessment_revision']),
+    );
+  }
+}
+
+class AyueRecentContextState {
+  final String currentContext;
+  final int revision;
+  final String processState;
+  final String? outcome;
+
+  const AyueRecentContextState({
+    required this.currentContext,
+    required this.revision,
+    required this.processState,
+    this.outcome,
+  });
+
+  bool get isTerminal => const {
+    'completed',
+    'timeout',
+    'superseded',
+    'unavailable',
+  }.contains(processState);
+
+  factory AyueRecentContextState.fromJson(Map<String, dynamic> json) {
+    final process = json['process'];
+    final processMap = process is Map
+        ? Map<String, dynamic>.from(process)
+        : const <String, dynamic>{};
+    return AyueRecentContextState(
+      currentContext: json['current_context']?.toString() ?? '',
+      revision: _nullableInt(json['revision']) ?? 0,
+      processState: processMap['state']?.toString() ?? '',
+      outcome: processMap['outcome']?.toString(),
+    );
+  }
+}
+
+class AyueProfileMemory {
+  final String key;
+  final String label;
+  final String stance;
+  final String category;
+
+  const AyueProfileMemory({
+    required this.key,
+    required this.label,
+    required this.stance,
+    required this.category,
+  });
+
+  factory AyueProfileMemory.fromJson(Map<String, dynamic> json) {
+    return AyueProfileMemory(
+      key: json['key']?.toString() ?? '',
+      label: json['label']?.toString() ?? '',
+      stance: json['stance']?.toString() ?? '',
+      category: json['category']?.toString() ?? '',
+    );
+  }
+}
+
+class AyueProfileLocation {
+  final String city;
+  final String district;
+  final String displayName;
+
+  const AyueProfileLocation({
+    required this.city,
+    required this.district,
+    required this.displayName,
+  });
+
+  factory AyueProfileLocation.fromJson(Map<String, dynamic> json) {
+    return AyueProfileLocation(
+      city: json['city']?.toString() ?? '',
+      district: json['district']?.toString() ?? '',
+      displayName: json['display_name']?.toString() ?? '',
+    );
+  }
+}
+
+class AyueNdjsonDecoder {
+  final List<int> _pending = <int>[];
+  bool _closed = false;
+  bool _terminalSeen = false;
+
+  List<AyueV3StreamEvent> add(List<int> chunk) {
+    if (_closed) throw StateError('The NDJSON decoder is already closed.');
+    _pending.addAll(chunk);
+    return _drain(complete: false);
+  }
+
+  List<AyueV3StreamEvent> close() {
+    if (_closed) return const [];
+    _closed = true;
+    final events = _drain(complete: true);
+    if (!_terminalSeen) {
+      throw const FormatException(
+        'Ayue stream ended without a terminal event.',
+      );
+    }
+    return events;
+  }
+
+  List<AyueV3StreamEvent> _drain({required bool complete}) {
+    final events = <AyueV3StreamEvent>[];
+    while (true) {
+      final newline = _pending.indexOf(10);
+      if (newline < 0) break;
+      final line = _pending.sublist(0, newline);
+      _pending.removeRange(0, newline + 1);
+      final event = _decodeLine(line);
+      if (event != null) events.add(event);
+    }
+    if (complete && _pending.isNotEmpty) {
+      final event = _decodeLine(List<int>.from(_pending));
+      _pending.clear();
+      if (event != null) events.add(event);
+    }
+    return events;
+  }
+
+  AyueV3StreamEvent? _decodeLine(List<int> bytes) {
+    final line = utf8.decode(bytes).trim();
+    if (line.isEmpty) return null;
+    if (_terminalSeen) {
+      throw const FormatException('Ayue stream emitted data after terminal.');
+    }
+    final decoded = jsonDecode(line);
+    if (decoded is! Map) {
+      throw const FormatException('Ayue stream event must be an object.');
+    }
+    final event = AyueV3StreamEvent.fromJson(
+      Map<String, dynamic>.from(decoded),
+    );
+    if (event.isTerminal) _terminalSeen = true;
+    return event;
+  }
+}
+
+class AyueMatchSearchState {
+  final String status;
+  final String step;
+  final int progress;
+  final bool cancellable;
+
+  const AyueMatchSearchState({
+    required this.status,
+    required this.step,
+    required this.progress,
+    required this.cancellable,
+  });
+
+  bool get isRunning => status == 'queued' || status == 'running';
+
+  factory AyueMatchSearchState.fromJson(Map<String, dynamic> json) {
+    return AyueMatchSearchState(
+      status: json['status']?.toString() ?? 'idle',
+      step: json['step']?.toString() ?? '',
+      progress:
+          _nullableInt(json['progress']) ??
+          _nullableInt(json['progress_percent']) ??
+          0,
+      cancellable: json['cancellable'] == true,
+    );
+  }
+}
+
+class AyueMatchStatus {
+  final AyueMatchSearchState search;
+  final Map<String, dynamic>? activeProposalCard;
+  final Map<String, dynamic> statusSnapshot;
+
+  const AyueMatchStatus({
+    required this.search,
+    this.activeProposalCard,
+    required this.statusSnapshot,
+  });
+
+  factory AyueMatchStatus.fromJson(Map<String, dynamic> json) {
+    final rawSearch = json['search'] ?? json['match_search'];
+    return AyueMatchStatus(
+      search: AyueMatchSearchState.fromJson(
+        rawSearch is Map ? Map<String, dynamic>.from(rawSearch) : const {},
+      ),
+      activeProposalCard: json['active_proposal_card'] is Map
+          ? Map<String, dynamic>.from(json['active_proposal_card'] as Map)
+          : null,
+      statusSnapshot: json['status_snapshot'] is Map
+          ? Map<String, dynamic>.from(json['status_snapshot'] as Map)
+          : const {},
+    );
+  }
+}
+
+class AyueMatchProposalProjection {
+  const AyueMatchProposalProjection._();
+
+  static Map<String, dynamic>? proposalFrom(Map<String, dynamic> metadata) {
+    final matches = metadata['matches'];
+    if (matches is! List || matches.isEmpty || matches.first is! Map) {
+      return null;
+    }
+    return Map<String, dynamic>.from(matches.first as Map);
+  }
+
+  static String matchId(Map<String, dynamic> metadata) {
+    final direct = metadata['match_id']?.toString().trim() ?? '';
+    if (direct.isNotEmpty) return direct;
+    return proposalFrom(metadata)?['match_id']?.toString().trim() ?? '';
+  }
+
+  static String reason(
+    Map<String, dynamic> metadata, {
+    required bool isReceiver,
+    required String fallbackText,
+  }) {
+    final proposal = proposalFrom(metadata);
+    String proposalText(String key) => proposal?[key]?.toString().trim() ?? '';
+
+    final canonical =
+        metadata['viewer_reason']?.toString().trim() ??
+        proposalText('viewer_reason');
+    if (canonical.isNotEmpty) return canonical;
+    final primary = isReceiver
+        ? proposalText('receiver_reason')
+        : proposalText('recommendation_reason');
+    if (primary.isNotEmpty) return primary;
+    final compatibility = isReceiver
+        ? proposalText('recommendation_reason')
+        : proposalText('receiver_reason');
+    return compatibility.isNotEmpty ? compatibility : fallbackText;
+  }
+
+  static bool isTerminal(String status) {
+    return const {'accepted', 'declined', 'expired'}.contains(status);
+  }
+
+  static String terminalLabel(String status) {
+    return switch (status) {
+      'accepted' => '雙方都已接受，聊天室已開啟。',
+      'declined' => '這張提案已婉拒。',
+      'expired' => '這張提案已過期。',
+      _ => '已處理',
+    };
+  }
+}
+
+class AyueMatchDecisionResult {
+  final String status;
+  final String newStatus;
+  final String otherId;
+  final String otherName;
+  final int? revision;
+
+  const AyueMatchDecisionResult({
+    required this.status,
+    required this.newStatus,
+    required this.otherId,
+    required this.otherName,
+    this.revision,
+  });
+
+  bool get isAccepted => newStatus == 'accepted';
+
+  factory AyueMatchDecisionResult.fromJson(Map<String, dynamic> json) {
+    return AyueMatchDecisionResult(
+      status: json['status']?.toString() ?? '',
+      newStatus: json['new_status']?.toString() ?? '',
+      otherId: json['other_id']?.toString() ?? '',
+      otherName: json['other_name']?.toString() ?? '',
+      revision: _nullableInt(
+        json['current_revision'] ??
+            json['proposal_revision'] ??
+            json['revision'],
+      ),
+    );
+  }
+}
+
+class AyueCalendarEvent {
+  final String eventId;
+  final String sourceType;
+  final String status;
+  final String title;
+  final DateTime? startAt;
+  final DateTime? endAt;
+  final String timezone;
+  final String location;
+  final String notes;
+  final List<String> participants;
+  final String activity;
+  final String budget;
+  final int revision;
+  final String? coordinationId;
+  final Map<String, dynamic>? pendingChange;
+
+  const AyueCalendarEvent({
+    required this.eventId,
+    required this.sourceType,
+    required this.status,
+    required this.title,
+    required this.startAt,
+    required this.endAt,
+    required this.timezone,
+    required this.location,
+    required this.notes,
+    this.participants = const [],
+    this.activity = '',
+    this.budget = '',
+    required this.revision,
+    this.coordinationId,
+    this.pendingChange,
+  });
+
+  factory AyueCalendarEvent.fromJson(Map<String, dynamic> json) {
+    return AyueCalendarEvent(
+      eventId: json['event_id']?.toString() ?? '',
+      sourceType: json['source_type']?.toString() ?? '',
+      status: json['status']?.toString() ?? '',
+      title: json['title']?.toString() ?? '',
+      startAt: DateTime.tryParse(json['start_at']?.toString() ?? ''),
+      endAt: DateTime.tryParse(json['end_at']?.toString() ?? ''),
+      timezone: json['timezone']?.toString() ?? 'Asia/Taipei',
+      location: json['location']?.toString() ?? '',
+      notes: json['notes']?.toString() ?? '',
+      participants: _stringList(json['participants']),
+      activity: json['activity']?.toString() ?? '',
+      budget: json['budget']?.toString() ?? '',
+      revision: _nullableInt(json['revision']) ?? 1,
+      coordinationId: json['coordination_id']?.toString(),
+      pendingChange: json['pending_change'] is Map
+          ? Map<String, dynamic>.from(json['pending_change'] as Map)
+          : null,
+    );
+  }
+}
+
+class AyueV3ApiService {
+  static const configuredBaseUrl = String.fromEnvironment(
+    'MATCHMAKER_API_URL',
+    defaultValue: '',
+  );
+
+  final String baseUrl;
+  final http.Client _client;
+
+  AyueV3ApiService({String? baseUrl, http.Client? client})
+    : baseUrl = (baseUrl ?? _defaultBaseUrl).replaceFirst(RegExp(r'/$'), ''),
+      _client = client ?? http.Client();
+
+  static String get _defaultBaseUrl => configuredBaseUrl.isNotEmpty
+      ? configuredBaseUrl
+      : 'https://service.misproject.us.ci';
+
+  Future<Map<String, dynamic>> getHealth() => _get('/api/health');
+
+  Future<Map<String, dynamic>> getBootstrap(String userId) {
+    return _get('/api/init', <String, String>{'user_id': userId});
+  }
+
+  Future<AyueProfileLocation> getProfileLocation(String userId) async {
+    final json = await getBootstrap(userId);
+    final location = json['user_location'];
+    return AyueProfileLocation.fromJson(
+      location is Map
+          ? Map<String, dynamic>.from(location)
+          : const <String, dynamic>{},
+    );
+  }
+
+  Future<AyueProfileLocation> updateProfileLocation({
+    required String userId,
+    required String city,
+    required String district,
+  }) async {
+    final json = await _patch('/api/profile/location', <String, dynamic>{
+      'user_id': userId,
+      'city': city,
+      'district': district,
+    });
+    final location = json['location'];
+    if (location is! Map) {
+      throw const AyueV3ApiException('所在地格式錯誤。');
+    }
+    return AyueProfileLocation.fromJson(Map<String, dynamic>.from(location));
+  }
+
+  Future<List<Map<String, dynamic>>> getContacts(String userId) async {
+    final json = await _get('/api/contacts', <String, String>{
+      'user_id': userId,
+    });
+    return _mapList(json['contacts']);
+  }
+
+  Future<List<Map<String, dynamic>>> getMessages(
+    String userId,
+    String contactId,
+  ) async {
+    final json = await _get(
+      '/api/messages/${Uri.encodeComponent(contactId)}',
+      <String, String>{'user_id': userId},
+    );
+    return _mapList(json['messages']);
+  }
+
+  Future<AyuePublicConversationState> getPublicConversationState(
+    String userId,
+  ) async {
+    final json = await _get('/api/messages/ai_assistant', <String, String>{
+      'user_id': userId,
+    });
+    return AyuePublicConversationState.fromJson(json);
+  }
+
+  Future<AyueRecentContextState> getRecentContextStatus({
+    required String userId,
+    String? runKey,
+  }) async {
+    final json =
+        await _get('/api/profile/recent-context/status', <String, String>{
+          'user_id': userId,
+          if (runKey?.trim().isNotEmpty == true) 'run_key': runKey!.trim(),
+        });
+    return AyueRecentContextState.fromJson(json);
+  }
+
+  Future<List<AyueProfileMemory>> getProfileMemories(String userId) async {
+    final json = await _get('/api/profile/memories', <String, String>{
+      'user_id': userId,
+    });
+    return _mapList(json['memories'])
+        .map(AyueProfileMemory.fromJson)
+        .where((memory) => memory.key.isNotEmpty && memory.label.isNotEmpty)
+        .toList();
+  }
+
+  Future<void> disableProfileMemory({
+    required String userId,
+    required String key,
+  }) {
+    return _post('/api/profile/memories/action', <String, dynamic>{
+      'user_id': userId,
+      'key': key,
+      'action': 'disable',
+    }).then((_) {});
+  }
+
+  Future<void> updateSettings({
+    required String userId,
+    required String proactiveFrequency,
+  }) {
+    return _post('/api/settings', <String, dynamic>{
+      'user_id': userId,
+      'proactive_frequency': proactiveFrequency,
+    }).then((_) {});
+  }
+
+  Stream<AyueV3StreamEvent> streamPublicMessage({
+    required String userId,
+    required String message,
+    List<String> mentionedOtherIds = const [],
+    String? assessmentAction,
+  }) async* {
+    final request =
+        http.Request('POST', Uri.parse('$baseUrl/api/direct_chat/stream'))
+          ..headers['Content-Type'] = 'application/json'
+          ..body = jsonEncode(<String, dynamic>{
+            'user_id': userId,
+            'contact_id': 'ai_assistant',
+            'message': message,
+            'mentioned_other_ids': mentionedOtherIds,
+            'mentions_inline': false,
+            'assessment_action': ?assessmentAction,
+          });
+    final response = await _client
+        .send(request)
+        .timeout(const Duration(seconds: 15));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      final body = await response.stream.bytesToString();
+      throw _exceptionFromBody(response.statusCode, body);
+    }
+    final decoder = AyueNdjsonDecoder();
+    try {
+      await for (final chunk in response.stream.timeout(
+        const Duration(minutes: 2),
+      )) {
+        for (final event in decoder.add(chunk)) {
+          yield event;
+        }
+      }
+      for (final event in decoder.close()) {
+        yield event;
+      }
+    } on TimeoutException {
+      throw const AyueV3ApiException('模型等待超過 120 秒，這次已停止，請稍後再試。');
+    } on FormatException {
+      throw const AyueV3ApiException('阿月回傳的串流格式不完整，請稍後再試。');
+    }
+  }
+
+  Stream<AyueV3StreamEvent> streamPrivateMessage({
+    required String userId,
+    required String otherId,
+    required String message,
+  }) async* {
+    final request =
+        http.Request('POST', Uri.parse('$baseUrl/api/mediator/private/stream'))
+          ..headers['Content-Type'] = 'application/json'
+          ..body = jsonEncode(<String, dynamic>{
+            'user_id': userId,
+            'other_id': otherId,
+            'message': message,
+          });
+    final response = await _client
+        .send(request)
+        .timeout(const Duration(seconds: 15));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      final body = await response.stream.bytesToString();
+      throw _exceptionFromBody(response.statusCode, body);
+    }
+    final decoder = AyueNdjsonDecoder();
+    try {
+      await for (final chunk in response.stream.timeout(
+        const Duration(minutes: 2),
+      )) {
+        for (final event in decoder.add(chunk)) {
+          yield event;
+        }
+      }
+      for (final event in decoder.close()) {
+        yield event;
+      }
+    } on TimeoutException {
+      throw const AyueV3ApiException('阿月悄悄話等待超過 120 秒，請稍後再試。');
+    } on FormatException {
+      throw const AyueV3ApiException('阿月悄悄話串流格式不完整，請稍後再試。');
+    }
+  }
+
+  Future<AyueMatchStatus> getMatchStatus(String userId) async {
+    final json = await _get('/api/match/status', <String, String>{
+      'user_id': userId,
+    });
+    return AyueMatchStatus.fromJson(json);
+  }
+
+  Future<String> requestMatchSearch({
+    required String userId,
+    bool confirmed = true,
+    bool forceNew = true,
+  }) async {
+    final json = await _post('/api/match/request', <String, dynamic>{
+      'user_id': userId,
+      'source': 'explicit_next',
+      'force_new': forceNew,
+      'confirmed': confirmed,
+    });
+    return json['status']?.toString() ?? '';
+  }
+
+  Future<void> cancelMatchSearch(String userId) {
+    return _post('/api/match/cancel', <String, dynamic>{
+      'user_id': userId,
+      'source': 'explicit_next',
+      'force_new': false,
+      'confirmed': false,
+    }).then((_) {});
+  }
+
+  Future<Map<String, dynamic>> getMatchState({
+    required String userId,
+    required String matchId,
+  }) {
+    return _get('/api/match/state', <String, String>{
+      'user_id': userId,
+      'match_id': matchId,
+    });
+  }
+
+  Future<AyueMatchDecisionResult> decideMatch({
+    required String userId,
+    required String matchId,
+    required String action,
+    required String expectedStatus,
+    int? expectedRevision,
+    List<String> explicitReasons = const [],
+  }) async {
+    final json = await _post('/api/match/decision', <String, dynamic>{
+      'user_id': userId,
+      'match_id': matchId,
+      'action': action,
+      'expected_status': expectedStatus,
+      'expected_revision': ?expectedRevision,
+      'explicit_reasons': explicitReasons,
+    });
+    return AyueMatchDecisionResult.fromJson(json);
+  }
+
+  Future<List<AyueCalendarEvent>> getCalendarEvents({
+    required String userId,
+    required DateTime from,
+    required DateTime to,
+  }) async {
+    final json = await _get('/api/calendar/events', <String, String>{
+      'user_id': userId,
+      'from': _dateOnly(from),
+      'to': _dateOnly(to),
+    });
+    return _mapList(json['events'])
+        .map(AyueCalendarEvent.fromJson)
+        .where((event) => event.eventId.isNotEmpty)
+        .toList();
+  }
+
+  Future<AyueCalendarEvent> createCalendarEvent({
+    required String userId,
+    required String title,
+    required String date,
+    required String startTime,
+    required String endTime,
+    String timezone = 'Asia/Taipei',
+    String location = '',
+    String notes = '',
+  }) async {
+    final json = await _post('/api/calendar/events', <String, dynamic>{
+      'user_id': userId,
+      'title': title,
+      'date': date,
+      'start_time': startTime,
+      'end_time': endTime,
+      'timezone': timezone,
+      'location': location,
+      'notes': notes,
+    });
+    return _eventFromEnvelope(json);
+  }
+
+  Future<AyueCalendarEvent> cancelCalendarEvent({
+    required String userId,
+    required AyueCalendarEvent event,
+  }) async {
+    final json = await _post(
+      '/api/calendar/events/${Uri.encodeComponent(event.eventId)}/cancel',
+      <String, dynamic>{'user_id': userId, 'expected_revision': event.revision},
+    );
+    return _eventFromEnvelope(json);
+  }
+
+  Future<AyueCalendarEvent> rescheduleCalendarEvent({
+    required String userId,
+    required AyueCalendarEvent event,
+    required String date,
+    required String startTime,
+    required String endTime,
+    required String location,
+    required String notes,
+  }) async {
+    final json = await _post(
+      '/api/calendar/events/${Uri.encodeComponent(event.eventId)}/reschedule',
+      <String, dynamic>{
+        'user_id': userId,
+        'date': date,
+        'start_time': startTime,
+        'end_time': endTime,
+        'timezone': event.timezone,
+        'activity': event.activity,
+        'location': location,
+        'budget': event.budget,
+        'notes': notes,
+      },
+    );
+    return _eventFromEnvelope(json);
+  }
+
+  Future<AyueCalendarEvent> cancelCalendarReschedule({
+    required String userId,
+    required AyueCalendarEvent event,
+  }) async {
+    final json = await _post(
+      '/api/calendar/events/${Uri.encodeComponent(event.eventId)}/reschedule/cancel',
+      <String, dynamic>{'user_id': userId, 'expected_revision': event.revision},
+    );
+    return _eventFromEnvelope(json);
+  }
+
+  Future<bool> getMediatorCalendarAccess(String userId) async {
+    final json = await _get('/api/calendar/settings', <String, String>{
+      'user_id': userId,
+    });
+    return json['mediator_calendar_access'] != false;
+  }
+
+  Future<bool> updateMediatorCalendarAccess({
+    required String userId,
+    required bool enabled,
+  }) async {
+    final json = await _patch('/api/calendar/settings', <String, dynamic>{
+      'user_id': userId,
+      'mediator_calendar_access': enabled,
+    });
+    return json['mediator_calendar_access'] == true;
+  }
+
+  Future<Map<String, dynamic>?> getRelationshipDateState({
+    required String userId,
+    required String otherId,
+  }) async {
+    final json = await _get('/api/relationship/date/state', <String, String>{
+      'user_id': userId,
+      'other_id': otherId,
+    });
+    return json['coordination'] is Map
+        ? Map<String, dynamic>.from(json['coordination'] as Map)
+        : null;
+  }
+
+  Future<Map<String, dynamic>> respondToRelationshipDateInvite({
+    required String userId,
+    required String otherId,
+    required String coordinationId,
+    required bool accepted,
+  }) {
+    return _post('/api/relationship/date/invite/respond', <String, dynamic>{
+      'user_id': userId,
+      'other_id': otherId,
+      'coordination_id': coordinationId,
+      'accepted': accepted,
+    });
+  }
+
+  Future<Map<String, dynamic>> updateRelationshipDate({
+    required String userId,
+    required String otherId,
+    required String coordinationId,
+    required int revision,
+    required Map<String, dynamic> form,
+  }) async {
+    return _post('/api/relationship/date/update', <String, dynamic>{
+      'user_id': userId,
+      'other_id': otherId,
+      'coordination_id': coordinationId,
+      'revision': revision,
+      'form': form,
+    });
+  }
+
+  Future<Map<String, dynamic>> confirmRelationshipDate({
+    required String userId,
+    required String otherId,
+    required String coordinationId,
+    required int revision,
+  }) {
+    return _post('/api/relationship/date/confirm', <String, dynamic>{
+      'user_id': userId,
+      'other_id': otherId,
+      'coordination_id': coordinationId,
+      'revision': revision,
+    });
+  }
+
+  Future<Map<String, dynamic>> cancelRelationshipDate({
+    required String userId,
+    required String otherId,
+    required String coordinationId,
+    int? expectedRevision,
+  }) {
+    final uri = Uri.parse('$baseUrl/api/relationship/date/cancel').replace(
+      queryParameters: <String, String>{
+        'other_id': otherId,
+        'coordination_id': coordinationId,
+      },
+    );
+    return _postUri(uri, <String, dynamic>{
+      'user_id': userId,
+      'expected_revision': ?expectedRevision,
+    });
+  }
+
+  Future<Map<String, dynamic>> _get(
+    String path, [
+    Map<String, String> parameters = const {},
+  ]) async {
+    final uri = Uri.parse('$baseUrl$path').replace(queryParameters: parameters);
+    final response = await _client
+        .get(uri)
+        .timeout(const Duration(seconds: 45));
+    return _decodeResponse(response);
+  }
+
+  Future<Map<String, dynamic>> _post(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
+    final response = await _client
+        .post(
+          Uri.parse('$baseUrl$path'),
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode(body),
+        )
+        .timeout(const Duration(seconds: 45));
+    return _decodeResponse(response);
+  }
+
+  Future<Map<String, dynamic>> _postUri(
+    Uri uri,
+    Map<String, dynamic> body,
+  ) async {
+    final response = await _client
+        .post(
+          uri,
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode(body),
+        )
+        .timeout(const Duration(seconds: 45));
+    return _decodeResponse(response);
+  }
+
+  Future<Map<String, dynamic>> _patch(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
+    final response = await _client
+        .patch(
+          Uri.parse('$baseUrl$path'),
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode(body),
+        )
+        .timeout(const Duration(seconds: 45));
+    return _decodeResponse(response);
+  }
+
+  Map<String, dynamic> _decodeResponse(http.Response response) {
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw _exceptionFromBody(response.statusCode, response.body);
+    }
+    if (response.bodyBytes.isEmpty) return <String, dynamic>{};
+    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+    if (decoded is! Map) {
+      throw const AyueV3ApiException('後端回傳格式錯誤。');
+    }
+    return Map<String, dynamic>.from(decoded);
+  }
+
+  AyueV3ApiException _exceptionFromBody(int statusCode, String body) {
+    dynamic decoded;
+    try {
+      decoded = body.isEmpty ? null : jsonDecode(body);
+    } catch (_) {
+      decoded = null;
+    }
+    final detail = decoded is Map ? decoded['detail'] : null;
+    final detailMap = detail is Map ? Map<String, dynamic>.from(detail) : null;
+    final message =
+        detailMap?['message']?.toString() ??
+        (detail is String ? detail : null) ??
+        '後端請求失敗 ($statusCode)。';
+    return AyueV3ApiException(
+      message,
+      statusCode: statusCode,
+      currentStatus: detailMap?['current_status']?.toString(),
+      currentRevision: _nullableInt(detailMap?['current_revision']),
+    );
+  }
+
+  AyueCalendarEvent _eventFromEnvelope(Map<String, dynamic> json) {
+    final event = json['event'];
+    if (event is! Map) {
+      throw const AyueV3ApiException('行事曆事件格式錯誤。');
+    }
+    return AyueCalendarEvent.fromJson(Map<String, dynamic>.from(event));
+  }
+
+  void dispose() => _client.close();
+}
+
+List<String> _stringList(dynamic value) {
+  if (value is! List) return const [];
+  return value
+      .map((item) => item.toString().trim())
+      .where((item) => item.isNotEmpty)
+      .toList();
+}
+
+List<Map<String, dynamic>> _mapList(dynamic value) {
+  if (value is! List) return const [];
+  return value
+      .whereType<Map>()
+      .map((item) => Map<String, dynamic>.from(item))
+      .toList();
+}
+
+int? _nullableInt(dynamic value) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  return int.tryParse(value?.toString() ?? '');
+}
+
+String _dateOnly(DateTime value) {
+  final month = value.month.toString().padLeft(2, '0');
+  final day = value.day.toString().padLeft(2, '0');
+  return '${value.year}-$month-$day';
+}

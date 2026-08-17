@@ -1,0 +1,591 @@
+import 'package:flutter/material.dart';
+
+import '../services/ayue_v3_api_service.dart';
+import 'custom_widgets.dart';
+
+class RelationshipDateCoordinationCard extends StatefulWidget {
+  final String currentUserId;
+  final String otherUserId;
+  final Map<String, dynamic> metadata;
+  final String description;
+  final Future<void> Function() onChanged;
+  final VoidCallback? onOpenCalendar;
+
+  const RelationshipDateCoordinationCard({
+    super.key,
+    required this.currentUserId,
+    required this.otherUserId,
+    required this.metadata,
+    required this.description,
+    required this.onChanged,
+    this.onOpenCalendar,
+  });
+
+  @override
+  State<RelationshipDateCoordinationCard> createState() =>
+      _RelationshipDateCoordinationCardState();
+}
+
+class _RelationshipDateCoordinationCardState
+    extends State<RelationshipDateCoordinationCard> {
+  final AyueV3ApiService _service = AyueV3ApiService();
+  bool _busy = false;
+
+  String get _coordinationId =>
+      widget.metadata['coordination_id']?.toString() ?? '';
+  String get _status => widget.metadata['status']?.toString() ?? '';
+  int? get _revision => _asInt(widget.metadata['revision']);
+  Map<String, dynamic> get _form => widget.metadata['form'] is Map
+      ? Map<String, dynamic>.from(widget.metadata['form'] as Map)
+      : const <String, dynamic>{};
+
+  Future<void> _run(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await action();
+      await widget.onChanged();
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.toString())));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _respond(bool accepted) => _run(() async {
+    await _service.respondToRelationshipDateInvite(
+      userId: widget.currentUserId,
+      otherId: widget.otherUserId,
+      coordinationId: _coordinationId,
+      accepted: accepted,
+    );
+  });
+
+  Future<void> _edit() async {
+    final revision = _revision;
+    if (revision == null || _busy) return;
+    final updated = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (context) => _RelationshipDateEditorDialog(initial: _form),
+    );
+    if (updated == null) return;
+    await _run(() async {
+      await _service.updateRelationshipDate(
+        userId: widget.currentUserId,
+        otherId: widget.otherUserId,
+        coordinationId: _coordinationId,
+        revision: revision,
+        form: updated,
+      );
+    });
+  }
+
+  Future<void> _confirm() {
+    final revision = _revision;
+    if (revision == null) return Future<void>.value();
+    return _run(() async {
+      await _service.confirmRelationshipDate(
+        userId: widget.currentUserId,
+        otherId: widget.otherUserId,
+        coordinationId: _coordinationId,
+        revision: revision,
+      );
+    });
+  }
+
+  Future<void> _cancel() async {
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('取消這次約會協調？'),
+        content: const Text('取消後雙方都會在共同聊天室看到最新狀態。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('保留'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('取消協調'),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true) return;
+    await _run(() async {
+      await _service.cancelRelationshipDate(
+        userId: widget.currentUserId,
+        otherId: widget.otherUserId,
+        coordinationId: _coordinationId,
+        expectedRevision: _revision,
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final form = _form;
+    final confirmations = widget.metadata['confirmations'] is Map
+        ? Map<String, dynamic>.from(widget.metadata['confirmations'] as Map)
+        : const <String, dynamic>{};
+    final mineConfirmed = confirmations[widget.currentUserId] == true;
+    final isInvitee =
+        widget.metadata['invitee_id']?.toString() == widget.currentUserId;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: GlassCard(
+        padding: const EdgeInsets.all(14),
+        radius: 16,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  _status == 'pending_partner'
+                      ? Icons.mark_email_unread_outlined
+                      : Icons.calendar_month_outlined,
+                  size: 18,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _status == 'pending_partner' ? '約會邀請' : '共同約會',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+                Text(
+                  _statusLabel(_status),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              widget.description,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            if (form.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              if ((form['activity']?.toString() ?? '').isNotEmpty)
+                Text(
+                  form['activity'].toString(),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
+                  ),
+                ),
+              if ((form['date']?.toString() ?? '').isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  '${form['date']}  ${form['start_time'] ?? ''}'
+                  '${(form['end_time']?.toString() ?? '').isEmpty ? '' : '–${form['end_time']}'}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+              if ((form['location']?.toString() ?? '').isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  '地點：${form['location']}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+              if ((form['budget']?.toString() ?? '').isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  '預算：${form['budget']}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+              if ((form['notes']?.toString() ?? '').isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  '備註：${form['notes']}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ],
+            if (_status == 'pending_partner') ...[
+              const SizedBox(height: 10),
+              if (isInvitee)
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: _busy ? null : () => _respond(false),
+                        child: const Text('這次先不要'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: _busy ? null : () => _respond(true),
+                        child: const Text('接受，開始協調'),
+                      ),
+                    ),
+                  ],
+                )
+              else
+                Text(
+                  '已送出邀請，對方接受後會開啟共享表單。',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+            ],
+            if (_status == 'active') ...[
+              const SizedBox(height: 10),
+              Text(
+                mineConfirmed ? '你已確認，正在等對方。' : '編輯後需要雙方重新確認。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: _busy ? null : _edit,
+                      child: const Text('編輯安排'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: _busy || mineConfirmed ? null : _confirm,
+                      child: Text(mineConfirmed ? '已確認' : '確認安排'),
+                    ),
+                  ),
+                ],
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: _busy ? null : _cancel,
+                  child: const Text('取消協調'),
+                ),
+              ),
+            ],
+            if (_status == 'completed' && widget.onOpenCalendar != null) ...[
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.tonalIcon(
+                  onPressed: widget.onOpenCalendar,
+                  icon: const Icon(Icons.calendar_month_outlined),
+                  label: const Text('查看行事曆'),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _service.dispose();
+    super.dispose();
+  }
+}
+
+class _RelationshipDateEditorDialog extends StatefulWidget {
+  final Map<String, dynamic> initial;
+
+  const _RelationshipDateEditorDialog({required this.initial});
+
+  @override
+  State<_RelationshipDateEditorDialog> createState() =>
+      _RelationshipDateEditorDialogState();
+}
+
+class _RelationshipDateEditorDialogState
+    extends State<_RelationshipDateEditorDialog> {
+  static final List<TimeOfDay> _standardTimes = List<TimeOfDay>.unmodifiable(
+    List<TimeOfDay>.generate(
+      48,
+      (index) => TimeOfDay(hour: index ~/ 2, minute: (index % 2) * 30),
+    ),
+  );
+
+  late final TextEditingController _activity;
+  late final TextEditingController _location;
+  late final TextEditingController _budget;
+  late final TextEditingController _notes;
+  late DateTime _date;
+  late TimeOfDay _start;
+  late TimeOfDay _end;
+
+  @override
+  void initState() {
+    super.initState();
+    _activity = TextEditingController(
+      text: widget.initial['activity']?.toString() ?? '',
+    );
+    _location = TextEditingController(
+      text: widget.initial['location']?.toString() ?? '',
+    );
+    _budget = TextEditingController(
+      text: widget.initial['budget']?.toString() ?? '',
+    );
+    _notes = TextEditingController(
+      text: widget.initial['notes']?.toString() ?? '',
+    );
+    _date =
+        DateTime.tryParse(widget.initial['date']?.toString() ?? '') ??
+        DateTime.now().add(const Duration(days: 1));
+    _start =
+        _parseTime(widget.initial['start_time']) ??
+        const TimeOfDay(hour: 19, minute: 0);
+    _end =
+        _parseTime(widget.initial['end_time']) ??
+        const TimeOfDay(hour: 20, minute: 0);
+    if (_minutes(_start) >= 23 * 60 + 30) {
+      _start = const TimeOfDay(hour: 23, minute: 0);
+    }
+    if (_minutes(_end) <= _minutes(_start)) {
+      _end = _fromMinutes((_minutes(_start) + 60).clamp(30, 1410));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text(
+        '編輯共同約會',
+        style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Material(
+              type: MaterialType.transparency,
+              child: ListTile(
+                dense: true,
+                visualDensity: VisualDensity.compact,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                leading: const Icon(Icons.calendar_today_outlined, size: 18),
+                title: const Text('日期 *', style: TextStyle(fontSize: 12.5)),
+                subtitle: Text(
+                  _dateOnly(_date),
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                onTap: _pickDate,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: _timeDropdown('開始時間 *', _start, (value) {
+                    _start = value;
+                    if (_minutes(_end) <= _minutes(_start)) {
+                      _end = _fromMinutes(
+                        (_minutes(_start) + 60).clamp(30, 1410),
+                      );
+                    }
+                  }, maximum: 23 * 60),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _timeDropdown(
+                    '結束時間 *',
+                    _end,
+                    (value) => _end = value,
+                    minimum: _minutes(_start) + 1,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _activity,
+              style: const TextStyle(fontSize: 13.5),
+              decoration: const InputDecoration(
+                labelText: '想做什麼',
+                isDense: true,
+                contentPadding: EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                labelStyle: TextStyle(fontSize: 12.5),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _location,
+              style: const TextStyle(fontSize: 13.5),
+              decoration: const InputDecoration(
+                labelText: '地點',
+                isDense: true,
+                contentPadding: EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                labelStyle: TextStyle(fontSize: 12.5),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _budget,
+              style: const TextStyle(fontSize: 13.5),
+              decoration: const InputDecoration(
+                labelText: '預算',
+                isDense: true,
+                contentPadding: EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                labelStyle: TextStyle(fontSize: 12.5),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _notes,
+              minLines: 1,
+              maxLines: 3,
+              style: const TextStyle(fontSize: 13.5),
+              decoration: const InputDecoration(
+                labelText: '備註',
+                isDense: true,
+                contentPadding: EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                labelStyle: TextStyle(fontSize: 12.5),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          style: TextButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            textStyle: const TextStyle(fontSize: 12.5),
+          ),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, <String, dynamic>{
+            ...widget.initial,
+            'date': _dateOnly(_date),
+            'start_time': _clock(_start),
+            'end_time': _clock(_end),
+            'activity': _activity.text.trim(),
+            'location': _location.text.trim(),
+            'budget': _budget.text.trim(),
+            'notes': _notes.text.trim(),
+          }),
+          style: FilledButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            textStyle: const TextStyle(fontSize: 12.5),
+          ),
+          child: const Text('儲存'),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _pickDate() async {
+    final today = DateTime.now();
+    final first = DateTime(today.year - 1, today.month, today.day);
+    final last = DateTime(today.year + 2, today.month, today.day);
+    final initial = _date.isBefore(first)
+        ? first
+        : _date.isAfter(last)
+        ? last
+        : _date;
+    final picked = await showDatePicker(
+      context: context,
+      firstDate: first,
+      lastDate: last,
+      initialDate: initial,
+    );
+    if (picked != null) setState(() => _date = picked);
+  }
+
+  Widget _timeDropdown(
+    String label,
+    TimeOfDay value,
+    ValueChanged<TimeOfDay> save, {
+    int minimum = 0,
+    int maximum = 23 * 60 + 30,
+  }) {
+    final values =
+        <int>{..._standardTimes.map(_minutes), _minutes(value)}
+            .where((minutes) => minutes >= minimum && minutes <= maximum)
+            .toList()
+          ..sort();
+    return DropdownButtonFormField<int>(
+      initialValue: _minutes(value),
+      isExpanded: true,
+      decoration: InputDecoration(labelText: label),
+      items: values
+          .map(
+            (minutes) => DropdownMenuItem<int>(
+              value: minutes,
+              child: Text(_clock(_fromMinutes(minutes))),
+            ),
+          )
+          .toList(),
+      onChanged: (minutes) {
+        if (minutes == null) return;
+        setState(() => save(_fromMinutes(minutes)));
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _activity.dispose();
+    _location.dispose();
+    _budget.dispose();
+    _notes.dispose();
+    super.dispose();
+  }
+}
+
+int? _asInt(dynamic value) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  return int.tryParse(value?.toString() ?? '');
+}
+
+String _statusLabel(String value) =>
+    const <String, String>{
+      'pending_partner': '等待回覆',
+      'active': '協調中',
+      'completed': '已成立',
+      'declined': '未開始',
+      'cancelled': '已取消',
+    }[value] ??
+    value;
+
+TimeOfDay? _parseTime(dynamic value) {
+  final parts = value?.toString().split(':') ?? const <String>[];
+  if (parts.length < 2) return null;
+  final hour = int.tryParse(parts[0]);
+  final minute = int.tryParse(parts[1]);
+  if (hour == null || minute == null || hour > 23 || minute > 59) return null;
+  return TimeOfDay(hour: hour, minute: minute);
+}
+
+int _minutes(TimeOfDay value) => value.hour * 60 + value.minute;
+
+TimeOfDay _fromMinutes(int minutes) =>
+    TimeOfDay(hour: minutes ~/ 60, minute: minutes % 60);
+
+String _dateOnly(DateTime value) =>
+    '${value.year}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')}';
+
+String _clock(TimeOfDay value) =>
+    '${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';

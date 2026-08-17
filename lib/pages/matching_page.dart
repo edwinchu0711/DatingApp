@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
+import '../services/ayue_v3_api_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
@@ -19,6 +20,7 @@ class MatchingPage extends StatefulWidget {
 class _MatchingPageState extends State<MatchingPage> {
   final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
+  final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
 
   MatchingAnalysis _analysis = const MatchingAnalysis(
     currentContext: '',
@@ -546,10 +548,7 @@ class _MatchingPageState extends State<MatchingPage> {
               ),
               const Spacer(),
               if (_isLoadingAnalysis)
-                const AppLoadingIndicator(
-                  size: 20,
-                  showQuotes: false,
-                ),
+                const AppLoadingIndicator(size: 20, showQuotes: false),
             ],
           ),
           const SizedBox(height: 10),
@@ -896,23 +895,19 @@ class _MatchingPageState extends State<MatchingPage> {
     if (userId == null) return null;
     setState(() => _pendingInvitationActions.add(invitation.matchId));
     try {
-      MatchActionResponse response;
-      if (accepted) {
-        response = await _matchmakingService.acceptMatch(
-          userId: userId,
-          matchId: invitation.matchId,
-        );
-      } else {
-        await _matchmakingService.declineMatch(
-          userId: userId,
-          matchId: invitation.matchId,
-          explicitReasons: explicitReasons,
-        );
-        response = const MatchActionResponse(
-          status: 'success',
-          newStatus: 'declined',
-        );
-      }
+      final decision = await _ayueV3Service.decideMatch(
+        userId: userId,
+        matchId: invitation.matchId,
+        action: accepted ? 'accept' : 'decline',
+        expectedStatus: 'pending',
+        explicitReasons: explicitReasons,
+      );
+      final response = MatchActionResponse(
+        status: decision.status,
+        newStatus: decision.newStatus,
+        otherId: decision.otherId,
+        otherName: decision.otherName,
+      );
       if (!mounted) return response;
       setState(() {
         _invitations = _invitations
@@ -920,6 +915,14 @@ class _MatchingPageState extends State<MatchingPage> {
             .toList();
       });
       return response;
+    } on AyueV3ApiException catch (error) {
+      if (error.isStaleMatchDecision) {
+        await _loadAnalysis();
+        if (mounted) _showError('配對狀態已同步，剛才的操作沒有自動重送。');
+      } else if (mounted) {
+        _showError(error.toString());
+      }
+      return null;
     } catch (e) {
       if (mounted) _showError(e.toString());
       return null;
@@ -989,10 +992,7 @@ class _MatchingPageState extends State<MatchingPage> {
               const VibeTag('AI Profile', icon: Icons.bubble_chart),
               const Spacer(),
               if (_isLoadingAnalysis)
-                const AppLoadingIndicator(
-                  size: 20,
-                  showQuotes: false,
-                ),
+                const AppLoadingIndicator(size: 20, showQuotes: false),
             ],
           ),
           const SizedBox(height: 10),
@@ -1149,6 +1149,7 @@ class _MatchingPageState extends State<MatchingPage> {
   @override
   void dispose() {
     _matchmakingService.dispose();
+    _ayueV3Service.dispose();
     super.dispose();
   }
 }

@@ -14,6 +14,10 @@ class AuthService {
   /// Mock 模式開關（測試時設置為 true）
   static bool useMock = false;
 
+  /// In-memory profile cache. Profiles change rarely; caching avoids repeated
+  /// Appwrite round-trips on every page load. Cleared on update/logout.
+  static final Map<String, models.Document> _profileCache = {};
+
   AuthService() {
     _account = Account(_client);
     _databases = Databases(_client);
@@ -99,6 +103,8 @@ class AuthService {
       await _account.deleteSession(sessionId: 'current');
     } catch (e) {
       // Ignore if no session exists
+    } finally {
+      _profileCache.clear();
     }
   }
 
@@ -150,11 +156,15 @@ class AuthService {
 
   // Get user profile from Appwrite
   Future<models.Document> getUserProfile(String userId) async {
-    return await _databases.getDocument(
+    final cached = _profileCache[userId];
+    if (cached != null) return cached;
+    final document = await _databases.getDocument(
       databaseId: AppwriteConfig.databaseId,
       collectionId: AppwriteConfig.collectionId,
       documentId: userId,
     );
+    _profileCache[userId] = document;
+    return document;
   }
 
   // Update user profile
@@ -162,12 +172,14 @@ class AuthService {
     required String userId,
     required Map<String, dynamic> data,
   }) async {
-    return await _databases.updateDocument(
+    final document = await _databases.updateDocument(
       databaseId: AppwriteConfig.databaseId,
       collectionId: AppwriteConfig.collectionId,
       documentId: userId,
       data: data,
     );
+    _profileCache[userId] = document;
+    return document;
   }
 
   // Upload profile photo

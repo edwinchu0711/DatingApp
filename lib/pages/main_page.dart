@@ -19,11 +19,12 @@ class MainPage extends StatefulWidget {
 class _MainPageState extends State<MainPage> {
   final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
+  final GlobalKey<ChatListPageState> _chatListKey = GlobalKey();
   int _selectedIndex = 1;
   bool _didCheckOnboarding = false;
 
   late final List<Widget> _pages = [
-    const ChatListPage(),
+    ChatListPage(key: _chatListKey),
     const MatchingPage(),
     const SettingsPage(),
     MatchResultsPage(key: MatchResultsPage.sharedKey),
@@ -57,7 +58,12 @@ class _MainPageState extends State<MainPage> {
   }
 
   void _onItemTapped(int index) {
-    setState(() => _selectedIndex = index);
+    setState(() {
+      if (index == 0 && _selectedIndex != 0) {
+        _chatListKey.currentState?.refreshFromParent();
+      }
+      _selectedIndex = index;
+    });
   }
 
   @override

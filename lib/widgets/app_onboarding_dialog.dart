@@ -53,7 +53,7 @@ class _AppOnboardingDialogState extends State<_AppOnboardingDialog> {
       icon: Icons.forum_rounded,
       eyebrow: '第三站 · 聊天助攻',
       title: '卡住時，私下問阿月',
-      body: '進入雙人聊天室後，可打開「阿月悄悄話」，請她觀察聊天、協調約會，或一起玩默契小測驗。',
+      body: '進入雙人聊天室後，可打開「阿月悄悄話」，請她觀察聊天或發起約會協調。共同表單會回到雙人聊天室顯示。',
       tips: ['阿月只根據已知互動提供建議', '你可以隨時回到個人頁調整設定'],
     ),
   ];

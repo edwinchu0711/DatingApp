@@ -140,7 +140,7 @@ class GlassCard extends StatelessWidget {
             border ?? Border.all(color: DreamyColors.border(context), width: 1),
         boxShadow: boxShadow ?? DreamyColors.cardShadow(context),
       ),
-      child: child,
+      child: Material(type: MaterialType.transparency, child: child),
     );
 
     final card = ClipRRect(
