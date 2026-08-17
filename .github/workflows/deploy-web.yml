@@ -24,12 +24,16 @@ jobs:
         run: flutter pub get
 
       - name: Build Flutter Web
-        run: flutter build web --release --base-href=/DatingApp/
+        # 注意：base-href 必須與目標公開倉庫名稱一致（前後加斜線，例如 /dating-app-pages/）
+        # 如果目標倉庫是 <username>.github.io 根網域倉庫，則改為 --base-href=/
+        run: flutter build web --release --base-href=/dating-app-pages/
 
-      - name: Deploy to GitHub Pages
+      - name: Deploy to External GitHub Pages
         uses: peaceiris/actions-gh-pages@v4
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
+          personal_token: ${{ secrets.PAGES_PAT }}
+          external_repository: sunnysideup116116-bit/dating-app-pages # 請確認/替換為你的公開倉庫 (帳號/倉庫名)
           publish_dir: ./build/web
           publish_branch: gh-pages
           force_orphan: true
+
