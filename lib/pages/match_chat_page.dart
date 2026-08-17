@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
@@ -834,6 +835,79 @@ class _MatchChatPageState extends State<MatchChatPage> {
     final totalHeaderHeight = topPadding + 60.0;
     final isDrift = DreamyColors.isEtherealDrift(context);
 
+    final headerContent = Container(
+      decoration: BoxDecoration(
+        color: DreamyColors.isLight(context)
+            ? Colors.white.withValues(alpha: kIsWeb ? 0.95 : 0.85)
+            : DreamyColors.surface2(context).withValues(alpha: kIsWeb ? 0.92 : 0.75),
+        border: Border(
+          bottom: BorderSide(
+            color: DreamyColors.textPrimaryColor(context).withValues(
+              alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
+            ),
+            width: 0.5,
+          ),
+        ),
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: SizedBox(
+          height: 60.0,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              children: [
+                IconButton(
+                  icon: Icon(
+                    Icons.arrow_back,
+                    color: DreamyColors.textPrimaryColor(context),
+                  ),
+                  onPressed: () => Navigator.pop(context),
+                ),
+                const GlowAvatar(
+                  size: 42,
+                  fallbackIcon: Icons.auto_awesome,
+                  glowColor: DreamyColors.accent,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '找阿月配對',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      Text(
+                        '深夜 AI 顧問',
+                        style: TextStyle(
+                          color: DreamyColors.textSubColor(context),
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: '阿月行事曆',
+                  icon: const Icon(Icons.calendar_month_outlined),
+                  onPressed: _userId == null
+                      ? null
+                      : () => Navigator.push<void>(
+                          context,
+                          _dreamRoute<void>(
+                            AyueCalendarPage(userId: _userId!),
+                          ),
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
     return Scaffold(
       backgroundColor: isDrift
           ? Colors.transparent
@@ -841,83 +915,14 @@ class _MatchChatPageState extends State<MatchChatPage> {
       extendBodyBehindAppBar: true,
       appBar: PreferredSize(
         preferredSize: Size.fromHeight(totalHeaderHeight),
-        child: ClipRRect(
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-            child: Container(
-              decoration: BoxDecoration(
-                color: DreamyColors.isLight(context)
-                    ? Colors.white.withValues(alpha: 0.85)
-                    : DreamyColors.surface2(context).withValues(alpha: 0.75),
-                border: Border(
-                  bottom: BorderSide(
-                    color: DreamyColors.textPrimaryColor(context).withValues(
-                      alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-                    ),
-                    width: 0.5,
-                  ),
+        child: kIsWeb
+            ? headerContent
+            : ClipRRect(
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                  child: headerContent,
                 ),
               ),
-              child: SafeArea(
-                bottom: false,
-                child: SizedBox(
-                  height: 60.0,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Row(
-                      children: [
-                        IconButton(
-                          icon: Icon(
-                            Icons.arrow_back,
-                            color: DreamyColors.textPrimaryColor(context),
-                          ),
-                          onPressed: () => Navigator.pop(context),
-                        ),
-                        const GlowAvatar(
-                          size: 42,
-                          fallbackIcon: Icons.auto_awesome,
-                          glowColor: DreamyColors.accent,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                '找阿月配對',
-                                style: Theme.of(context).textTheme.titleMedium,
-                              ),
-                              Text(
-                                '深夜 AI 顧問',
-                                style: TextStyle(
-                                  color: DreamyColors.textSubColor(context),
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: '阿月行事曆',
-                          icon: const Icon(Icons.calendar_month_outlined),
-                          onPressed: _userId == null
-                              ? null
-                              : () => Navigator.push<void>(
-                                  context,
-                                  _dreamRoute<void>(
-                                    AyueCalendarPage(userId: _userId!),
-                                  ),
-                                ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
       ),
       body: DreamyBackground(
         imageAsset: kOtterBackground2Asset,

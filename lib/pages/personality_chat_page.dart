@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -402,11 +403,83 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
     final totalHeaderHeight = topPadding + 60.0;
     final isDrift = DreamyColors.isEtherealDrift(context);
 
+    final headerContent = Container(
+      decoration: BoxDecoration(
+        color: DreamyColors.isLight(context)
+            ? Colors.white.withValues(alpha: kIsWeb ? 0.95 : 0.85)
+            : DreamyColors.surface2(context).withValues(alpha: kIsWeb ? 0.92 : 0.75),
+        border: Border(
+          bottom: BorderSide(
+            color: DreamyColors.textPrimaryColor(context).withValues(
+              alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
+            ),
+            width: 0.5,
+          ),
+        ),
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: SizedBox(
+          height: 60.0,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              children: [
+                if (!widget.forceOnboarding || _isComplete)
+                  IconButton(
+                    icon: Icon(
+                      Icons.arrow_back,
+                      color: DreamyColors.textPrimaryColor(context),
+                    ),
+                    onPressed: () => Navigator.pop(context),
+                  )
+                else
+                  const SizedBox(width: 48),
+                const GlowAvatar(
+                  size: 42,
+                  fallbackIcon: Icons.psychology_alt,
+                  glowColor: DreamyColors.primary,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        style: Theme.of(
+                          context,
+                        ).textTheme.titleMedium,
+                      ),
+                      Text(
+                        '像懂你的朋友，不像問卷',
+                        style: TextStyle(
+                          color: DreamyColors.textSubColor(context),
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
     return PopScope(
       canPop: !widget.forceOnboarding || _isComplete,
       onPopInvokedWithResult: (didPop, result) {
-        if (!didPop && widget.forceOnboarding && !_isComplete) {
-          _showError('先完成第一版個性分析，AI 才能幫你配得更準。');
+        if (didPop) return;
+        if (widget.forceOnboarding && !_isComplete) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('請先完成自我介紹，讓阿月更懂你'),
+              duration: Duration(seconds: 2),
+            ),
+          );
         }
       },
       child: Scaffold(
@@ -416,76 +489,14 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
         extendBodyBehindAppBar: true,
         appBar: PreferredSize(
           preferredSize: Size.fromHeight(totalHeaderHeight),
-          child: ClipRRect(
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: DreamyColors.isLight(context)
-                      ? Colors.white.withValues(alpha: 0.85)
-                      : DreamyColors.surface2(context).withValues(alpha: 0.75),
-                  border: Border(
-                    bottom: BorderSide(
-                      color: DreamyColors.textPrimaryColor(context).withValues(
-                        alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-                      ),
-                      width: 0.5,
-                    ),
+          child: kIsWeb
+              ? headerContent
+              : ClipRRect(
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                    child: headerContent,
                   ),
                 ),
-                child: SafeArea(
-                  bottom: false,
-                  child: SizedBox(
-                    height: 60.0,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      child: Row(
-                        children: [
-                          if (!widget.forceOnboarding || _isComplete)
-                            IconButton(
-                              icon: Icon(
-                                Icons.arrow_back,
-                                color: DreamyColors.textPrimaryColor(context),
-                              ),
-                              onPressed: () => Navigator.pop(context),
-                            )
-                          else
-                            const SizedBox(width: 48),
-                          const GlowAvatar(
-                            size: 42,
-                            fallbackIcon: Icons.psychology_alt,
-                            glowColor: DreamyColors.primary,
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  title,
-                                  style: Theme.of(
-                                    context,
-                                  ).textTheme.titleMedium,
-                                ),
-                                Text(
-                                  '像懂你的朋友，不像問卷',
-                                  style: TextStyle(
-                                    color: DreamyColors.textSubColor(context),
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
         ),
         body: DreamyBackground(
           imageAsset: kOtterBackground2Asset,

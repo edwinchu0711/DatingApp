@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../models/chat_media.dart';
@@ -224,78 +225,82 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
     final topPadding = MediaQuery.of(context).padding.top;
     final totalHeaderHeight = topPadding + 60.0;
 
+    final headerContent = Container(
+      decoration: BoxDecoration(
+        color: DreamyColors.isLight(context)
+            ? Colors.white.withValues(alpha: kIsWeb ? 0.95 : 0.85)
+            : DreamyColors.surface2(context).withValues(alpha: kIsWeb ? 0.92 : 0.75),
+        border: Border(
+          bottom: BorderSide(
+            color: DreamyColors.textPrimaryColor(context).withValues(
+              alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
+            ),
+            width: 0.5,
+          ),
+        ),
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: SizedBox(
+          height: 60.0,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              children: [
+                IconButton(
+                  icon: Icon(
+                    Icons.arrow_back,
+                    color: DreamyColors.textPrimaryColor(context),
+                  ),
+                  onPressed: () => Navigator.pop(context),
+                ),
+                const GlowAvatar(
+                  size: 42,
+                  image: AssetImage('assets/images/講悄悄話.webp'),
+                  fallbackIcon: Icons.dark_mode_rounded,
+                  clipCircle: false,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        '阿月悄悄話',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      Text(
+                        '關於 ${widget.otherUserName}，只有你看得到',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       extendBodyBehindAppBar: true,
       appBar: PreferredSize(
         preferredSize: Size.fromHeight(totalHeaderHeight),
-        child: ClipRRect(
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-            child: Container(
-              decoration: BoxDecoration(
-                color: DreamyColors.isLight(context)
-                    ? Colors.white.withValues(alpha: 0.85)
-                    : DreamyColors.surface2(context).withValues(alpha: 0.75),
-                border: Border(
-                  bottom: BorderSide(
-                    color: DreamyColors.textPrimaryColor(context).withValues(
-                      alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-                    ),
-                    width: 0.5,
-                  ),
+        child: kIsWeb
+            ? headerContent
+            : ClipRRect(
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                  child: headerContent,
                 ),
               ),
-              child: SafeArea(
-                bottom: false,
-                child: SizedBox(
-                  height: 60.0,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Row(
-                      children: [
-                        IconButton(
-                          icon: Icon(
-                            Icons.arrow_back,
-                            color: DreamyColors.textPrimaryColor(context),
-                          ),
-                          onPressed: () => Navigator.pop(context),
-                        ),
-                        const GlowAvatar(
-                          size: 42,
-                          image: AssetImage('assets/images/講悄悄話.webp'),
-                          fallbackIcon: Icons.dark_mode_rounded,
-                          clipCircle: false,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Text(
-                                '阿月悄悄話',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.titleMedium,
-                              ),
-                              Text(
-                                '關於 ${widget.otherUserName}，只有你看得到',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
       ),
       body: DreamyBackground(
         child: Column(

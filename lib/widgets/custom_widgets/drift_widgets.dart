@@ -1,5 +1,6 @@
 import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../theme/ethereal_drift_tokens.dart';
@@ -61,25 +62,34 @@ class DriftGlassPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = OtterTokens.of(context);
+    final container = Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: fill ?? (kIsWeb ? tokens.glassFill.withValues(alpha: 0.88) : tokens.glassFill),
+        borderRadius: BorderRadius.circular(radius),
+        border:
+            border ??
+            Border.all(
+              color: tokens.outlineVariant.withValues(alpha: 0.4),
+              width: 1,
+            ),
+        boxShadow: boxShadow,
+      ),
+      child: child,
+    );
+
+    if (kIsWeb) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: container,
+      );
+    }
+
     return ClipRRect(
       borderRadius: BorderRadius.circular(radius),
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-        child: Container(
-          padding: padding,
-          decoration: BoxDecoration(
-            color: fill ?? tokens.glassFill,
-            borderRadius: BorderRadius.circular(radius),
-            border:
-                border ??
-                Border.all(
-                  color: tokens.outlineVariant.withValues(alpha: 0.4),
-                  width: 1,
-                ),
-            boxShadow: boxShadow,
-          ),
-          child: child,
-        ),
+        child: container,
       ),
     );
   }

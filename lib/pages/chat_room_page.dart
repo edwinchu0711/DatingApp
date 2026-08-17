@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:appwrite/appwrite.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -385,6 +386,32 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     final headerContentHeight = isDrift ? 52.0 : 64.0;
     final totalHeaderHeight = topPadding + headerContentHeight;
 
+    final headerContent = Container(
+      decoration: BoxDecoration(
+        color: DreamyColors.isLight(context)
+            ? Colors.white.withValues(alpha: kIsWeb ? 0.95 : 0.85)
+            : DreamyColors.surface2(context).withValues(alpha: kIsWeb ? 0.92 : 0.75),
+        border: Border(
+          bottom: BorderSide(
+            color: DreamyColors.textPrimaryColor(context).withValues(
+              alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
+            ),
+            width: 0.5,
+          ),
+        ),
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: SizedBox(
+          height: headerContentHeight,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: _buildAppBarContent(context),
+          ),
+        ),
+      ),
+    );
+
     return Scaffold(
       backgroundColor: isDrift
           ? Colors.transparent
@@ -392,36 +419,14 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
       extendBodyBehindAppBar: true,
       appBar: PreferredSize(
         preferredSize: Size.fromHeight(totalHeaderHeight),
-        child: ClipRRect(
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-            child: Container(
-              decoration: BoxDecoration(
-                color: DreamyColors.isLight(context)
-                    ? Colors.white.withValues(alpha: 0.85)
-                    : DreamyColors.surface2(context).withValues(alpha: 0.75),
-                border: Border(
-                  bottom: BorderSide(
-                    color: DreamyColors.textPrimaryColor(context).withValues(
-                      alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-                    ),
-                    width: 0.5,
-                  ),
+        child: kIsWeb
+            ? headerContent
+            : ClipRRect(
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                  child: headerContent,
                 ),
               ),
-              child: SafeArea(
-                bottom: false,
-                child: SizedBox(
-                  height: headerContentHeight,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: _buildAppBarContent(context),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
       ),
       body: DreamyBackground(
         imageAsset: kOtterBackground2Asset,

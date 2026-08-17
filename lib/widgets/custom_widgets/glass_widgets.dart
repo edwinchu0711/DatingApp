@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../theme/ethereal_drift_tokens.dart';
@@ -145,7 +146,7 @@ class GlassCard extends StatelessWidget {
 
     final card = ClipRRect(
       borderRadius: BorderRadius.circular(effectiveRadius),
-      child: blur
+      child: (blur && !kIsWeb)
           ? BackdropFilter(
               filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
               child: content,
