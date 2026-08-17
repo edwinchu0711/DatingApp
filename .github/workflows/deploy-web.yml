@@ -26,7 +26,7 @@ jobs:
       - name: Build Flutter Web
         # 注意：base-href 必須與目標公開倉庫名稱一致（前後加斜線，例如 /dating-app-pages/）
         # 如果目標倉庫是 <username>.github.io 根網域倉庫，則改為 --base-href=/
-        run: flutter build web --release --web-renderer canvaskit --base-href=/dating-app-pages/
+        run: flutter build web --release --base-href=/dating-app-pages/
 
       - name: Deploy to External GitHub Pages
         uses: peaceiris/actions-gh-pages@v4
