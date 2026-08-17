@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
@@ -56,6 +57,7 @@ class _RegisterPageState extends State<RegisterPage> {
   String? _selectedGender;
   String? _selectedRegion;
   File? _profileImage;
+  Uint8List? _profileImageBytes;
   bool _isLoading = false;
   bool _obscurePassword = true;
 
@@ -67,7 +69,11 @@ class _RegisterPageState extends State<RegisterPage> {
       imageQuality: 85,
     );
 
-    if (pickedFile != null) {
+    if (pickedFile == null) return;
+    if (kIsWeb) {
+      final bytes = await pickedFile.readAsBytes();
+      setState(() => _profileImageBytes = bytes);
+    } else {
       setState(() => _profileImage = File(pickedFile.path));
     }
   }
@@ -105,12 +111,19 @@ class _RegisterPageState extends State<RegisterPage> {
       }
 
       String? photoId;
-      if (_profileImage != null) {
+      final profileImageBytes = _profileImageBytes;
+      if (_profileImage != null || profileImageBytes != null) {
         try {
-          final file = await _authService.uploadProfilePhoto(
-            userId,
-            _profileImage!.path,
-          );
+          final file = kIsWeb
+              ? await _authService.uploadProfilePhotoBytes(
+                  userId,
+                  profileImageBytes!,
+                  filename: 'profile_$userId.jpg',
+                )
+              : await _authService.uploadProfilePhoto(
+                  userId,
+                  _profileImage!.path,
+                );
           photoId = file.$id;
         } catch (e) {
           debugPrint('Photo upload failed: $e');
@@ -212,9 +225,13 @@ class _RegisterPageState extends State<RegisterPage> {
                           onTap: _pickImage,
                           child: GlowAvatar(
                             size: 78,
-                            image: _profileImage != null
-                                ? FileImage(_profileImage!)
-                                : null,
+                            image: kIsWeb
+                                ? (_profileImageBytes != null
+                                      ? MemoryImage(_profileImageBytes!)
+                                      : null)
+                                : (_profileImage != null
+                                      ? FileImage(_profileImage!)
+                                      : null),
                             fallbackIcon: Icons.person,
                             useOtterMascot: false,
                           ),

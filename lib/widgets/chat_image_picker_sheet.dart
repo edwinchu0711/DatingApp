@@ -1,7 +1,9 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:photo_manager_image_provider/photo_manager_image_provider.dart';
 
@@ -10,6 +12,9 @@ import '../widgets/custom_widgets/dreamy_colors.dart';
 /// Inline album-grid photo picker, matching the post-composer UX.
 ///
 /// Can be embedded inline in a chat screen or shown via bottom sheet.
+///
+/// On web, photo_manager has no implementation, so the picker falls back to
+/// the browser file picker ([ImagePicker]) — one image at a time.
 class ChatImagePickerSheet extends StatefulWidget {
   final ValueChanged<XFile>? onImagePicked;
   final VoidCallback? onClose;
@@ -50,7 +55,44 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _loadPhotos();
+    if (kIsWeb) {
+      _pickFromWeb();
+    } else {
+      _loadPhotos();
+    }
+  }
+
+  Future<void> _pickFromWeb() async {
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 90,
+      );
+      if (!mounted) return;
+      if (picked != null) {
+        if (widget.onImagePicked != null) {
+          widget.onImagePicked!(picked);
+        } else {
+          Navigator.pop(context, picked);
+        }
+      } else {
+        if (widget.onClose != null) {
+          widget.onClose!();
+        } else {
+          Navigator.pop(context);
+        }
+      }
+    } catch (e) {
+      debugPrint('Chat image pick error: $e');
+      if (!mounted) return;
+      if (widget.onClose != null) {
+        widget.onClose!();
+      } else {
+        Navigator.pop(context);
+      }
+    }
   }
 
   @override

@@ -145,7 +145,9 @@ class ChatMessage {
       messageType: 'image',
       metadata: <String, dynamic>{'file_id': fileId},
       media: localPath != null && localPath.isNotEmpty
-          ? ChatMedia(uri: Uri.file(localPath), altText: '聊天圖片')
+          ? kIsWeb
+                ? ChatMedia(uri: Uri.parse(localPath), altText: '聊天圖片')
+                : ChatMedia(uri: Uri.file(localPath), altText: '聊天圖片')
           : ChatMedia.fromMessage(
               messageType: 'image',
               metadata: <String, dynamic>{'file_id': fileId},

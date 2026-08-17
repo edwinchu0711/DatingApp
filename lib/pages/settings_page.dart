@@ -1,7 +1,7 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:appwrite/models.dart' as models;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
@@ -1029,6 +1029,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   bool _locationLoaded = false;
   String? _locationLoadError;
   File? _newProfileImage;
+  Uint8List? _newProfileImageBytes;
 
   late final TextEditingController _nameController;
   late final TextEditingController _phoneController;
@@ -1099,7 +1100,13 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
     );
 
     if (pickedFile != null && mounted) {
-      setState(() => _newProfileImage = File(pickedFile.path));
+      if (kIsWeb) {
+        final bytes = await pickedFile.readAsBytes();
+        if (!mounted) return;
+        setState(() => _newProfileImageBytes = bytes);
+      } else {
+        setState(() => _newProfileImage = File(pickedFile.path));
+      }
     }
   }
 
@@ -1116,11 +1123,18 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
         );
       }
       String? photoId = widget.userData?['photo_id'];
-      if (_newProfileImage != null) {
-        final file = await _authService.uploadProfilePhoto(
-          widget.userId!,
-          _newProfileImage!.path,
-        );
+      final newProfileImageBytes = _newProfileImageBytes;
+      if (_newProfileImage != null || newProfileImageBytes != null) {
+        final file = kIsWeb
+            ? await _authService.uploadProfilePhotoBytes(
+                widget.userId!,
+                newProfileImageBytes!,
+                filename: 'profile_${widget.userId}.jpg',
+              )
+            : await _authService.uploadProfilePhoto(
+                widget.userId!,
+                _newProfileImage!.path,
+              );
         photoId = file.$id;
       }
 
@@ -1259,11 +1273,14 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   }
 
   Widget _buildEditableAvatar() {
-    if (_newProfileImage != null) {
+    final newProfileImageBytes = _newProfileImageBytes;
+    if (_newProfileImage != null || newProfileImageBytes != null) {
       return GlowAvatar(
         size: 124,
-        child: Image.file(_newProfileImage!, fit: BoxFit.cover),
         useOtterMascot: false,
+        child: kIsWeb
+            ? Image.memory(newProfileImageBytes!, fit: BoxFit.cover)
+            : Image.file(_newProfileImage!, fit: BoxFit.cover),
       );
     }
     final photoId = widget.userData?['photo_id'];

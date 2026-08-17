@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../models/chat_media.dart';
@@ -177,6 +178,25 @@ class _LocalImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final path = media.uri.path;
+    final isBlob = kIsWeb && media.uri.scheme == 'blob';
+    if (isBlob) {
+      final imageProvider = NetworkImage(media.uri.toString());
+      return GestureDetector(
+        onTap: isPending ? null : () => onTap?.call(imageProvider),
+        child: Stack(
+          children: [
+            Image(
+              image: imageProvider,
+              fit: BoxFit.cover,
+              gaplessPlayback: true,
+              errorBuilder: (context, error, stackTrace) =>
+                  const _ImageFallback(),
+            ),
+            if (isPending) const Positioned.fill(child: _PendingOverlay()),
+          ],
+        ),
+      );
+    }
     final file = path.isNotEmpty ? File(path) : null;
     if (file == null || !file.existsSync()) {
       return const AspectRatio(

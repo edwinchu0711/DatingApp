@@ -70,6 +70,9 @@ class ChatImageCacheService {
 
   /// Returns cached bytes for [fileId], downloading and storing them on a
   /// miss. Entries older than [maxAge] are deleted and re-downloaded.
+  ///
+  /// On web there is no file system, so caching is in-memory only and the
+  /// expiry sweep is a no-op.
   Future<List<int>> getImageBytes(
     String fileId, {
     String bucketId = AppwriteConfig.chatAttachmentsBucketId,
@@ -78,27 +81,29 @@ class ChatImageCacheService {
     final inMemory = _memoryCache[key];
     if (inMemory != null) return inMemory;
 
-    final dir = await _ensureCacheDir();
-    final file = _fileFor(dir, bucketId, fileId);
+    if (!kIsWeb) {
+      final dir = await _ensureCacheDir();
+      final file = _fileFor(dir, bucketId, fileId);
 
-    if (file.existsSync()) {
-      final age = DateTime.now().difference(file.lastModifiedSync());
-      if (age <= maxAge) {
-        final bytes = Uint8List.fromList(file.readAsBytesSync());
-        _memoryCache[key] = bytes;
-        return bytes;
-      }
-      try {
-        file.deleteSync();
-      } catch (_) {
-        // Ignore deletion failures; fall through to re-download.
+      if (file.existsSync()) {
+        final age = DateTime.now().difference(file.lastModifiedSync());
+        if (age <= maxAge) {
+          final bytes = Uint8List.fromList(file.readAsBytesSync());
+          _memoryCache[key] = bytes;
+          return bytes;
+        }
+        try {
+          file.deleteSync();
+        } catch (_) {
+          // Ignore deletion failures; fall through to re-download.
+        }
       }
     }
 
     final inFlight = _inFlight[key];
     if (inFlight != null) return inFlight;
 
-    final future = _download(fileId, file, bucketId: bucketId, key: key);
+    final future = _download(fileId, bucketId: bucketId, key: key);
     _inFlight[key] = future;
     try {
       return await future;
@@ -146,8 +151,7 @@ class ChatImageCacheService {
   }
 
   Future<List<int>> _download(
-    String fileId,
-    File file, {
+    String fileId, {
     required String bucketId,
     required String key,
   }) async {
@@ -157,10 +161,14 @@ class ChatImageCacheService {
             bucketId: bucketId,
             fileId: fileId,
           );
-    try {
-      file.writeAsBytesSync(bytes, flush: true);
-    } catch (_) {
-      // Cache write failures are non-fatal; the bytes are still returned.
+    if (!kIsWeb) {
+      try {
+        final dir = await _ensureCacheDir();
+        final file = _fileFor(dir, bucketId, fileId);
+        file.writeAsBytesSync(bytes, flush: true);
+      } catch (_) {
+        // Cache write failures are non-fatal; the bytes are still returned.
+      }
     }
     _memoryCache[key] = bytes is Uint8List
         ? bytes
@@ -169,8 +177,9 @@ class ChatImageCacheService {
   }
 
   /// Deletes every cached file older than [maxAge]. Returns the number of
-  /// files removed.
+  /// files removed. On web this is a no-op (memory cache only).
   Future<int> cleanupExpired() async {
+    if (kIsWeb) return 0;
     final dir = await _ensureCacheDir();
     final cutoff = DateTime.now().subtract(maxAge);
     var removed = 0;

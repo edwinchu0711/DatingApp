@@ -4,7 +4,6 @@ import 'package:appwrite/models.dart' as models;
 import 'package:flutter/foundation.dart';
 import 'appwrite_config.dart';
 import 'mock_auth_service.dart';
-
 class AuthService {
   final Client _client = AppwriteConfig.getClient();
   late final Account _account;
@@ -180,6 +179,35 @@ class AuthService {
     );
     _profileCache[userId] = document;
     return document;
+  }
+
+  // Upload profile photo from bytes (used on web where there is no file path).
+  Future<models.File> uploadProfilePhotoBytes(
+    String userId,
+    Uint8List bytes, {
+    String filename = 'profile_photo.jpg',
+  }) async {
+    if (useMock) {
+      return models.File(
+        $id: 'mock-photo-id',
+        $createdAt: DateTime.now().toIso8601String(),
+        $updatedAt: DateTime.now().toIso8601String(),
+        bucketId: AppwriteConfig.bucketId,
+        name: filename,
+        signature: '',
+        mimeType: 'image/jpeg',
+        sizeOriginal: bytes.length,
+        chunksTotal: 1,
+        chunksUploaded: 1,
+        $permissions: [],
+      );
+    }
+    final file = await _storage.createFile(
+      bucketId: AppwriteConfig.bucketId,
+      fileId: ID.unique(),
+      file: InputFile.fromBytes(bytes: bytes, filename: filename),
+    );
+    return file;
   }
 
   // Upload profile photo
