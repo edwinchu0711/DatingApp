@@ -1,11 +1,12 @@
 {
-    "name": "Folks",
+    "name": "Folks 深夜配對",
     "short_name": "Folks",
-    "start_url": ".",
+    "start_url": "/DatingApp/",
+    "scope": "/DatingApp/",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#0D0D0D",
+    "theme_color": "#0D0D0D",
+    "description": "深夜配對空間 — AI 配對、聊天與社群動態",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

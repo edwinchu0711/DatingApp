@@ -18,7 +18,8 @@
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="A new Flutter project.">
+  <meta name="description" content="Folks 深夜配對空間 — AI 配對、聊天與社群動態">
+  <meta name="theme-color" content="#0D0D0D">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
@@ -42,5 +43,21 @@
     * https://docs.flutter.dev/platform-integration/web/initialization
   -->
   <script src="flutter_bootstrap.js" async></script>
+
+  <!--
+    Register the Firebase Cloud Messaging service worker for web push
+    notifications. firebase_messaging_web also registers it lazily when
+    getToken() is called; registering it here up front avoids a race and
+    makes sure background notifications work from the first visit.
+  -->
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('firebase-messaging-sw.js').catch(function (error) {
+          console.warn('FCM service worker registration failed:', error);
+        });
+      });
+    }
+  </script>
 </body>
 </html>
