@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -19,7 +21,9 @@ import 'widgets/custom_widgets.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await AuthService.initializeAppwrite();
-  await LiquidGlassWidgets.initialize();
+  if (!kIsWeb) {
+    await LiquidGlassWidgets.initialize();
+  }
   try {
     await Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,
@@ -29,7 +33,8 @@ void main() async {
     debugPrint('Firebase initialize failed (push disabled): $e');
   }
   unawaited(ChatImageCacheService().cleanupExpired());
-  runApp(LiquidGlassWidgets.wrap(child: const MyApp()));
+  const app = MyApp();
+  runApp(kIsWeb ? app : LiquidGlassWidgets.wrap(child: app));
 }
 
 class MyApp extends StatelessWidget {
@@ -48,6 +53,15 @@ class MyApp extends StatelessWidget {
             scaffoldMessengerKey:
                 PushNotificationService.instance.scaffoldMessengerKey,
             theme: themeProvider.themeData,
+            scrollBehavior: const MaterialScrollBehavior().copyWith(
+              dragDevices: {
+                PointerDeviceKind.mouse,
+                PointerDeviceKind.touch,
+                PointerDeviceKind.stylus,
+                PointerDeviceKind.trackpad,
+              },
+              physics: const BouncingScrollPhysics(),
+            ),
             builder: (context, child) {
               final brightness = Theme.of(context).brightness;
               return AnnotatedRegion<SystemUiOverlayStyle>(

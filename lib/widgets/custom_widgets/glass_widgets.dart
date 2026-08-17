@@ -565,6 +565,8 @@ class FloatingNavBar extends StatelessWidget {
                                           item.assetPath!,
                                           width: 30,
                                           height: 30,
+                                          cacheWidth: 60,
+                                          cacheHeight: 60,
                                           fit: BoxFit.contain,
                                           errorBuilder:
                                               (context, error, stackTrace) {
