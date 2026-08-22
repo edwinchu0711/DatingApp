@@ -68,10 +68,10 @@ class _AppOnboardingDialogState extends State<_AppOnboardingDialog> {
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
       backgroundColor: Colors.transparent,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 430),
+        constraints: const BoxConstraints(maxWidth: 390),
         child: GlassCard(
-          radius: 28,
-          padding: const EdgeInsets.fromLTRB(24, 22, 24, 20),
+          radius: 24,
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
           color: DreamyColors.surface(context).withValues(alpha: 0.97),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -81,9 +81,13 @@ class _AppOnboardingDialogState extends State<_AppOnboardingDialog> {
                 children: [
                   Text(
                     'FOLKS FIELD GUIDE',
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      letterSpacing: 1.5,
-                      fontWeight: FontWeight.w700,
+                    style: TextStyle(
+                      fontSize: 10,
+                      letterSpacing: 1.2,
+                      fontWeight: FontWeight.w600,
+                      color: DreamyColors.textPrimaryColor(
+                        context,
+                      ).withValues(alpha: 0.5),
                     ),
                   ),
                   const Spacer(),
@@ -93,7 +97,7 @@ class _AppOnboardingDialogState extends State<_AppOnboardingDialog> {
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 6),
               AnimatedSwitcher(
                 duration: const Duration(milliseconds: 280),
                 transitionBuilder: (child, animation) => FadeTransition(
@@ -111,47 +115,75 @@ class _AppOnboardingDialogState extends State<_AppOnboardingDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Container(
-                      width: 64,
-                      height: 64,
+                      width: 48,
+                      height: 48,
                       decoration: BoxDecoration(
                         color: DreamyColors.brand(
                           context,
                         ).withValues(alpha: 0.22),
-                        borderRadius: BorderRadius.circular(20),
+                        borderRadius: BorderRadius.circular(14),
                       ),
                       child: Icon(
                         data.icon,
-                        size: 32,
+                        size: 24,
                         color: DreamyColors.textPrimaryColor(context),
                       ),
                     ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 14),
                     Text(
                       data.eyebrow,
-                      style: Theme.of(context).textTheme.labelMedium,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: DreamyColors.textPrimaryColor(
+                          context,
+                        ).withValues(alpha: 0.7),
+                      ),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 4),
                     Text(
                       data.title,
-                      style: Theme.of(context).textTheme.headlineSmall,
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: DreamyColors.textPrimaryColor(context),
+                      ),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
                     Text(
                       data.body,
-                      style: Theme.of(
-                        context,
-                      ).textTheme.bodyMedium?.copyWith(height: 1.55),
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        height: 1.45,
+                        color: DreamyColors.textPrimaryColor(
+                          context,
+                        ).withValues(alpha: 0.85),
+                      ),
                     ),
-                    const SizedBox(height: 18),
+                    const SizedBox(height: 14),
                     ...data.tips.map(
                       (tip) => Padding(
-                        padding: const EdgeInsets.only(bottom: 9),
+                        padding: const EdgeInsets.only(bottom: 7),
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Icon(Icons.check_circle_rounded, size: 18),
-                            const SizedBox(width: 9),
-                            Expanded(child: Text(tip)),
+                            Icon(
+                              Icons.check_circle_rounded,
+                              size: 16,
+                              color: DreamyColors.brand(context),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                tip,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: DreamyColors.textPrimaryColor(
+                                    context,
+                                  ).withValues(alpha: 0.8),
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                       ),
