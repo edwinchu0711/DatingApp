@@ -22,6 +22,7 @@ class ChatMessage {
   final String messageType;
   final Map<String, dynamic> metadata;
   final ChatMedia? media;
+  final String triggeredByMsgId;
 
   ChatMessage({
     required this.id,
@@ -37,6 +38,7 @@ class ChatMessage {
     this.messageType = 'text',
     this.metadata = const <String, dynamic>{},
     this.media,
+    this.triggeredByMsgId = '',
   });
 
   ChatMessage copyWith({
@@ -46,6 +48,7 @@ class ChatMessage {
     bool? isFailed,
     String? riskLevel,
     String? riskDelivery,
+    String? triggeredByMsgId,
   }) {
     return ChatMessage(
       id: id ?? this.id,
@@ -61,6 +64,7 @@ class ChatMessage {
       messageType: messageType,
       metadata: metadata,
       media: media,
+      triggeredByMsgId: triggeredByMsgId ?? this.triggeredByMsgId,
     );
   }
 
@@ -97,6 +101,7 @@ class ChatMessage {
       riskLevel:
           risk['level']?.toString() ?? json['risk_level']?.toString() ?? 'safe',
       riskDelivery: risk['delivery']?.toString() ?? 'delivered',
+      triggeredByMsgId: risk['triggered_by_msg_id']?.toString() ?? '',
       messageType: messageType,
       metadata: metadata,
       media: ChatMedia.fromMessage(
@@ -114,6 +119,7 @@ class ChatMessage {
     String? id,
     String riskLevel = 'safe',
     String riskDelivery = 'delivered',
+    String triggeredByMsgId = '',
   }) {
     return ChatMessage(
       id: id ?? 'local_${DateTime.now().microsecondsSinceEpoch}',
@@ -124,6 +130,7 @@ class ChatMessage {
       timestamp: DateTime.now(),
       riskLevel: riskLevel,
       riskDelivery: riskDelivery,
+      triggeredByMsgId: triggeredByMsgId,
     );
   }
 
@@ -197,6 +204,7 @@ class ChatMessage {
           payload['risk_level']?.toString() ??
           'safe',
       riskDelivery: risk['delivery']?.toString() ?? 'delivered',
+      triggeredByMsgId: risk['triggered_by_msg_id']?.toString() ?? '',
       messageType: messageType,
       metadata: metadata,
       media: ChatMedia.fromMessage(
@@ -316,6 +324,7 @@ class ChatService {
           : const <String, dynamic>{};
       final riskLevel = risk['level']?.toString() ?? 'safe';
       final riskDelivery = risk['delivery']?.toString() ?? 'delivered';
+      final triggeredByMsgId = risk['triggered_by_msg_id']?.toString() ?? '';
       if (body['is_blocked'] == true) {
         final blocked = fileId != null && fileId.isNotEmpty
             ? ChatMessage.image(
@@ -336,6 +345,7 @@ class ChatService {
           isFailed: true,
           riskLevel: riskLevel,
           riskDelivery: riskDelivery,
+          triggeredByMsgId: triggeredByMsgId,
         );
       }
       if (fileId != null && fileId.isNotEmpty) {
@@ -355,6 +365,7 @@ class ChatService {
         id: localId,
         riskLevel: riskLevel,
         riskDelivery: riskDelivery,
+        triggeredByMsgId: triggeredByMsgId,
       );
     } catch (e) {
       debugPrint('sendMessage Error: $e');
@@ -370,6 +381,69 @@ class ChatService {
     } catch (e) {
       debugPrint('Realtime subscribe exception: $e');
       return null;
+    }
+  }
+
+  /// Submit receiver/sender comfort feedback for one intervention.
+  ///
+  /// [role] is 'receiver' or 'sender'; [feedback] is 'comfortable' or
+  /// 'uncomfortable'; [detail] is optional explanatory text kept for manual
+  /// review and never used by the risk algorithms.
+  Future<void> submitFeedback({
+    required String triggeredByMsgId,
+    required String role,
+    required String feedback,
+    String? detail,
+  }) async {
+    try {
+      final response = await _client
+          .post(
+            Uri.parse('$_baseUrl/api/pair/risk_feedback'),
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'triggered_by_msg_id': triggeredByMsgId,
+              'role': role,
+              'feedback': feedback,
+              if (detail != null && detail.trim().isNotEmpty)
+                'detail': detail.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 45));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw Exception('Failed to submit feedback (${response.statusCode})');
+      }
+    } catch (e) {
+      debugPrint('submitFeedback Error: $e');
+      rethrow;
+    }
+  }
+
+  /// Submit a sender appeal for one intervention.
+  ///
+  /// The appeal text is kept for manual review and never affects risk scores.
+  Future<void> submitAppeal({
+    required String triggeredByMsgId,
+    required String senderId,
+    required String appealText,
+  }) async {
+    try {
+      final response = await _client
+          .post(
+            Uri.parse('$_baseUrl/api/pair/risk_appeal'),
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'triggered_by_msg_id': triggeredByMsgId,
+              'sender_id': senderId,
+              'appeal_text': appealText.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 45));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw Exception('Failed to submit appeal (${response.statusCode})');
+      }
+    } catch (e) {
+      debugPrint('submitAppeal Error: $e');
+      rethrow;
     }
   }
 

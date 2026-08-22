@@ -96,6 +96,7 @@ void main() {
                       'level': 'warning',
                       'ui_priority': 'risk',
                       'delivery': 'delivered',
+                      'triggered_by_msg_id': 'real-msg-1',
                     },
                   },
                 },
@@ -114,6 +115,7 @@ void main() {
 
     expect(messages.single.riskLevel, 'warning');
     expect(messages.single.riskDelivery, 'delivered');
+    expect(messages.single.triggeredByMsgId, 'real-msg-1');
   });
 
   test('realtime event parses into a chat message for the room', () {
@@ -234,5 +236,124 @@ void main() {
       message.media!.uri.toString(),
       contains('/storage/buckets/69c77a4800264a720b8a/files/file-xyz/view'),
     );
+  });
+
+  test('blocked send keeps triggered_by_msg_id for sender dialog', () async {
+    final service = ChatService(
+      client: MockClient((request) async {
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'reply': '',
+              'is_blocked': true,
+              'risk_assessment': {
+                'level': 'blocked',
+                'ui_priority': 'risk',
+                'delivery': 'blocked',
+                'triggered_by_msg_id': 'real-blocked-9',
+              },
+            }),
+          ),
+          200,
+        );
+      }),
+    );
+
+    final message = await service.sendMessage(
+      senderId: 'owner',
+      receiverId: 'other',
+      content: '不會送出',
+      clientMessageId: 'local-attempt-3',
+    );
+
+    expect(message.isFailed, isTrue);
+    expect(message.riskLevel, 'blocked');
+    expect(message.triggeredByMsgId, 'real-blocked-9');
+  });
+
+  test('submitFeedback posts role feedback with optional detail', () async {
+    late http.Request captured;
+    final service = ChatService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response('{"status":"ok"}', 200);
+      }),
+    );
+
+    await service.submitFeedback(
+      triggeredByMsgId: 'real-msg-1',
+      role: 'receiver',
+      feedback: 'uncomfortable',
+      detail: '他連續傳了很多訊息，讓我有點壓力。',
+    );
+    final sent = jsonDecode(captured.body) as Map<String, dynamic>;
+
+    expect(captured.url.path, '/api/pair/risk_feedback');
+    expect(sent['triggered_by_msg_id'], 'real-msg-1');
+    expect(sent['role'], 'receiver');
+    expect(sent['feedback'], 'uncomfortable');
+    expect(sent['detail'], '他連續傳了很多訊息，讓我有點壓力。');
+  });
+
+  test('submitFeedback omits blank detail', () async {
+    late http.Request captured;
+    final service = ChatService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response('{"status":"ok"}', 200);
+      }),
+    );
+
+    await service.submitFeedback(
+      triggeredByMsgId: 'real-msg-2',
+      role: 'receiver',
+      feedback: 'comfortable',
+      detail: '   ',
+    );
+    final sent = jsonDecode(captured.body) as Map<String, dynamic>;
+
+    expect(sent.containsKey('detail'), isFalse);
+  });
+
+  test('submitAppeal posts sender appeal text', () async {
+    late http.Request captured;
+    final service = ChatService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response('{"status":"ok"}', 200);
+      }),
+    );
+
+    await service.submitAppeal(
+      triggeredByMsgId: 'real-blocked-9',
+      senderId: 'owner',
+      appealText: '那是誤會，我們認識很久了。',
+    );
+    final sent = jsonDecode(captured.body) as Map<String, dynamic>;
+
+    expect(captured.url.path, '/api/pair/risk_appeal');
+    expect(sent['triggered_by_msg_id'], 'real-blocked-9');
+    expect(sent['sender_id'], 'owner');
+    expect(sent['appeal_text'], '那是誤會，我們認識很久了。');
+  });
+
+  test('realtime event parses triggered_by_msg_id from risk metadata', () {
+    final message = ChatMessage.fromRealtimeEvent(
+      {
+        '\$id': 'doc-4',
+        'room_id': 'other_owner',
+        'sender_id': 'other',
+        'content': '有風險的訊息',
+        'message_type': 'text',
+        'timestamp': 1700000003,
+        'metadata':
+            '{"risk":{"level":"warning","delivery":"delivered","triggered_by_msg_id":"real-msg-7"}}',
+      },
+      currentUserId: 'owner',
+      contactId: 'other',
+    );
+
+    expect(message.riskLevel, 'warning');
+    expect(message.triggeredByMsgId, 'real-msg-7');
   });
 }
