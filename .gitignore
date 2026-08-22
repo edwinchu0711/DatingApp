@@ -17,12 +17,16 @@ android/app/debug/
 android/app/profile/
 android/app/release/
 android/local.properties
+android/app/google-services.json
+android/.kotlin/
+
 
 # iOS
 ios/Pods/
 ios/.symlinks/
 ios/Flutter/Flutter.framework
 ios/Flutter/Flutter.podspec
+ios/Runner/GoogleService-Info.plist
 
 # IDE
 .idea/

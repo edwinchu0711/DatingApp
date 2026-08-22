@@ -1,4 +1,4 @@
-package com.misproject.dating_app
+package com.misproject.datingApp
 
 import io.flutter.embedding.android.FlutterActivity
 
