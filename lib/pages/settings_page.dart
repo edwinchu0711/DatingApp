@@ -234,6 +234,7 @@ class _SettingsPageState extends State<SettingsPage> {
             : SafeArea(
                 bottom: false,
                 child: ListView(
+                  physics: const ClampingScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
                   children: [
                     _buildProfileCard(),
@@ -276,6 +277,7 @@ class _SettingsPageState extends State<SettingsPage> {
             : SafeArea(
                 bottom: false,
                 child: ListView(
+                  physics: const ClampingScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
                   children: [
                     _buildSettingsGroup(),
@@ -300,6 +302,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ? const Center(child: TypingIndicator(label: '正在讀取你的設定'))
             : ListView(
                 controller: _postsScrollController,
+                physics: const ClampingScrollPhysics(),
                 padding: const EdgeInsets.only(bottom: 108),
                 children: [
                   _buildDriftHero(context),
@@ -805,23 +808,18 @@ class _SettingsPageState extends State<SettingsPage> {
                     height: 20,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: _proactiveFrequency,
-                      dropdownColor: DreamyColors.surface2(context),
-                      style: TextStyle(
-                        color: DreamyColors.textPrimaryColor(context),
-                      ),
-                      items: const [
-                        DropdownMenuItem(value: 'none', child: Text('已暫停')),
-                        DropdownMenuItem(value: '60', child: Text('1 分鐘')),
-                        DropdownMenuItem(value: '3600', child: Text('1 小時')),
-                        DropdownMenuItem(value: '86400', child: Text('每天')),
-                      ],
-                      onChanged: (value) {
-                        if (value != null) _updateProactiveFrequency(value);
-                      },
-                    ),
+                : OtterDropdownField<String>(
+                    inline: true,
+                    value: _proactiveFrequency,
+                    items: const [
+                      DropdownMenuItem(value: 'none', child: Text('已暫停')),
+                      DropdownMenuItem(value: '60', child: Text('1 分鐘')),
+                      DropdownMenuItem(value: '3600', child: Text('1 小時')),
+                      DropdownMenuItem(value: '86400', child: Text('每天')),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) _updateProactiveFrequency(value);
+                    },
                   ),
           ),
           _settingTile(
@@ -1345,14 +1343,11 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   }
 
   Widget _buildRegionDropdown() {
-    return DropdownButtonFormField<String>(
-      initialValue: _selectedRegion,
-      dropdownColor: DreamyColors.surface2(context),
-      style: TextStyle(color: DreamyColors.textPrimaryColor(context)),
-      decoration: const InputDecoration(
-        labelText: '地區',
-        prefixIcon: Icon(Icons.location_on_outlined),
-      ),
+    return OtterDropdownField<String>(
+      value: _selectedRegion,
+      labelText: '地區',
+      prefixIcon: Icons.location_on_outlined,
+      hintText: '請選擇地區',
       items: _taiwanCities
           .map((v) => DropdownMenuItem(value: v, child: Text(v)))
           .toList(),
@@ -1581,6 +1576,7 @@ class DriftSettingsPage extends StatelessWidget {
       body: DreamyBackground(
         child: SafeArea(
           child: ListView(
+            physics: const ClampingScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(
               kDriftContainerPaddingMobile,
               16,
@@ -1621,6 +1617,7 @@ class DriftSettingsPage extends StatelessWidget {
       body: DreamyBackground(
         child: SafeArea(
           child: ListView(
+            physics: const ClampingScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(
               kDriftContainerPaddingMobile,
               16,
@@ -1776,36 +1773,31 @@ class DriftSettingsPage extends StatelessWidget {
                                 color: DreamyColors.brand(context),
                               ),
                             )
-                          : DropdownButtonHideUnderline(
-                              child: DropdownButton<String>(
-                                value: proactiveFrequency,
-                                dropdownColor: DreamyColors.surface2(context),
-                                style: TextStyle(
-                                  color: DreamyColors.textPrimaryColor(context),
+                          : OtterDropdownField<String>(
+                              inline: true,
+                              value: proactiveFrequency,
+                              items: const [
+                                DropdownMenuItem(
+                                  value: 'none',
+                                  child: Text('已暫停'),
                                 ),
-                                items: const [
-                                  DropdownMenuItem(
-                                    value: 'none',
-                                    child: Text('已暫停'),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: '60',
-                                    child: Text('1 分鐘'),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: '3600',
-                                    child: Text('1 小時'),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: '86400',
-                                    child: Text('每天'),
-                                  ),
-                                ],
-                                onChanged: (value) {
-                                  if (value != null)
-                                    onUpdateProactiveFrequency(value);
-                                },
-                              ),
+                                DropdownMenuItem(
+                                  value: '60',
+                                  child: Text('1 分鐘'),
+                                ),
+                                DropdownMenuItem(
+                                  value: '3600',
+                                  child: Text('1 小時'),
+                                ),
+                                DropdownMenuItem(
+                                  value: '86400',
+                                  child: Text('每天'),
+                                ),
+                              ],
+                              onChanged: (value) {
+                                if (value != null)
+                                  onUpdateProactiveFrequency(value);
+                              },
                             ),
                     ),
                     _driftDivider(context),

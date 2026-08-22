@@ -4,6 +4,7 @@ import 'package:dating_app/models/chat_media.dart';
 import 'package:dating_app/services/chat_service.dart';
 import 'package:dating_app/services/matchmaking_api_service.dart';
 import 'package:dating_app/widgets/chat_gif_content.dart';
+import 'package:dating_app/widgets/custom_widgets.dart';
 import 'package:dating_app/widgets/relationship_date_coordination_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -147,7 +148,7 @@ void main() {
     expect(find.text('日期 *'), findsOneWidget);
     expect(find.text('開始時間 *'), findsOneWidget);
     expect(find.text('結束時間 *'), findsOneWidget);
-    expect(find.byType(DropdownButtonFormField<int>), findsNWidgets(2));
+    expect(find.byType(OtterDropdownField<int>), findsNWidgets(2));
   });
 
   testWidgets('completed shared date opens the Ayue calendar', (tester) async {

@@ -706,19 +706,11 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
     List<TimeOfDay> options,
     ValueChanged<TimeOfDay> save,
   ) {
-    return DropdownButtonFormField<int>(
-      initialValue: _minutesOfDay(value),
+    return OtterDropdownField<int>(
+      value: _minutesOfDay(value),
       isExpanded: true,
-      style: TextStyle(
-        fontSize: 13,
-        color: DreamyColors.textPrimaryColor(context),
-      ),
-      decoration: InputDecoration(
-        labelText: label,
-        isDense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        labelStyle: const TextStyle(fontSize: 12),
-      ),
+      labelText: label,
+      hintText: label,
       items: options
           .map(
             (option) => DropdownMenuItem<int>(

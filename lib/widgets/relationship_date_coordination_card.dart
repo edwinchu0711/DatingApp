@@ -489,10 +489,11 @@ class _RelationshipDateEditorDialogState
             .where((minutes) => minutes >= minimum && minutes <= maximum)
             .toList()
           ..sort();
-    return DropdownButtonFormField<int>(
-      initialValue: _minutes(value),
+    return OtterDropdownField<int>(
+      value: _minutes(value),
       isExpanded: true,
-      decoration: InputDecoration(labelText: label),
+      labelText: label,
+      hintText: label,
       items: values
           .map(
             (minutes) => DropdownMenuItem<int>(
