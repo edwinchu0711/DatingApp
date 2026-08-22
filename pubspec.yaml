@@ -39,6 +39,7 @@ dependencies:
   # Firebase - 建議更新至支援 SDK 11.x 的版本
   firebase_core: ^3.1.1   # 從 2.24 升級
   firebase_auth: ^5.1.1   # 從 4.16 升級
+  firebase_messaging: ^15.2.10  # 推播通知
   google_sign_in: ^6.2.1
   
   # 其他工具
@@ -51,6 +52,8 @@ dependencies:
   photo_manager: ^3.11.0
   photo_manager_image_provider: ^2.2.0
   flutter_image_compress: ^2.5.1
+  flutter_markdown: ^0.7.7+1
+  path_provider: ^2.1.6
 
 dev_dependencies:
   flutter_test:

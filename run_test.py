@@ -18,6 +18,10 @@ def prompt_choice(question, options):
             print("❌ 請輸入數字。")
 
 def main():
+    # 切換到腳本所在的目錄 (DatingApp 根目錄)
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    os.chdir(script_dir)
+
     print("🚀 測試小工具啟動 🚀\n")
     
     # 尋找 flutter 指令的路徑

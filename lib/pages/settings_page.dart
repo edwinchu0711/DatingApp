@@ -1,12 +1,14 @@
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:appwrite/models.dart' as models;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import '../models/post_model.dart';
 import '../services/auth_service.dart';
+import '../services/ayue_v3_api_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../services/post_service.dart';
 import '../theme/app_theme.dart';
@@ -14,6 +16,7 @@ import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import '../widgets/post_detail_modal.dart';
 import 'create_post_page.dart';
+import 'ayue_memory_page.dart';
 import 'login_page.dart';
 
 const List<String> _taiwanCities = [
@@ -42,7 +45,9 @@ const List<String> _taiwanCities = [
 ];
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key});
+  final bool settingsTab;
+
+  const SettingsPage({super.key, this.settingsTab = false});
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -51,6 +56,7 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
+  final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
 
   bool _isLoading = true;
   bool _isSavingFrequency = false;
@@ -141,25 +147,25 @@ class _SettingsPageState extends State<SettingsPage> {
         return;
       }
       _userId = user.$id;
-      await _loadPosts();
 
-      final profile = await _authService.getUserProfile(user.$id);
-      var proactiveFrequency = 'none';
-      try {
-        final analysis = await _matchmakingService.getMatchingAnalysis(
-          user.$id,
+      final results = await Future.wait<Object?>([
+        _loadPosts(),
+        _authService.getUserProfile(user.$id),
+        _matchmakingService.getMatchingAnalysis(user.$id).then<Object?>(
+          (analysis) => analysis,
+          onError: (Object _) => null,
+        ),
+      ]);
+      if (!mounted) return;
+      final profile = results[1] as models.Document?;
+      final analysis = results[2] as MatchingAnalysis?;
+      setState(() {
+        _userData = profile?.data;
+        _proactiveFrequency = _normalizeFrequency(
+          analysis?.proactiveFrequency ?? 'none',
         );
-        proactiveFrequency = analysis.proactiveFrequency;
-      } catch (_) {
-        proactiveFrequency = 'none';
-      }
-      if (mounted) {
-        setState(() {
-          _userData = profile.data;
-          _proactiveFrequency = _normalizeFrequency(proactiveFrequency);
-          _isLoading = false;
-        });
-      }
+        _isLoading = false;
+      });
     } catch (_) {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -183,7 +189,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   String _normalizeFrequency(String value) {
-    const allowed = {'none', '60', '600', '86400'};
+    const allowed = {'none', '60', '3600', '86400'};
     return allowed.contains(value) ? value : 'none';
   }
 
@@ -195,7 +201,7 @@ class _SettingsPageState extends State<SettingsPage> {
       _isSavingFrequency = true;
     });
     try {
-      await _matchmakingService.updateSettings(
+      await _ayueV3Service.updateSettings(
         userId: userId,
         proactiveFrequency: value,
       );
@@ -217,6 +223,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.settingsTab) return _buildSettingsTab(context);
     if (DreamyColors.isEtherealDrift(context)) return _buildDrift(context);
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -230,7 +237,47 @@ class _SettingsPageState extends State<SettingsPage> {
                   padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
                   children: [
                     _buildProfileCard(),
-                    const SizedBox(height: 18),
+                  ],
+                ),
+              ),
+      ),
+    );
+  }
+
+  // Standalone settings tab in the bottom navigation: shows only the
+  // settings group (and logout), no profile card.
+  Widget _buildSettingsTab(BuildContext context) {
+    if (DreamyColors.isEtherealDrift(context)) {
+      if (_isLoading) {
+        return Scaffold(
+          backgroundColor: Colors.transparent,
+          extendBodyBehindAppBar: true,
+          body: DreamyBackground(
+            child: const Center(child: TypingIndicator(label: '正在讀取你的設定')),
+          ),
+        );
+      }
+      return DriftSettingsPage(
+        userData: _userData,
+        userId: _userId,
+        proactiveFrequency: _proactiveFrequency,
+        isSavingFrequency: _isSavingFrequency,
+        onUpdateProactiveFrequency: _updateProactiveFrequency,
+        onProfileUpdated: _loadUserData,
+        onLogout: _logout,
+      ).buildTab(context);
+    }
+    return Scaffold(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      extendBodyBehindAppBar: true,
+      body: DreamyBackground(
+        child: _isLoading
+            ? const Center(child: TypingIndicator(label: '正在讀取你的設定'))
+            : SafeArea(
+                bottom: false,
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
+                  children: [
                     _buildSettingsGroup(),
                     const SizedBox(height: 18),
                     _buildLogoutButton(),
@@ -367,63 +414,40 @@ class _SettingsPageState extends State<SettingsPage> {
             top: topPadding + 16,
             left: kDriftContainerPaddingMobile,
             right: kDriftContainerPaddingMobile,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const SizedBox(width: 36),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 5,
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: DreamyColors.isLight(context)
+                      ? Colors.white.withValues(alpha: 0.35)
+                      : DreamyColors.surface2(context).withValues(alpha: 0.4),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.4),
+                    width: 1,
                   ),
-                  decoration: BoxDecoration(
-                    color: DreamyColors.isLight(context)
-                        ? Colors.white.withValues(alpha: 0.35)
-                        : DreamyColors.surface2(context).withValues(alpha: 0.4),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.4),
-                      width: 1,
-                    ),
-                  ),
-                  child: ShaderMask(
-                    shaderCallback: (bounds) => LinearGradient(
-                      colors: [
-                        DreamyColors.brand(context),
-                        DreamyColors.tertiary(context),
-                      ],
-                    ).createShader(bounds),
-                    child: const Text(
-                      '個人頁面',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.5,
-                      ),
+                ),
+                child: ShaderMask(
+                  shaderCallback: (bounds) => LinearGradient(
+                    colors: [
+                      DreamyColors.brand(context),
+                      DreamyColors.tertiary(context),
+                    ],
+                  ).createShader(bounds),
+                  child: const Text(
+                    '個人頁面',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 22,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.5,
                     ),
                   ),
                 ),
-                DriftGlassCircleButton(
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => DriftSettingsPage(
-                        userData: _userData,
-                        userId: _userId,
-                        proactiveFrequency: _proactiveFrequency,
-                        isSavingFrequency: _isSavingFrequency,
-                        onUpdateProactiveFrequency: _updateProactiveFrequency,
-                        onProfileUpdated: _loadUserData,
-                        onLogout: _logout,
-                      ),
-                    ),
-                  ),
-                  icon: Icons.settings_rounded,
-                  size: 36,
-                  iconColor: DreamyColors.textPrimaryColor(context),
-                ),
-              ],
+              ),
             ),
           ),
           // Floating name + region.
@@ -755,6 +779,23 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
           _settingTile(
+            icon: Icons.psychology_alt_outlined,
+            title: '阿月記住的事',
+            subtitle: '查看並撤銷不正確的長期偏好',
+            trailing: Icon(
+              Icons.chevron_right,
+              color: DreamyColors.textSubColor(context),
+            ),
+            onTap: _userId == null
+                ? null
+                : () => Navigator.push<void>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => AyueMemoryPage(userId: _userId!),
+                    ),
+                  ),
+          ),
+          _settingTile(
             icon: Icons.notifications_active_outlined,
             title: 'AI 主動關心',
             subtitle: 'AI 主動關心：${_frequencyLabel(_proactiveFrequency)}',
@@ -774,7 +815,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       items: const [
                         DropdownMenuItem(value: 'none', child: Text('已暫停')),
                         DropdownMenuItem(value: '60', child: Text('1 分鐘')),
-                        DropdownMenuItem(value: '600', child: Text('10 分鐘')),
+                        DropdownMenuItem(value: '3600', child: Text('1 小時')),
                         DropdownMenuItem(value: '86400', child: Text('每天')),
                       ],
                       onChanged: (value) {
@@ -963,8 +1004,8 @@ class _SettingsPageState extends State<SettingsPage> {
     switch (value) {
       case '60':
         return '每 1 分鐘';
-      case '600':
-        return '每 10 分鐘';
+      case '3600':
+        return '每 1 小時';
       case '86400':
         return '每天';
       case 'none':
@@ -976,6 +1017,7 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void dispose() {
     _matchmakingService.dispose();
+    _ayueV3Service.dispose();
     _postsScrollController.removeListener(_onPostsScroll);
     _postsScrollController.dispose();
     super.dispose();
@@ -1000,14 +1042,21 @@ class ProfileEditPage extends StatefulWidget {
 
 class _ProfileEditPageState extends State<ProfileEditPage> {
   final AuthService _authService = AuthService();
+  final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
   final ImagePicker _picker = ImagePicker();
   bool _isLoading = false;
+  bool _isLoadingLocation = true;
+  bool _locationLoaded = false;
+  String? _locationLoadError;
   File? _newProfileImage;
+  Uint8List? _newProfileImageBytes;
 
   late final TextEditingController _nameController;
   late final TextEditingController _phoneController;
   late final TextEditingController _ageController;
   late final TextEditingController _userinfoController;
+  late final TextEditingController _locationCityController;
+  late final TextEditingController _locationDistrictController;
   String? _selectedRegion;
 
   @override
@@ -1025,7 +1074,41 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
     _userinfoController = TextEditingController(
       text: widget.userData?['userinfo'] ?? '',
     );
+    _locationCityController = TextEditingController();
+    _locationDistrictController = TextEditingController();
     _selectedRegion = widget.userData?['region'];
+    _loadProfileLocation();
+  }
+
+  Future<void> _loadProfileLocation() async {
+    final userId = widget.userId;
+    if (userId == null) {
+      if (mounted) setState(() => _isLoadingLocation = false);
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _isLoadingLocation = true;
+        _locationLoadError = null;
+      });
+    }
+    try {
+      final location = await _ayueV3Service.getProfileLocation(userId);
+      if (!mounted) return;
+      _locationCityController.text = location.city;
+      _locationDistrictController.text = location.district;
+      setState(() {
+        _locationLoaded = true;
+        _isLoadingLocation = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _locationLoaded = false;
+        _isLoadingLocation = false;
+        _locationLoadError = '目前無法讀取所在地，其他個人資料仍可正常儲存。';
+      });
+    }
   }
 
   Future<void> _pickImage() async {
@@ -1037,7 +1120,13 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
     );
 
     if (pickedFile != null && mounted) {
-      setState(() => _newProfileImage = File(pickedFile.path));
+      if (kIsWeb) {
+        final bytes = await pickedFile.readAsBytes();
+        if (!mounted) return;
+        setState(() => _newProfileImageBytes = bytes);
+      } else {
+        setState(() => _newProfileImage = File(pickedFile.path));
+      }
     }
   }
 
@@ -1046,12 +1135,26 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
     if (mounted) setState(() => _isLoading = true);
 
     try {
-      String? photoId = widget.userData?['photo_id'];
-      if (_newProfileImage != null) {
-        final file = await _authService.uploadProfilePhoto(
-          widget.userId!,
-          _newProfileImage!.path,
+      if (_locationLoaded) {
+        await _ayueV3Service.updateProfileLocation(
+          userId: widget.userId!,
+          city: _locationCityController.text.trim(),
+          district: _locationDistrictController.text.trim(),
         );
+      }
+      String? photoId = widget.userData?['photo_id'];
+      final newProfileImageBytes = _newProfileImageBytes;
+      if (_newProfileImage != null || newProfileImageBytes != null) {
+        final file = kIsWeb
+            ? await _authService.uploadProfilePhotoBytes(
+                widget.userId!,
+                newProfileImageBytes!,
+                filename: 'profile_${widget.userId}.jpg',
+              )
+            : await _authService.uploadProfilePhoto(
+                widget.userId!,
+                _newProfileImage!.path,
+              );
         photoId = file.$id;
       }
 
@@ -1146,6 +1249,8 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                         const SizedBox(height: 16),
                         _buildRegionDropdown(),
                         const SizedBox(height: 16),
+                        _buildProfileLocationEditor(),
+                        const SizedBox(height: 16),
                         AnimatedInputField(
                           controller: _userinfoController,
                           label: '自介',
@@ -1188,11 +1293,14 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   }
 
   Widget _buildEditableAvatar() {
-    if (_newProfileImage != null) {
+    final newProfileImageBytes = _newProfileImageBytes;
+    if (_newProfileImage != null || newProfileImageBytes != null) {
       return GlowAvatar(
         size: 124,
-        child: Image.file(_newProfileImage!, fit: BoxFit.cover),
         useOtterMascot: false,
+        child: kIsWeb
+            ? Image.memory(newProfileImageBytes!, fit: BoxFit.cover)
+            : Image.file(_newProfileImage!, fit: BoxFit.cover),
       );
     }
     final photoId = widget.userData?['photo_id'];
@@ -1238,12 +1346,65 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
     );
   }
 
+  Widget _buildProfileLocationEditor() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '所在地（僅用於附近資訊查詢）',
+          style: Theme.of(
+            context,
+          ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '只儲存城市與行政區，不需要填寫詳細地址。',
+          style: TextStyle(color: DreamyColors.textSubColor(context)),
+        ),
+        const SizedBox(height: 12),
+        if (_isLoadingLocation)
+          const Center(child: CircularProgressIndicator())
+        else if (_locationLoadError != null) ...[
+          Text(
+            _locationLoadError!,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _loadProfileLocation,
+            icon: const Icon(Icons.refresh),
+            label: const Text('重新讀取所在地'),
+          ),
+        ] else ...[
+          AnimatedInputField(
+            controller: _locationCityController,
+            label: '城市／縣市',
+            hint: '例如：高雄市',
+            prefixIcon: Icons.location_city_outlined,
+            maxLength: 20,
+          ),
+          const SizedBox(height: 12),
+          AnimatedInputField(
+            controller: _locationDistrictController,
+            label: '行政區',
+            hint: '例如：鹽埕區',
+            prefixIcon: Icons.place_outlined,
+            maxLength: 20,
+          ),
+        ],
+      ],
+    );
+  }
+
   @override
   void dispose() {
     _nameController.dispose();
     _phoneController.dispose();
     _ageController.dispose();
     _userinfoController.dispose();
+    _locationCityController.dispose();
+    _locationDistrictController.dispose();
+    _ayueV3Service.dispose();
     super.dispose();
   }
 }
@@ -1389,8 +1550,8 @@ class DriftSettingsPage extends StatelessWidget {
     switch (value) {
       case '60':
         return '1 分鐘';
-      case '600':
-        return '10 分鐘';
+      case '3600':
+        return '1 小時';
       case '86400':
         return '每天';
       default:
@@ -1400,8 +1561,6 @@ class DriftSettingsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final themeProvider = Provider.of<ThemeProvider>(context);
-
     return Scaffold(
       backgroundColor: Colors.transparent,
       extendBodyBehindAppBar: true,
@@ -1424,32 +1583,94 @@ class DriftSettingsPage extends StatelessWidget {
                     size: 40,
                     iconColor: DreamyColors.textPrimaryColor(context),
                   ),
-                  ShaderMask(
-                    shaderCallback: (bounds) => LinearGradient(
-                      colors: [
-                        DreamyColors.brand(context),
-                        DreamyColors.tertiary(context),
-                      ],
-                    ).createShader(bounds),
-                    child: const Text(
-                      '設定',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 1,
-                      ),
-                    ),
-                  ),
+                  _buildDriftTitle(context),
                   const SizedBox(width: 40),
                 ],
               ),
               const SizedBox(height: kDriftStackGapLg),
-              DriftCard(
-                radius: kDriftRadiusLg,
-                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
-                child: Column(
-                  children: [
+              _buildSettingsCard(context),
+              const SizedBox(height: kDriftStackGapLg),
+              _buildLogoutCard(context, popFirst: true),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // Settings as a bottom-nav tab: centered title, no back button, extra
+  // bottom padding so the floating nav bar never covers the logout button.
+  Widget buildTab(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      extendBodyBehindAppBar: true,
+      body: DreamyBackground(
+        child: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(
+              kDriftContainerPaddingMobile,
+              16,
+              kDriftContainerPaddingMobile,
+              112,
+            ),
+            children: [
+              Center(child: _buildDriftTitle(context)),
+              const SizedBox(height: kDriftStackGapLg),
+              _buildSettingsCard(context),
+              const SizedBox(height: kDriftStackGapLg),
+              _buildLogoutCard(context, popFirst: false),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDriftTitle(BuildContext context) {
+    return ShaderMask(
+      shaderCallback: (bounds) => LinearGradient(
+        colors: [
+          DreamyColors.brand(context),
+          DreamyColors.tertiary(context),
+        ],
+      ).createShader(bounds),
+      child: const Text(
+        '設定',
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: 22,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 1,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLogoutCard(BuildContext context, {bool popFirst = false}) {
+    return DriftGlassButton(
+      onTap: () {
+        if (popFirst) Navigator.pop(context);
+        onLogout();
+      },
+      filled: false,
+      child: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.logout_rounded, size: 20, color: kDriftError),
+          SizedBox(width: 8),
+          Text('登出', style: TextStyle(color: kDriftError)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSettingsCard(BuildContext context) {
+    final themeProvider = Provider.of<ThemeProvider>(context);
+    return DriftCard(
+      radius: kDriftRadiusLg,
+      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+      child: Column(
+        children: [
                     _driftTile(
                       context,
                       icon: Icons.person_outline_rounded,
@@ -1469,6 +1690,25 @@ class DriftSettingsPage extends StatelessWidget {
                           ),
                         ),
                       ),
+                    ),
+                    _driftDivider(context),
+                    _driftTile(
+                      context,
+                      icon: Icons.psychology_alt_outlined,
+                      title: '阿月記住的事',
+                      subtitle: '查看並撤銷不正確的長期偏好',
+                      trailing: Icon(
+                        Icons.chevron_right_rounded,
+                        color: DreamyColors.brand(context),
+                      ),
+                      onTap: userId == null
+                          ? null
+                          : () => Navigator.push<void>(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => AyueMemoryPage(userId: userId!),
+                              ),
+                            ),
                     ),
                     _driftDivider(context),
                     _driftTile(
@@ -1503,8 +1743,8 @@ class DriftSettingsPage extends StatelessWidget {
                                     child: Text('1 分鐘'),
                                   ),
                                   DropdownMenuItem(
-                                    value: '600',
-                                    child: Text('10 分鐘'),
+                                    value: '3600',
+                                    child: Text('1 小時'),
                                   ),
                                   DropdownMenuItem(
                                     value: '86400',
@@ -1602,29 +1842,8 @@ class DriftSettingsPage extends StatelessWidget {
                       onTap: () {},
                     ),
                   ],
-                ),
-              ),
-              const SizedBox(height: kDriftStackGapLg),
-              DriftGlassButton(
-                onTap: () {
-                  Navigator.pop(context);
-                  onLogout();
-                },
-                filled: false,
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.logout_rounded, size: 20, color: kDriftError),
-                    SizedBox(width: 8),
-                    Text('登出', style: TextStyle(color: kDriftError)),
-                  ],
-                ),
-              ),
-            ],
-          ),
         ),
-      ),
-    );
+      );
   }
 
   Widget _driftTile(

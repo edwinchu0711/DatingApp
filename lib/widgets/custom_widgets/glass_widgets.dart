@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../theme/ethereal_drift_tokens.dart';
@@ -140,12 +141,12 @@ class GlassCard extends StatelessWidget {
             border ?? Border.all(color: DreamyColors.border(context), width: 1),
         boxShadow: boxShadow ?? DreamyColors.cardShadow(context),
       ),
-      child: child,
+      child: Material(type: MaterialType.transparency, child: child),
     );
 
     final card = ClipRRect(
       borderRadius: BorderRadius.circular(effectiveRadius),
-      child: blur
+      child: (blur && !kIsWeb)
           ? BackdropFilter(
               filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
               child: content,
@@ -342,7 +343,7 @@ class GlassInput extends StatelessWidget {
       ),
       decoration: InputDecoration(
         isDense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         labelText: label,
         labelStyle: TextStyle(
           fontSize: 13,
@@ -361,6 +362,8 @@ class GlassInput extends StatelessWidget {
           color: DreamyColors.textSubColor(context),
           fontSize: 11,
         ),
+        filled: true,
+        fillColor: DreamyColors.surface(context),
         prefixIcon: Icon(prefixIcon, size: 18),
         prefixIconConstraints: const BoxConstraints(
           minWidth: 36,
@@ -378,6 +381,38 @@ class GlassInput extends StatelessWidget {
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
               ),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide.none,
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(
+            color: DreamyColors.border(context).withValues(alpha: 0.75),
+            width: 1.5,
+          ),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(
+            color: DreamyColors.brand(context),
+            width: 1.5,
+          ),
+        ),
+        errorBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(
+            color: Theme.of(context).colorScheme.error,
+            width: 1.5,
+          ),
+        ),
+        focusedErrorBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(
+            color: Theme.of(context).colorScheme.error,
+            width: 1.5,
+          ),
+        ),
       ),
     );
   }
@@ -428,6 +463,118 @@ class AnimatedInputField extends StatelessWidget {
       focusNode: focusNode,
       maxLines: maxLines,
       maxLength: maxLength,
+    );
+  }
+}
+
+/// Text input styled like the system-interception message panel: small
+/// rounded corners, thin border, filled surface background.
+class SystemInputField extends StatelessWidget {
+  final TextEditingController controller;
+  final String? hint;
+  final String? label;
+  final int? minLines;
+  final int? maxLines;
+  final int? maxLength;
+  final bool enabled;
+  final ValueChanged<String>? onSubmitted;
+  final TextInputAction? textInputAction;
+  final FocusNode? focusNode;
+  final VoidCallback? onTap;
+  final double? fontSize;
+  final String? counterText;
+  final EdgeInsetsGeometry? contentPadding;
+  final double? borderWidth;
+  final Color? borderColor;
+
+  const SystemInputField({
+    super.key,
+    required this.controller,
+    this.hint,
+    this.label,
+    this.minLines = 1,
+    this.maxLines = 1,
+    this.maxLength,
+    this.enabled = true,
+    this.onSubmitted,
+    this.textInputAction,
+    this.focusNode,
+    this.onTap,
+    this.fontSize,
+    this.counterText,
+    this.contentPadding,
+    this.borderWidth,
+    this.borderColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDrift = DreamyColors.isEtherealDrift(context);
+    return TextField(
+      controller: controller,
+      focusNode: focusNode,
+      onTap: onTap,
+      enabled: enabled,
+      minLines: minLines,
+      maxLines: maxLines,
+      maxLength: maxLength,
+      textInputAction: textInputAction,
+      onSubmitted: onSubmitted,
+      cursorColor: DreamyColors.textPrimaryColor(context),
+      style: TextStyle(
+        color: DreamyColors.textPrimaryColor(context),
+        fontSize: fontSize ?? (isDrift ? 13 : 14),
+      ),
+      decoration: InputDecoration(
+        hintText: hint,
+        labelText: label,
+        hintStyle: TextStyle(
+          color: DreamyColors.textSubColor(context).withValues(alpha: 0.7),
+          fontSize: fontSize == null ? (isDrift ? 12 : 13) : fontSize! - 1,
+        ),
+        labelStyle: TextStyle(
+          color: DreamyColors.textSubColor(context),
+          fontSize: fontSize == null ? (isDrift ? 12 : 13) : fontSize! - 1,
+        ),
+        filled: true,
+        fillColor: DreamyColors.surface(context),
+        isDense: true,
+        contentPadding:
+            contentPadding ??
+            const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        counterStyle: TextStyle(
+          color: DreamyColors.textSubColor(context),
+          fontSize: 11,
+        ),
+        counterText: counterText,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide.none,
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(
+            color: borderColor ??
+                DreamyColors.border(context).withValues(alpha: 0.75),
+            width: borderWidth ?? 1.5,
+          ),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(
+            color: borderColor ?? DreamyColors.brand(context),
+            width: borderWidth ?? 1.5,
+          ),
+        ),
+        disabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(
+            color: borderColor ??
+                DreamyColors.border(context).withValues(alpha: 0.4),
+            width: borderWidth ?? 1.5,
+          ),
+        ),
+      ),
     );
   }
 }
@@ -562,8 +709,8 @@ class FloatingNavBar extends StatelessWidget {
                                         opacity: active ? 1.0 : 0.6,
                                         child: Image.asset(
                                           item.assetPath!,
-                                          width: 30,
                                           height: 30,
+                                          cacheWidth: 60,
                                           fit: BoxFit.contain,
                                           errorBuilder:
                                               (context, error, stackTrace) {

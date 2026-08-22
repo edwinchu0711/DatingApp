@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
+import '../services/ayue_v3_api_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
@@ -30,6 +31,7 @@ class MatchResultsPage extends StatefulWidget {
 class _MatchResultsPageState extends State<MatchResultsPage> {
   final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
+  final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
 
   String? _userId;
   bool _isLoading = true;
@@ -73,14 +75,16 @@ class _MatchResultsPageState extends State<MatchResultsPage> {
     if (userId == null || _isMatching) return;
     setState(() => _isMatching = true);
     try {
-      final matches = await _matchmakingService.requestMatches(userId);
+      final status = await _ayueV3Service.requestMatchSearch(userId: userId);
       if (!mounted) return;
-      if (matches.isEmpty) {
-        _showError('目前沒有新的推薦。');
-      } else {
-        final candidate = await _withDisplayName(matches.first);
-        if (!mounted) return;
-        await _showMatchDialog(candidate);
+      if (status == 'already_active') {
+        _showError('目前已有一段配對正在進行。');
+      } else if (!{
+        'queued',
+        'already_queued',
+        'already_searching',
+      }.contains(status)) {
+        _showError('目前無法開始新的牽線搜尋。');
       }
     } catch (e) {
       if (mounted) _showError(e.toString());
@@ -116,6 +120,8 @@ class _MatchResultsPageState extends State<MatchResultsPage> {
     }
   }
 
+  // Retained as rollback support for the pre-V3 immediate-result dialog.
+  // ignore: unused_element
   Future<MatchCandidate> _withDisplayName(MatchCandidate candidate) async {
     if (candidate.displayName.trim().isNotEmpty) return candidate;
     try {
@@ -130,6 +136,8 @@ class _MatchResultsPageState extends State<MatchResultsPage> {
     return candidate.copyWith(displayName: candidate.userId);
   }
 
+  // Retained as rollback support for the pre-V3 immediate-result dialog.
+  // ignore: unused_element
   Future<void> _showMatchDialog(MatchCandidate candidate) {
     var isPending = false;
     String? decision;
@@ -250,6 +258,7 @@ class _MatchResultsPageState extends State<MatchResultsPage> {
   @override
   void dispose() {
     _matchmakingService.dispose();
+    _ayueV3Service.dispose();
     super.dispose();
   }
 }
@@ -436,6 +445,7 @@ class _DriftMatchCelebrationState extends State<_DriftMatchCelebration>
     );
   }
 
+  // ignore: unused_element
   Widget _blob({
     required Color color,
     required double size,

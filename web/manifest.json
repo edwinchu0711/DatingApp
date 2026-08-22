@@ -1,11 +1,13 @@
 {
-    "name": "Folks",
+    "name": "Folks 深夜配對",
     "short_name": "Folks",
-    "start_url": ".",
+    "start_url": "/dating-app-pages/",
+    "scope": "/dating-app-pages/",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "display_override": ["window-controls-overlay", "fullscreen", "standalone", "minimal-ui"],
+    "background_color": "#FFF8F0",
+    "theme_color": "#FFF8F0",
+    "description": "深夜配對空間 — AI 配對、聊天與社群動態",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

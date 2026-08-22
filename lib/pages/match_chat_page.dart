@@ -1,12 +1,16 @@
 import 'dart:async';
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
+import '../services/ayue_v3_api_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import '../widgets/decline_reason_dialog.dart';
+import 'ayue_calendar_page.dart';
 import 'chat_room_page.dart';
 import 'match_results_page.dart';
 
@@ -20,19 +24,38 @@ class MatchChatPage extends StatefulWidget {
 class _MatchChatPageState extends State<MatchChatPage> {
   final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
+  final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
   final TextEditingController _messageController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final List<_ChatEntry> _messages = [];
   Timer? _proactiveTimer;
+  Timer? _progressTimer;
+  Timer? _matchStatusTimer;
 
   String? _userId;
   bool _isInitializing = true;
   bool _isSending = false;
+  bool _showProgress = false;
+  String _progressText = '阿月正在想一下…';
+  AyueMatchSearchState? _matchSearch;
+  bool _matchStatusRefreshInFlight = false;
+  int _matchStatusFailures = 0;
   bool _isOpeningAcceptedChat = false;
   final Set<String> _pendingCardActions = {};
   final Set<String> _finishedCardActions = {};
+  final Set<String> _selectedMentionIds = {};
+  List<Map<String, dynamic>> _mentionContacts = const [];
+  String _assessmentState = '';
+  String _assessmentKind = '';
+  int? _assessmentRevision;
+  bool _contextConfirmationVisible = false;
+  String _recentContext = '';
+  int _recentContextRevision = 0;
+  int _contextPollGeneration = 0;
   int _sessionUserMessageCount = 0;
   bool _hasOpenedMatchResults = false;
+  int? _streamingEntryIndex;
+  final StringBuffer _streamingBuffer = StringBuffer();
 
   @override
   void initState() {
@@ -51,18 +74,26 @@ class _MatchChatPageState extends State<MatchChatPage> {
 
     setState(() => _userId = user.$id);
     try {
-      final messages = await _matchmakingService.getAssistantMessages(user.$id);
+      final conversation = await _ayueV3Service.getPublicConversationState(
+        user.$id,
+      );
+      final contextState = await _ayueV3Service.getRecentContextStatus(
+        userId: user.$id,
+      );
       if (!mounted) return;
       setState(() {
         _messages
           ..clear()
           ..addAll(
-            messages.map(
+            conversation.messages.map(
               (message) => _ChatEntry(
-                text: _softenAiCopy(message.content),
-                isMe: message.senderId == user.$id,
-                isMediatorCard: message.messageType == 'mediator_card',
-                metadata: message.metadata,
+                text: _softenAiCopy(message['content']?.toString() ?? ''),
+                isMe: message['sender_id']?.toString() == user.$id,
+                isMediatorCard:
+                    message['message_type']?.toString() == 'mediator_card',
+                metadata: message['metadata'] is Map
+                    ? Map<String, dynamic>.from(message['metadata'] as Map)
+                    : const {},
               ),
             ),
           );
@@ -74,10 +105,19 @@ class _MatchChatPageState extends State<MatchChatPage> {
             ),
           );
         }
+        _assessmentState = conversation.assessmentState;
+        _assessmentKind = conversation.assessmentKind;
+        _assessmentRevision = conversation.assessmentRevision;
+        _recentContext = contextState.currentContext;
+        _recentContextRevision = contextState.revision;
         _isInitializing = false;
       });
+      unawaited(_loadMentionContacts(user.$id));
       _scrollToEnd();
+      await _hydrateProposalCards();
+      if (!mounted) return;
       _startProactivePolling();
+      _refreshMatchStatus();
     } catch (e) {
       if (!mounted) return;
       setState(() => _isInitializing = false);
@@ -85,37 +125,127 @@ class _MatchChatPageState extends State<MatchChatPage> {
     }
   }
 
-  Future<void> _sendMessage() async {
+  Future<void> _sendMessage({
+    String? overrideText,
+    String? assessmentAction,
+  }) async {
     final userId = _userId;
-    final text = _messageController.text.trim();
+    final text = (overrideText ?? _messageController.text).trim();
     if (userId == null || text.isEmpty || _isSending) return;
 
-    _messageController.clear();
+    if (overrideText == null) _messageController.clear();
+    final mentionedOtherIds = _selectedMentionIds.take(3).toList();
     setState(() {
       _messages.add(_ChatEntry(text: text, isMe: true));
+      _selectedMentionIds.clear();
       _isSending = true;
+      _showProgress = false;
+      _progressText = '阿月正在想一下…';
       _sessionUserMessageCount += 1;
     });
+    _progressTimer?.cancel();
+    _progressTimer = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted || !_isSending) return;
+      setState(() => _showProgress = true);
+      _scrollToEnd();
+    });
     _scrollToEnd();
+    _streamingEntryIndex = null;
+    _streamingBuffer.clear();
 
     try {
-      final response = await _matchmakingService.sendAssistantMessage(
+      AyueV3FinalResponse? response;
+      await for (final event in _ayueV3Service.streamPublicMessage(
         userId: userId,
         message: text,
-      );
-      if (!mounted) return;
-      if (response.reply.trim().isNotEmpty) {
-        await _appendAiReplyTyping(_softenAiCopy(response.reply));
+        mentionedOtherIds: mentionedOtherIds,
+        assessmentAction: assessmentAction,
+      )) {
+        if (!mounted) return;
+        if (event.type == 'run_started') {
+          _updateProgress('阿月正在想一下…');
+        } else if (event.type == 'tool_started') {
+          _updateProgress(
+            event.text?.trim().isNotEmpty == true
+                ? event.text!.trim()
+                : '我確認一下…',
+          );
+        } else if (event.type == 'token') {
+          _appendStreamingToken(event.text ?? '');
+        } else if (event.type == 'final') {
+          response = event.response;
+        } else if (event.type == 'error') {
+          throw AyueV3ApiException(
+            event.reply?.trim().isNotEmpty == true
+                ? event.reply!.trim()
+                : '伺服器暫時無法回覆。',
+          );
+        }
       }
+      if (response == null) {
+        throw const AyueV3ApiException('連線中斷，請稍後再試。');
+      }
+      if (!mounted) return;
+      _clearProgress();
+      _applyFinalState(response);
+      final presentationMetadata = <String, dynamic>{
+        'presentation_blocks': response.presentationBlocks,
+        'place_cards': response.placeCards,
+        'sources': response.sources,
+        'assessment_state': response.assessmentState,
+        'assessment_kind': response.assessmentKind,
+        'assessment_revision': response.assessmentRevision,
+        'context_confirmation_needed': response.contextConfirmationNeeded,
+        'calendar_state_changed': response.calendarStateChanged,
+        'match_readiness_state': response.matchReadinessState,
+        'match_readiness_score': response.matchReadinessScore,
+      };
+      final replies = response.messages.isNotEmpty
+          ? response.messages
+          : <String>[response.reply];
+      final streamingIndex = _streamingEntryIndex;
+      var firstReplyHandled = false;
+      for (var index = 0; index < replies.length; index++) {
+        final reply = replies[index].trim();
+        if (reply.isEmpty) continue;
+        final metadata = index == replies.length - 1
+            ? presentationMetadata
+            : const <String, dynamic>{};
+        setState(() {
+          if (!firstReplyHandled && streamingIndex != null &&
+              streamingIndex < _messages.length &&
+              _messages[streamingIndex].isMe == false) {
+            _messages[streamingIndex] = _ChatEntry(
+              text: _softenAiCopy(reply),
+              isMe: false,
+              metadata: metadata,
+            );
+            firstReplyHandled = true;
+          } else {
+            _messages.add(
+              _ChatEntry(
+                text: _softenAiCopy(reply),
+                isMe: false,
+                metadata: metadata,
+              ),
+            );
+          }
+        });
+      }
+      _streamingEntryIndex = null;
+      _streamingBuffer.clear();
       final mediatorCard = response.mediatorCard;
       if (mediatorCard != null) {
+        final metadata = mediatorCard['metadata'];
         setState(() {
           _messages.add(
             _ChatEntry(
-              text: mediatorCard.text,
+              text: mediatorCard['text']?.toString() ?? '阿月有一則牽線提案。',
               isMe: false,
               isMediatorCard: true,
-              metadata: mediatorCard.metadata,
+              metadata: metadata is Map
+                  ? Map<String, dynamic>.from(metadata)
+                  : const {},
             ),
           );
         });
@@ -125,8 +255,115 @@ class _MatchChatPageState extends State<MatchChatPage> {
     } catch (e) {
       if (mounted) _showError(e.toString());
     } finally {
+      _clearProgress();
+      _streamingEntryIndex = null;
+      _streamingBuffer.clear();
       if (mounted) setState(() => _isSending = false);
     }
+  }
+
+  void _applyFinalState(AyueV3FinalResponse response) {
+    setState(() {
+      _assessmentState = response.assessmentState;
+      _assessmentKind = response.assessmentKind;
+      _assessmentRevision = response.assessmentRevision;
+      _contextConfirmationVisible = response.contextConfirmationNeeded;
+    });
+    final runKey = response.profileProcessRunKey;
+    if (response.profileUpdatePending && runKey?.isNotEmpty == true) {
+      unawaited(_pollRecentContext(runKey!));
+    }
+  }
+
+  Future<void> _loadMentionContacts(String userId) async {
+    try {
+      final contacts = await _ayueV3Service.getContacts(userId);
+      if (!mounted) return;
+      setState(() {
+        _mentionContacts = contacts
+            .where(
+              (contact) =>
+                  contact['role']?.toString() == 'user' &&
+                  contact['id']?.toString().isNotEmpty == true,
+            )
+            .toList();
+      });
+    } catch (_) {
+      // Mention selection is optional and must not block Public Ayue.
+    }
+  }
+
+  Future<void> _pollRecentContext(String runKey) async {
+    final generation = ++_contextPollGeneration;
+    const delays = <Duration>[
+      Duration(milliseconds: 500),
+      Duration(seconds: 1),
+      Duration(seconds: 2),
+      Duration(seconds: 4),
+      Duration(seconds: 8),
+    ];
+    for (final delay in delays) {
+      await Future<void>.delayed(delay);
+      if (!mounted || generation != _contextPollGeneration) return;
+      try {
+        final state = await _ayueV3Service.getRecentContextStatus(
+          userId: _userId!,
+          runKey: runKey,
+        );
+        if (!mounted || generation != _contextPollGeneration) return;
+        if (state.processState == 'completed') {
+          setState(() {
+            if (state.revision > _recentContextRevision) {
+              _recentContextRevision = state.revision;
+              _recentContext = state.currentContext;
+            }
+            _contextConfirmationVisible = false;
+          });
+          return;
+        }
+        if (state.isTerminal) {
+          setState(() => _contextConfirmationVisible = false);
+          return;
+        }
+      } catch (_) {
+        // Polling is silent and bounded; the active chat remains usable.
+      }
+    }
+    if (mounted && generation == _contextPollGeneration) {
+      setState(() => _contextConfirmationVisible = false);
+    }
+  }
+
+  void _updateProgress(String text) {
+    if (!mounted) return;
+    setState(() => _progressText = text);
+    if (_showProgress) _scrollToEnd();
+  }
+
+  void _appendStreamingToken(String fragment) {
+    if (!mounted || fragment.isEmpty) return;
+    final index = _streamingEntryIndex;
+    setState(() {
+      _streamingBuffer.write(fragment);
+      if (index != null && index < _messages.length) {
+        _messages[index] = _ChatEntry(
+          text: _streamingBuffer.toString(),
+          isMe: false,
+        );
+      } else {
+        _messages.add(_ChatEntry(text: _streamingBuffer.toString(), isMe: false));
+        _streamingEntryIndex = _messages.length - 1;
+        if (_showProgress) _progressTimer?.cancel();
+      }
+      _showProgress = false;
+    });
+    _scrollToEnd();
+  }
+
+  void _clearProgress() {
+    _progressTimer?.cancel();
+    _progressTimer = null;
+    if (mounted && _showProgress) setState(() => _showProgress = false);
   }
 
   void _startProactivePolling() {
@@ -136,6 +373,131 @@ class _MatchChatPageState extends State<MatchChatPage> {
       const Duration(seconds: 5),
       (_) => _checkProactiveMessage(),
     );
+  }
+
+  Future<void> _refreshMatchStatus() async {
+    final userId = _userId;
+    if (userId == null || _matchStatusRefreshInFlight) return;
+    _matchStatusRefreshInFlight = true;
+    try {
+      final status = await _ayueV3Service.getMatchStatus(userId);
+      if (!mounted) return;
+      _matchStatusFailures = 0;
+      setState(() => _matchSearch = status.search);
+      if (status.search.isRunning) {
+        _matchStatusTimer ??= Timer.periodic(
+          const Duration(seconds: 1),
+          (_) => _refreshMatchStatus(),
+        );
+      } else {
+        _matchStatusTimer?.cancel();
+        _matchStatusTimer = null;
+      }
+    } catch (_) {
+      _matchStatusFailures += 1;
+      if (_matchStatusFailures >= 3) {
+        _matchStatusTimer?.cancel();
+        _matchStatusTimer = null;
+        if (mounted) setState(() => _matchSearch = null);
+      }
+      // Match status is auxiliary and must not interrupt Public Ayue chat.
+    } finally {
+      _matchStatusRefreshInFlight = false;
+    }
+  }
+
+  Future<void> _hydrateProposalCards() async {
+    final matchIds = <String>{};
+    for (final message in _messages.reversed) {
+      if (!message.isMediatorCard || !_isProposalMetadata(message.metadata)) {
+        continue;
+      }
+      final matchId = _matchIdFromMetadata(message.metadata);
+      if (matchId.isNotEmpty) matchIds.add(matchId);
+      if (matchIds.length >= 12) break;
+    }
+    await Future.wait(matchIds.map(_hydrateProposalCard));
+  }
+
+  Future<void> _hydrateProposalCard(String matchId) async {
+    final userId = _userId;
+    if (userId == null || matchId.isEmpty) return;
+    try {
+      final state = await _ayueV3Service.getMatchState(
+        userId: userId,
+        matchId: matchId,
+      );
+      if (!mounted) return;
+      _applyProposalState(
+        matchId,
+        status: state['status']?.toString() ?? '',
+        stage: state['stage']?.toString() ?? '',
+        viewerReason: state['viewer_reason']?.toString() ?? '',
+      );
+    } catch (_) {
+      // A historical or expired proposal must not interrupt the chat surface.
+    }
+  }
+
+  String _matchIdFromMetadata(Map<String, dynamic> metadata) {
+    return AyueMatchProposalProjection.matchId(metadata);
+  }
+
+  bool _isProposalMetadata(Map<String, dynamic> metadata) {
+    final eventType = metadata['event_type']?.toString() ?? '';
+    if (eventType == 'match_proposal' ||
+        eventType == 'incoming_match_interest') {
+      return true;
+    }
+    return AyueMatchProposalProjection.proposalFrom(metadata) != null;
+  }
+
+  void _applyProposalState(
+    String matchId, {
+    required String status,
+    required String stage,
+    String viewerReason = '',
+  }) {
+    if (!mounted) return;
+    final isTerminal = AyueMatchProposalProjection.isTerminal(status);
+    setState(() {
+      if (isTerminal) {
+        _finishedCardActions.add(matchId);
+      } else {
+        _finishedCardActions.remove(matchId);
+      }
+      for (var index = 0; index < _messages.length; index++) {
+        final message = _messages[index];
+        if (!message.isMediatorCard ||
+            !_isProposalMetadata(message.metadata) ||
+            _matchIdFromMetadata(message.metadata) != matchId) {
+          continue;
+        }
+        final metadata = Map<String, dynamic>.from(message.metadata);
+        if (status.isNotEmpty) metadata['canonical_status'] = status;
+        if (stage.isNotEmpty) metadata['stage'] = stage;
+        if (viewerReason.trim().isNotEmpty) {
+          metadata['viewer_reason'] = viewerReason.trim();
+        }
+        _messages[index] = _ChatEntry(
+          text: message.text,
+          isMe: message.isMe,
+          isMediatorCard: message.isMediatorCard,
+          metadata: metadata,
+        );
+      }
+    });
+  }
+
+  Future<void> _cancelMatchSearch() async {
+    final userId = _userId;
+    if (userId == null) return;
+    try {
+      await _ayueV3Service.cancelMatchSearch(userId);
+      await _refreshMatchStatus();
+    } catch (error) {
+      if (mounted) _showError(error.toString());
+    }
   }
 
   Future<void> _checkProactiveMessage() async {
@@ -162,6 +524,8 @@ class _MatchChatPageState extends State<MatchChatPage> {
             ),
           );
         });
+        final matchId = _matchIdFromMetadata(response.metadata);
+        if (matchId.isNotEmpty) unawaited(_hydrateProposalCard(matchId));
         _scrollToEnd();
         return;
       }
@@ -190,7 +554,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
     bool accepted,
   ) async {
     final userId = _userId;
-    final matchId = metadata['match_id']?.toString() ?? '';
+    final matchId = _matchIdFromMetadata(metadata);
     if (userId == null || matchId.isEmpty) return;
     if (_pendingCardActions.contains(matchId) ||
         _finishedCardActions.contains(matchId)) {
@@ -209,14 +573,43 @@ class _MatchChatPageState extends State<MatchChatPage> {
 
     setState(() => _pendingCardActions.add(matchId));
     try {
+      final proposal = _proposalFromMetadata(metadata);
+      var stage =
+          metadata['stage']?.toString() ?? proposal?['stage']?.toString() ?? '';
+      final eventType = metadata['event_type']?.toString() ?? '';
+      final proposalRole = metadata['proposal_role']?.toString() ?? '';
+      if (stage.isEmpty &&
+          (eventType == 'incoming_match_interest' ||
+              proposalRole == 'receiver')) {
+        stage = 'incoming_decision';
+      }
+      final expectedStatus =
+          stage == 'incoming_decision' || stage == 'waiting_other'
+          ? 'pending'
+          : 'draft';
+      final revision = _metadataRevision(metadata, proposal);
+      final action = accepted
+          ? 'accept'
+          : stage == 'waiting_other'
+          ? 'cancel'
+          : 'decline';
+      final response = await _ayueV3Service.decideMatch(
+        userId: userId,
+        matchId: matchId,
+        action: action,
+        expectedStatus: expectedStatus,
+        expectedRevision: revision,
+        explicitReasons: explicitReasons,
+      );
       if (accepted) {
-        final response = await _matchmakingService.acceptMatch(
-          userId: userId,
-          matchId: matchId,
-        );
         if (!mounted) return;
+        final nextStage = response.isAccepted ? 'completed' : 'waiting_other';
+        _applyProposalState(
+          matchId,
+          status: response.newStatus,
+          stage: nextStage,
+        );
         setState(() {
-          _finishedCardActions.add(matchId);
           _messages.add(
             _ChatEntry(
               text: response.isAccepted
@@ -231,23 +624,73 @@ class _MatchChatPageState extends State<MatchChatPage> {
           await _openAcceptedChatFromEvent(response.otherId);
         }
       } else {
-        await _matchmakingService.declineMatch(
-          userId: userId,
-          matchId: matchId,
-          explicitReasons: explicitReasons,
-        );
         if (!mounted) return;
+        _applyProposalState(
+          matchId,
+          status: response.newStatus,
+          stage: response.newStatus,
+        );
         setState(() {
-          _finishedCardActions.add(matchId);
-          _messages.add(const _ChatEntry(text: '已婉拒這張牽線提案。', isMe: false));
+          _messages.add(
+            _ChatEntry(
+              text: action == 'cancel' ? '邀請已取消，可以再找下一位。' : '已婉拒這張牽線提案。',
+              isMe: false,
+            ),
+          );
         });
         _scrollToEnd();
+      }
+    } on AyueV3ApiException catch (error) {
+      if (error.isStaleMatchDecision) {
+        try {
+          final state = await _ayueV3Service.getMatchState(
+            userId: userId,
+            matchId: matchId,
+          );
+          final currentStatus =
+              state['status']?.toString() ?? error.currentStatus ?? '';
+          if (!mounted) return;
+          _applyProposalState(
+            matchId,
+            status: currentStatus,
+            stage: state['stage']?.toString() ?? '',
+            viewerReason: state['viewer_reason']?.toString() ?? '',
+          );
+          setState(() {
+            _messages.add(
+              const _ChatEntry(text: '配對狀態已更新，畫面已同步；剛才的操作不會自動重送。', isMe: false),
+            );
+          });
+          _scrollToEnd();
+        } catch (_) {
+          if (mounted) _showError('配對狀態已變更，請重新整理後再操作。');
+        }
+      } else if (mounted) {
+        _showError(error.toString());
       }
     } catch (e) {
       if (mounted) _showError(e.toString());
     } finally {
       if (mounted) setState(() => _pendingCardActions.remove(matchId));
     }
+  }
+
+  Map<String, dynamic>? _proposalFromMetadata(Map<String, dynamic> metadata) {
+    return AyueMatchProposalProjection.proposalFrom(metadata);
+  }
+
+  int? _metadataRevision(
+    Map<String, dynamic> metadata,
+    Map<String, dynamic>? proposal,
+  ) {
+    final raw =
+        metadata['expected_revision'] ??
+        metadata['proposal_revision'] ??
+        proposal?['expected_revision'] ??
+        proposal?['proposal_revision'];
+    if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
+    return int.tryParse(raw?.toString() ?? '');
   }
 
   List<String> _declineReasonsFromMetadata(Map<String, dynamic> metadata) {
@@ -286,8 +729,9 @@ class _MatchChatPageState extends State<MatchChatPage> {
       final profile = await _authService.getUserProfile(otherId);
       final profileName = profile.data['name']?.toString().trim();
       final profilePhotoId = profile.data['photo_id']?.toString().trim();
-      if (profileName != null && profileName.isNotEmpty)
+      if (profileName != null && profileName.isNotEmpty) {
         otherName = profileName;
+      }
       if (profilePhotoId != null && profilePhotoId.isNotEmpty) {
         photoId = profilePhotoId;
       }
@@ -389,118 +833,152 @@ class _MatchChatPageState extends State<MatchChatPage> {
   Widget build(BuildContext context) {
     final topPadding = MediaQuery.of(context).padding.top;
     final totalHeaderHeight = topPadding + 60.0;
+    final isDrift = DreamyColors.isEtherealDrift(context);
 
-    return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      extendBodyBehindAppBar: true,
-      appBar: PreferredSize(
-        preferredSize: Size.fromHeight(totalHeaderHeight),
-        child: ClipRRect(
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-            child: Container(
-              decoration: BoxDecoration(
-                color: DreamyColors.isLight(context)
-                    ? Colors.white.withValues(alpha: 0.85)
-                    : DreamyColors.surface2(context).withValues(alpha: 0.75),
-                border: Border(
-                  bottom: BorderSide(
-                    color: DreamyColors.textPrimaryColor(context).withValues(
-                      alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-                    ),
-                    width: 0.5,
+    final headerContent = Container(
+      decoration: BoxDecoration(
+        color: DreamyColors.isLight(context)
+            ? Colors.white.withValues(alpha: kIsWeb ? 0.95 : 0.85)
+            : DreamyColors.surface2(context).withValues(alpha: kIsWeb ? 0.92 : 0.75),
+        border: Border(
+          bottom: BorderSide(
+            color: DreamyColors.textPrimaryColor(context).withValues(
+              alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
+            ),
+            width: 0.5,
+          ),
+        ),
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: SizedBox(
+          height: 60.0,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              children: [
+                IconButton(
+                  icon: Icon(
+                    Icons.arrow_back,
+                    color: DreamyColors.textPrimaryColor(context),
+                  ),
+                  onPressed: () => Navigator.pop(context),
+                ),
+                const GlowAvatar(
+                  size: 42,
+                  fallbackIcon: Icons.auto_awesome,
+                  glowColor: DreamyColors.accent,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '找阿月配對',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      Text(
+                        '深夜 AI 顧問',
+                        style: TextStyle(
+                          color: DreamyColors.textSubColor(context),
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ),
-              child: SafeArea(
-                bottom: false,
-                child: SizedBox(
-                  height: 60.0,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Row(
-                      children: [
-                        IconButton(
-                          icon: Icon(
-                            Icons.arrow_back,
-                            color: DreamyColors.textPrimaryColor(context),
-                          ),
-                          onPressed: () => Navigator.pop(context),
-                        ),
-                        const GlowAvatar(
-                          size: 42,
-                          fallbackIcon: Icons.auto_awesome,
-                          glowColor: DreamyColors.accent,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                '找阿月配對',
-                                style: Theme.of(context).textTheme.titleMedium,
-                              ),
-                              Text(
-                                '深夜 AI 顧問',
-                                style: TextStyle(
-                                  color: DreamyColors.textSubColor(context),
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
+                IconButton(
+                  tooltip: '阿月行事曆',
+                  icon: const Icon(Icons.calendar_month_outlined),
+                  onPressed: _userId == null
+                      ? null
+                      : () => Navigator.push<void>(
+                          context,
+                          _dreamRoute<void>(
+                            AyueCalendarPage(userId: _userId!),
                           ),
                         ),
-                      ],
-                    ),
-                  ),
                 ),
-              ),
+              ],
             ),
           ),
         ),
       ),
-      body: Column(
-        children: [
-          SizedBox(height: totalHeaderHeight + 8),
-          Expanded(
-            child: _isInitializing
-                ? const Center(child: TypingIndicator(label: 'AI 正在抵達聊天室'))
-                : ListView.builder(
-                    controller: _scrollController,
-                    padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
-                    itemCount: _messages.length + (_isSending ? 1 : 0),
-                    itemBuilder: (context, index) {
-                      if (index == _messages.length) {
-                        return const _ThinkingBubble();
-                      }
-                      final message = _messages[index];
-                      final bool? nextIsMe = (index + 1 < _messages.length)
-                          ? _messages[index + 1].isMe
-                          : (_isSending ? false : null);
-                      final bool? isNextSameSender = nextIsMe != null
-                          ? (nextIsMe == message.isMe)
-                          : null;
-                      return _ChatBubble(
-                        text: message.text,
-                        isMe: message.isMe,
-                        isMediatorCard: message.isMediatorCard,
-                        metadata: message.metadata,
-                        isActionPending: _pendingCardActions.contains(
-                          message.metadata['match_id']?.toString() ?? '',
-                        ),
-                        isActionFinished: _finishedCardActions.contains(
-                          message.metadata['match_id']?.toString() ?? '',
-                        ),
-                        onCardAction: _respondToMediatorCard,
-                        isNextSameSender: isNextSameSender,
-                      );
-                    },
-                  ),
-          ),
-          _buildInputArea(),
-        ],
+    );
+
+    return Scaffold(
+      backgroundColor: isDrift
+          ? Colors.transparent
+          : Theme.of(context).scaffoldBackgroundColor,
+      extendBodyBehindAppBar: true,
+      appBar: PreferredSize(
+        preferredSize: Size.fromHeight(totalHeaderHeight),
+        child: kIsWeb
+            ? headerContent
+            : ClipRRect(
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                  child: headerContent,
+                ),
+              ),
+      ),
+      body: DreamyBackground(
+        imageAsset: kOtterBackground2Asset,
+        imageOpacity: 0.12,
+        child: Column(
+          children: [
+            SizedBox(height: totalHeaderHeight + 8),
+            if (_showsAssessmentStatus || _contextConfirmationVisible)
+              _buildPublicStateBar(),
+            Expanded(
+              child: _isInitializing
+                  ? const Center(child: TypingIndicator(label: 'AI 正在抵達聊天室'))
+                  : ListView.builder(
+                      controller: _scrollController,
+                      padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
+                      itemCount:
+                          _messages.length +
+                          (_showProgress ? 1 : 0) +
+                          (_matchSearch?.isRunning == true ? 1 : 0),
+                      itemBuilder: (context, index) {
+                        if (index == _messages.length && _showProgress) {
+                          return _ThinkingBubble(label: _progressText);
+                        }
+                        if (index >= _messages.length) {
+                          return _MatchSearchBubble(
+                            state: _matchSearch!,
+                            onCancel: _cancelMatchSearch,
+                          );
+                        }
+                        final message = _messages[index];
+                        final bool? nextIsMe = (index + 1 < _messages.length)
+                            ? _messages[index + 1].isMe
+                            : (_showProgress ? false : null);
+                        final bool? isNextSameSender = nextIsMe != null
+                            ? (nextIsMe == message.isMe)
+                            : null;
+                        return _ChatBubble(
+                          text: message.text,
+                          isMe: message.isMe,
+                          isMediatorCard: message.isMediatorCard,
+                          metadata: message.metadata,
+                          isActionPending: _pendingCardActions.contains(
+                            message.metadata['match_id']?.toString() ?? '',
+                          ),
+                          isActionFinished: _finishedCardActions.contains(
+                            message.metadata['match_id']?.toString() ?? '',
+                          ),
+                          onCardAction: _respondToMediatorCard,
+                          isNextSameSender: isNextSameSender,
+                        );
+                      },
+                    ),
+            ),
+            _buildInputArea(),
+          ],
+        ),
       ),
     );
   }
@@ -525,9 +1003,9 @@ class _MatchChatPageState extends State<MatchChatPage> {
               : DreamyColors.surface2(context).withValues(alpha: 0.9),
           border: Border(
             top: BorderSide(
-              color: DreamyColors.textPrimaryColor(context).withValues(
-                alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-              ),
+              color: DreamyColors.textPrimaryColor(
+                context,
+              ).withValues(alpha: DreamyColors.isLight(context) ? 0.08 : 0.15),
               width: 0.5,
             ),
           ),
@@ -541,61 +1019,156 @@ class _MatchChatPageState extends State<MatchChatPage> {
         ),
         child: SafeArea(
           top: false,
-          child: Row(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Expanded(
-                child: TextField(
-                  controller: _messageController,
-                  enabled: !disabled && !_isSending,
-                  minLines: 1,
-                  maxLines: 5,
-                  textInputAction: TextInputAction.send,
-                  onSubmitted: (_) => _sendMessage(),
-                  cursorColor: DreamyColors.textPrimaryColor(context),
-                  style: TextStyle(
-                    color: DreamyColors.textPrimaryColor(context),
-                    fontSize: isDrift ? 15 : 16,
+              if (_selectedMentionIds.isNotEmpty)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: _selectedMentionIds.map((id) {
+                      final contact = _mentionContacts.firstWhere(
+                        (item) => item['id']?.toString() == id,
+                        orElse: () => const <String, dynamic>{},
+                      );
+                      return InputChip(
+                        label: Text('@${contact['name'] ?? '已接受聯絡人'}'),
+                        onDeleted: _isSending
+                            ? null
+                            : () => setState(
+                                () => _selectedMentionIds.remove(id),
+                              ),
+                      );
+                    }).toList(),
                   ),
-                  decoration: InputDecoration(
-                    hintText: '說一點最近的你...',
-                    filled: true,
-                    fillColor: DreamyColors.surface2(context),
-                    hintStyle: TextStyle(
-                      color: DreamyColors.aiBubbleText(
-                        context,
-                      ).withValues(alpha: 0.3),
+                ),
+              if (_selectedMentionIds.isNotEmpty) const SizedBox(height: 6),
+              Row(
+                children: [
+                  if (_mentionContacts.isNotEmpty) ...[
+                    IconButton(
+                      tooltip: '提及已接受的聯絡人',
+                      onPressed: disabled || _isSending
+                          ? null
+                          : _showMentionPicker,
+                      icon: const Icon(Icons.alternate_email_rounded),
+                    ),
+                    const SizedBox(width: 2),
+                  ],
+                  Expanded(
+                    child: SystemInputField(
+                      controller: _messageController,
+                      enabled: !disabled && !_isSending,
+                      minLines: 1,
+                      maxLines: 5,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _sendMessage(),
+                      hint: '說一點最近的你...',
                       fontSize: isDrift ? 15 : 16,
                     ),
-                    contentPadding: EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: isDrift ? 8 : 12,
+                  ),
+                  const SizedBox(width: 8),
+                  GlowButton(
+                    onPressed: disabled || _isSending ? null : _sendMessage,
+                    height: isDrift ? 38 : 48,
+                    radius: isDrift ? 18 : 24,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isDrift ? 10 : 14,
                     ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(
-                        isDrift ? 18 : 24,
-                      ),
-                      borderSide: BorderSide.none,
+                    child: Icon(
+                      Icons.send_rounded,
+                      size: isDrift ? 18 : 24,
+                      color: DreamyColors.brandForeground(context),
                     ),
                   ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              GlowButton(
-                onPressed: disabled || _isSending ? null : _sendMessage,
-                height: isDrift ? 38 : 48,
-                radius: isDrift ? 18 : 24,
-                padding: EdgeInsets.symmetric(horizontal: isDrift ? 10 : 14),
-                child: Icon(
-                  Icons.send_rounded,
-                  size: isDrift ? 18 : 24,
-                  color: DreamyColors.brandForeground(context),
-                ),
+                ],
               ),
             ],
           ),
         ),
       ),
     );
+  }
+
+  bool get _showsAssessmentStatus =>
+      const {'active', 'awaiting_commit'}.contains(_assessmentState);
+
+  Widget _buildPublicStateBar() {
+    final assessmentLabel = _assessmentKind == 'deep_profile'
+        ? '深層個性探索'
+        : 'Big Five 個性對話';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+      child: GlassCard(
+        radius: 16,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        child: Row(
+          children: [
+            Icon(
+              _showsAssessmentStatus
+                  ? Icons.psychology_alt_outlined
+                  : Icons.sync_rounded,
+              size: 19,
+              color: DreamyColors.brand(context),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _showsAssessmentStatus
+                    ? '$assessmentLabel · ${_assessmentState == 'awaiting_commit' ? '等待確認' : '進行中'}'
+                          '${_assessmentRevision == null ? '' : ' · r$_assessmentRevision'}'
+                    : (_recentContext.isEmpty
+                          ? '阿月正在整理你剛才的情境。'
+                          : '阿月正在確認近期情境：$_recentContext'),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+            if (_showsAssessmentStatus)
+              TextButton(
+                onPressed: _isSending
+                    ? null
+                    : () => _sendMessage(
+                        overrideText: '退出測驗',
+                        assessmentAction: 'cancel',
+                      ),
+                child: const Text('退出'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showMentionPicker() async {
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            const ListTile(
+              title: Text('提及聯絡人'),
+              subtitle: Text('只會顯示後端確認已接受配對的對象，最多 3 位。'),
+            ),
+            ..._mentionContacts.map(
+              (contact) => ListTile(
+                leading: const Icon(Icons.person_outline),
+                title: Text(contact['name']?.toString() ?? '聯絡人'),
+                enabled:
+                    !_selectedMentionIds.contains(contact['id']?.toString()) &&
+                    _selectedMentionIds.length < 3,
+                onTap: () =>
+                    Navigator.pop(sheetContext, contact['id']?.toString()),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || selected?.isNotEmpty != true) return;
+    setState(() => _selectedMentionIds.add(selected!));
   }
 
   void _showError(String message) {
@@ -617,10 +1190,14 @@ class _MatchChatPageState extends State<MatchChatPage> {
 
   @override
   void dispose() {
+    _contextPollGeneration += 1;
     _proactiveTimer?.cancel();
+    _progressTimer?.cancel();
+    _matchStatusTimer?.cancel();
     _messageController.dispose();
     _scrollController.dispose();
     _matchmakingService.dispose();
+    _ayueV3Service.dispose();
     super.dispose();
   }
 }
@@ -670,16 +1247,7 @@ class _ChatBubble extends StatelessWidget {
               ? (isDrift ? 14.0 : 22.0)
               : (isDrift ? 6.0 : 10.0));
     if (isMediatorCard) return _buildMediatorCard(context);
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 8, end: 0),
-      duration: const Duration(milliseconds: 240),
-      curve: Curves.easeOutCubic,
-      builder: (context, value, child) {
-        return Opacity(
-          opacity: (1 - value / 8).clamp(0, 1).toDouble(),
-          child: Transform.translate(offset: Offset(0, value), child: child),
-        );
-      },
+    return FadeInOnce(
       child: Padding(
         padding: EdgeInsets.only(bottom: bottomMargin),
         child: Row(
@@ -714,36 +1282,39 @@ class _ChatBubble extends StatelessWidget {
                       ? DreamyColors.bubbleUser(context)
                       : DreamyColors.bubbleAI(context),
                   borderRadius: BorderRadius.only(
-                          topLeft: const Radius.circular(18),
-                          topRight: const Radius.circular(18),
-                          bottomLeft: Radius.circular(isMe ? 18 : 4),
-                          bottomRight: Radius.circular(isMe ? 4 : 18),
-                        ),
+                    topLeft: const Radius.circular(18),
+                    topRight: const Radius.circular(18),
+                    bottomLeft: Radius.circular(isMe ? 18 : 4),
+                    bottomRight: Radius.circular(isMe ? 4 : 18),
+                  ),
                   border: Border.all(
                     color: DreamyColors.aiBubbleText(
-                          context,
-                        ).withValues(alpha: 0.08),
+                      context,
+                    ).withValues(alpha: 0.08),
                     width: 0.5,
                   ),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(
-                        alpha: isMe ? 0.04 : 0.08,
-                      ),
+                      color: Colors.black.withValues(alpha: isMe ? 0.04 : 0.08),
                       blurRadius: isMe ? 0 : 4,
                       offset: const Offset(0, 2),
                     ),
                   ],
                 ),
-                child: Text(
-                  text,
-                  style: TextStyle(
-                    color: isMe
-                        ? DreamyColors.userBubbleText(context)
-                        : DreamyColors.aiBubbleText(context),
-                    fontSize: isDrift ? 15 : 16,
-                    height: isDrift ? 1.4 : 1.5,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    MarkdownMessageText(
+                      text: text,
+                      color: isMe
+                          ? DreamyColors.userBubbleText(context)
+                          : DreamyColors.aiBubbleText(context),
+                      fontSize: isDrift ? 15 : 16,
+                      height: isDrift ? 1.4 : 1.5,
+                    ),
+                    if (!isMe) ..._buildPresentationExtras(context),
+                  ],
                 ),
               ),
             ),
@@ -751,6 +1322,89 @@ class _ChatBubble extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  List<Widget> _buildPresentationExtras(BuildContext context) {
+    final blocks = metadata['presentation_blocks'];
+    final places = metadata['place_cards'];
+    final sources = metadata['sources'];
+    final extras = <Widget>[];
+
+    if (blocks is List) {
+      for (final raw in blocks.whereType<Map>()) {
+        final block = Map<String, dynamic>.from(raw);
+        final title = block['title']?.toString().trim() ?? '';
+        final body =
+            (block['markdown'] ??
+                    block['text'] ??
+                    block['body'] ??
+                    block['content'])
+                ?.toString()
+                .trim() ??
+            '';
+        if (title.isEmpty && body.isEmpty) continue;
+        extras.add(
+          _InfoSurface(
+            icon: Icons.auto_awesome_rounded,
+            title: title.isEmpty ? '阿月整理' : title,
+            body: body,
+          ),
+        );
+      }
+    }
+
+    if (places is List) {
+      for (final raw in places.whereType<Map>()) {
+        final place = Map<String, dynamic>.from(raw);
+        final name = place['name']?.toString().trim() ?? '';
+        if (name.isEmpty) continue;
+        final detail = <String>[
+          place['address_summary']?.toString().trim() ?? '',
+          place['distance_label']?.toString().trim() ?? '',
+        ].where((item) => item.isNotEmpty).join(' · ');
+        extras.add(
+          _InfoSurface(icon: Icons.place_outlined, title: name, body: detail),
+        );
+      }
+    }
+
+    if (sources is List && sources.isNotEmpty) {
+      final labels = sources
+          .whereType<Map>()
+          .map((raw) => raw['title']?.toString().trim() ?? '')
+          .where((label) => label.isNotEmpty)
+          .take(3)
+          .toList();
+      if (labels.isNotEmpty) {
+        extras.add(
+          _InfoSurface(
+            icon: Icons.link_rounded,
+            title: '參考來源',
+            body: labels.join('\n'),
+          ),
+        );
+      }
+    }
+
+    if (metadata['context_confirmation_needed'] == true) {
+      extras.add(
+        const _InfoSurface(
+          icon: Icons.fact_check_outlined,
+          title: '近期狀態待確認',
+          body: '阿月整理了你最近的狀態，請確認後再更新。',
+        ),
+      );
+    }
+    if (metadata['calendar_state_changed'] == true) {
+      extras.add(
+        const _InfoSurface(
+          icon: Icons.event_available_outlined,
+          title: '行事曆已更新',
+          body: '重新開啟行事曆即可看到最新狀態。',
+        ),
+      );
+    }
+    return extras;
   }
 
   Widget _buildMediatorCard(BuildContext context) {
@@ -771,17 +1425,16 @@ class _ChatBubble extends StatelessWidget {
         : matchedId.isNotEmpty
         ? matchedId
         : metadata['other_id']?.toString() ?? '';
-    final primaryReason = isReceiver
-        ? proposalText('receiver_reason')
-        : proposalText('recommendation_reason');
-    final fallbackReason = isReceiver
-        ? proposalText('recommendation_reason')
-        : proposalText('receiver_reason');
-    final reason = primaryReason.trim().isNotEmpty
-        ? primaryReason
-        : fallbackReason.trim().isNotEmpty
-        ? fallbackReason
-        : text;
+    final reason = AyueMatchProposalProjection.reason(
+      metadata,
+      isReceiver: isReceiver,
+      fallbackText: text,
+    );
+    final canonicalStatus = metadata['canonical_status']?.toString() ?? '';
+    final stage = metadata['stage']?.toString() ?? proposalText('stage');
+    final terminalLabel = AyueMatchProposalProjection.terminalLabel(
+      canonicalStatus,
+    );
 
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 8, end: 0),
@@ -847,11 +1500,27 @@ class _ChatBubble extends StatelessWidget {
                 const SizedBox(height: 14),
                 if (isActionFinished)
                   Text(
-                    '已處理',
+                    terminalLabel,
                     style: Theme.of(context).textTheme.labelMedium?.copyWith(
                       color: DreamyColors.textPrimaryColor(
                         context,
                       ).withValues(alpha: 0.62),
+                    ),
+                  )
+                else if (stage == 'waiting_other')
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton(
+                      onPressed: isActionPending || onCardAction == null
+                          ? null
+                          : () => onCardAction!(metadata, false),
+                      child: isActionPending
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Text('取消邀請，改找下一位'),
                     ),
                   )
                 else
@@ -902,19 +1571,135 @@ class _ChatBubble extends StatelessWidget {
   }
 }
 
-class _ThinkingBubble extends StatelessWidget {
-  const _ThinkingBubble();
+class _InfoSurface extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String body;
+
+  const _InfoSurface({
+    required this.icon,
+    required this.title,
+    required this.body,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return const Padding(
-      padding: EdgeInsets.only(left: 46, bottom: 18),
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: GlassCard(
-          padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          radius: 22,
-          child: TypingIndicator(),
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: DreamyColors.brand(context).withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: DreamyColors.textPrimaryColor(context).withValues(alpha: 0.1),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 17, color: DreamyColors.textPrimaryColor(context)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: Theme.of(context).textTheme.labelLarge),
+                if (body.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  MarkdownMessageText(
+                    text: body,
+                    color: DreamyColors.textSubColor(context),
+                    fontSize: 14,
+                    height: 1.35,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ThinkingBubble extends StatelessWidget {
+  final String label;
+
+  const _ThinkingBubble({required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final isDrift = DreamyColors.isEtherealDrift(context);
+    return Padding(
+      padding: const EdgeInsets.only(left: 0, bottom: 14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          GlowAvatar(
+            size: isDrift ? 32 : 36,
+            fallbackIcon: Icons.auto_awesome,
+            glowColor: DreamyColors.accent,
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: GlassCard(
+              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+              radius: 18,
+              child: TypingIndicator(label: label),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MatchSearchBubble extends StatelessWidget {
+  final AyueMatchSearchState state;
+  final VoidCallback onCancel;
+
+  const _MatchSearchBubble({required this.state, required this.onCancel});
+
+  @override
+  Widget build(BuildContext context) {
+    const labels = <String, String>{
+      'loading_profile': '先把你的近況整理好',
+      'vector_search': '阿月正在翻翻名單',
+      'candidate_review': '看看彼此是否適合認識',
+      'finalizing': '整理牽線提案',
+    };
+    final progress = state.progress.clamp(0, 100);
+    return Padding(
+      padding: const EdgeInsets.only(left: 46, right: 18, bottom: 18),
+      child: GlassCard(
+        padding: const EdgeInsets.all(14),
+        radius: 18,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              labels[state.step] ?? '阿月努力牽線中',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 10),
+            LinearProgressIndicator(
+              value: progress == 0 ? null : progress / 100,
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    progress == 0 ? '努力中' : '$progress%',
+                    style: Theme.of(context).textTheme.labelMedium,
+                  ),
+                ),
+                if (state.cancellable)
+                  TextButton(onPressed: onCancel, child: const Text('取消搜尋')),
+              ],
+            ),
+          ],
         ),
       ),
     );

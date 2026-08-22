@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/auth_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import 'main_page.dart';
 
@@ -399,137 +401,154 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
     final title = _chatState == 'deep_profile' ? '深夜 AI 對話' : '讓阿月更懂你';
     final topPadding = MediaQuery.of(context).padding.top;
     final totalHeaderHeight = topPadding + 60.0;
+    final isDrift = DreamyColors.isEtherealDrift(context);
+
+    final headerContent = Container(
+      decoration: BoxDecoration(
+        color: DreamyColors.isLight(context)
+            ? Colors.white.withValues(alpha: kIsWeb ? 0.95 : 0.85)
+            : DreamyColors.surface2(context).withValues(alpha: kIsWeb ? 0.92 : 0.75),
+        border: Border(
+          bottom: BorderSide(
+            color: DreamyColors.textPrimaryColor(context).withValues(
+              alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
+            ),
+            width: 0.5,
+          ),
+        ),
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: SizedBox(
+          height: 60.0,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              children: [
+                if (!widget.forceOnboarding || _isComplete)
+                  IconButton(
+                    icon: Icon(
+                      Icons.arrow_back,
+                      color: DreamyColors.textPrimaryColor(context),
+                    ),
+                    onPressed: () => Navigator.pop(context),
+                  )
+                else
+                  const SizedBox(width: 48),
+                const GlowAvatar(
+                  size: 42,
+                  fallbackIcon: Icons.psychology_alt,
+                  glowColor: DreamyColors.primary,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        style: Theme.of(
+                          context,
+                        ).textTheme.titleMedium,
+                      ),
+                      Text(
+                        '像懂你的朋友，不像問卷',
+                        style: TextStyle(
+                          color: DreamyColors.textSubColor(context),
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
 
     return PopScope(
       canPop: !widget.forceOnboarding || _isComplete,
       onPopInvokedWithResult: (didPop, result) {
-        if (!didPop && widget.forceOnboarding && !_isComplete) {
-          _showError('先完成第一版個性分析，AI 才能幫你配得更準。');
+        if (didPop) return;
+        if (widget.forceOnboarding && !_isComplete) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('請先完成自我介紹，讓阿月更懂你'),
+              duration: Duration(seconds: 2),
+            ),
+          );
         }
       },
       child: Scaffold(
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+        backgroundColor: isDrift
+            ? Colors.transparent
+            : Theme.of(context).scaffoldBackgroundColor,
         extendBodyBehindAppBar: true,
         appBar: PreferredSize(
           preferredSize: Size.fromHeight(totalHeaderHeight),
-          child: ClipRRect(
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: DreamyColors.isLight(context)
-                      ? Colors.white.withValues(alpha: 0.85)
-                      : DreamyColors.surface2(context).withValues(alpha: 0.75),
-                  border: Border(
-                    bottom: BorderSide(
-                      color: DreamyColors.textPrimaryColor(context).withValues(
-                        alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-                      ),
-                      width: 0.5,
-                    ),
+          child: kIsWeb
+              ? headerContent
+              : ClipRRect(
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                    child: headerContent,
                   ),
                 ),
-                child: SafeArea(
-                  bottom: false,
-                  child: SizedBox(
-                    height: 60.0,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      child: Row(
-                        children: [
-                          if (!widget.forceOnboarding || _isComplete)
-                            IconButton(
-                              icon: Icon(
-                                Icons.arrow_back,
-                                color: DreamyColors.textPrimaryColor(context),
-                              ),
-                              onPressed: () => Navigator.pop(context),
-                            )
-                          else
-                            const SizedBox(width: 48),
-                          const GlowAvatar(
-                            size: 42,
-                            fallbackIcon: Icons.psychology_alt,
-                            glowColor: DreamyColors.primary,
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  title,
-                                  style: Theme.of(
-                                    context,
-                                  ).textTheme.titleMedium,
-                                ),
-                                Text(
-                                  '像懂你的朋友，不像問卷',
-                                  style: TextStyle(
-                                    color: DreamyColors.textSubColor(context),
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
         ),
-        body: Column(
-          children: [
-            SizedBox(height: totalHeaderHeight + 8),
-            if (widget.forceOnboarding)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: GlassCard(
-                  radius: 20,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 10,
-                  ),
-                  child: Text(
-                    '完成這段對話後，AI 會開始替你調整推薦。',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodySmall,
+        body: DreamyBackground(
+          imageAsset: kOtterBackground2Asset,
+          imageOpacity: 0.12,
+          child: Column(
+            children: [
+              SizedBox(height: totalHeaderHeight + 8),
+              if (widget.forceOnboarding)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: GlassCard(
+                    radius: 20,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    child: Text(
+                      '完成這段對話後，AI 會開始替你調整推薦。',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
                   ),
                 ),
+              Expanded(
+                child: _isLoading
+                    ? const Center(child: TypingIndicator(label: 'AI 正在讀取你的資料'))
+                    : ListView.builder(
+                        controller: _scrollController,
+                        padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
+                        itemCount: _messages.length + (_isSending ? 1 : 0),
+                        itemBuilder: (context, index) {
+                          if (index == _messages.length) {
+                            return const _ThinkingBubble();
+                          }
+                          final message = _messages[index];
+                          final bool? nextIsMe = (index + 1 < _messages.length)
+                              ? _messages[index + 1].isMe
+                              : (_isSending ? false : null);
+                          final bool? isNextSameSender = nextIsMe != null
+                              ? (nextIsMe == message.isMe)
+                              : null;
+                          return _AnimatedBubble(
+                            text: message.text,
+                            isMe: message.isMe,
+                            isNextSameSender: isNextSameSender,
+                          );
+                        },
+                      ),
               ),
-            Expanded(
-              child: _isLoading
-                  ? const Center(child: TypingIndicator(label: 'AI 正在讀取你的資料'))
-                  : ListView.builder(
-                      controller: _scrollController,
-                      padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
-                      itemCount: _messages.length + (_isSending ? 1 : 0),
-                      itemBuilder: (context, index) {
-                        if (index == _messages.length) {
-                          return const _ThinkingBubble();
-                        }
-                        final message = _messages[index];
-                        final bool? nextIsMe = (index + 1 < _messages.length)
-                            ? _messages[index + 1].isMe
-                            : (_isSending ? false : null);
-                        final bool? isNextSameSender = nextIsMe != null
-                            ? (nextIsMe == message.isMe)
-                            : null;
-                        return _AnimatedBubble(
-                          text: message.text,
-                          isMe: message.isMe,
-                          isNextSameSender: isNextSameSender,
-                        );
-                      },
-                    ),
-            ),
-            _buildInputArea(),
-          ],
+              _buildInputArea(),
+            ],
+          ),
         ),
       ),
     );
@@ -602,38 +621,14 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
               Row(
                 children: [
                   Expanded(
-                    child: TextField(
+                    child: SystemInputField(
                       controller: _controller,
                       enabled: !_isLoading && !_isSending,
                       onSubmitted: (_) => _sendCurrentMessage(),
                       minLines: 1,
                       maxLines: 5,
-                      cursorColor: DreamyColors.textPrimaryColor(context),
-                      style: TextStyle(
-                        color: DreamyColors.textPrimaryColor(context),
-                        fontSize: isDrift ? 15 : 16,
-                      ),
-                      decoration: InputDecoration(
-                        hintText: '慢慢說，我在聽...',
-                        filled: true,
-                        fillColor: DreamyColors.surface2(context),
-                        hintStyle: TextStyle(
-                          color: DreamyColors.aiBubbleText(
-                            context,
-                          ).withValues(alpha: 0.3),
-                          fontSize: isDrift ? 15 : 16,
-                        ),
-                        contentPadding: EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: isDrift ? 8 : 12,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(
-                            (isDrift ? 18 : 24),
-                          ),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
+                      hint: '慢慢說，我在聽...',
+                      fontSize: isDrift ? 15 : 16,
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -704,16 +699,7 @@ class _AnimatedBubble extends StatelessWidget {
         : (isNextSameSender == false
               ? (isDrift ? 14.0 : 22.0)
               : (isDrift ? 6.0 : 10.0));
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 8, end: 0),
-      duration: const Duration(milliseconds: 240),
-      curve: Curves.easeOutCubic,
-      builder: (context, value, child) {
-        return Opacity(
-          opacity: (1 - value / 8).clamp(0, 1).toDouble(),
-          child: Transform.translate(offset: Offset(0, value), child: child),
-        );
-      },
+    return FadeInOnce(
       child: Padding(
         padding: EdgeInsets.only(bottom: bottomMargin),
         child: Row(
@@ -767,15 +753,13 @@ class _AnimatedBubble extends StatelessWidget {
                     ),
                   ],
                 ),
-                child: Text(
-                  text,
-                  style: TextStyle(
-                    color: isMe
-                        ? DreamyColors.userBubbleText(context)
-                        : DreamyColors.aiBubbleText(context),
-                    fontSize: isDrift ? 15 : 16,
-                    height: isDrift ? 1.4 : 1.5,
-                  ),
+                child: MarkdownMessageText(
+                  text: text,
+                  color: isMe
+                      ? DreamyColors.userBubbleText(context)
+                      : DreamyColors.aiBubbleText(context),
+                  fontSize: isDrift ? 15 : 16,
+                  height: isDrift ? 1.4 : 1.5,
                 ),
               ),
             ),
@@ -791,15 +775,26 @@ class _ThinkingBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Padding(
-      padding: EdgeInsets.only(left: 46, bottom: 18),
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: GlassCard(
-          padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          radius: 22,
-          child: TypingIndicator(label: 'AI 正在想怎麼更貼近你'),
-        ),
+    final isDrift = DreamyColors.isEtherealDrift(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          GlowAvatar(
+            size: isDrift ? 32 : 36,
+            fallbackIcon: Icons.auto_awesome,
+            glowColor: DreamyColors.accent,
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: GlassCard(
+              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+              radius: 18,
+              child: TypingIndicator(label: 'AI 正在想怎麼更貼近你'),
+            ),
+          ),
+        ],
       ),
     );
   }

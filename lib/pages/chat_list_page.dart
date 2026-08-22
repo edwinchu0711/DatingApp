@@ -3,10 +3,13 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
-import '../services/chat_service.dart';
+import '../services/appwrite_config.dart';
+import '../services/chat_image_cache.dart';
+import '../services/chat_list_cache.dart';
 import '../services/matchmaking_api_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
+import 'ayue_calendar_page.dart';
 import 'chat_room_page.dart';
 import 'public_profile_page.dart';
 
@@ -14,23 +17,33 @@ class ChatListPage extends StatefulWidget {
   const ChatListPage({super.key});
 
   @override
-  State<ChatListPage> createState() => _ChatListPageState();
+  State<ChatListPage> createState() => ChatListPageState();
 }
 
-class _ChatListPageState extends State<ChatListPage> {
-  final ChatService _chatService = ChatService();
+class ChatListPageState extends State<ChatListPage> {
   final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
+  final ChatListCacheService _chatListCache = ChatListCacheService();
 
   bool _isLoading = true;
   List<_ChatListContact> _contacts = [];
   String? _currentUserId;
   final Map<String, Future<List<int>>> _avatarCache = {};
 
+  /// Public refresh trigger so the parent tab bar can reload the list without
+  /// recreating this page (which would re-show the loading spinner).
+  void refreshFromParent() {
+    if (_isLoading) return;
+    _refreshFromNetwork();
+  }
+
   Future<List<int>> _getAvatar(String photoId) {
     return _avatarCache.putIfAbsent(
       photoId,
-      () => _authService.getProfilePhotoBytes(photoId),
+      () => ChatImageCacheService().getImageBytes(
+        photoId,
+        bucketId: AppwriteConfig.bucketId,
+      ),
     );
   }
 
@@ -41,6 +54,35 @@ class _ChatListPageState extends State<ChatListPage> {
   }
 
   Future<void> _loadUsers() async {
+    await _showCachedList();
+    await _refreshFromNetwork();
+  }
+
+  Future<void> _showCachedList() async {
+    final userId = await _chatListCache.loadUserId();
+    if (userId == null) return;
+    final cached = await _chatListCache.load(userId);
+    if (cached == null) return;
+    if (!mounted || _contacts.isNotEmpty) return;
+    setState(() {
+      _currentUserId = userId;
+      _contacts = cached
+          .map(
+            (c) => _ChatListContact(
+              id: c.id,
+              name: c.name,
+              photoId: c.photoId,
+              latestMessage: c.latestMessage,
+              unread: c.unread,
+              mediatorUnreadCount: c.mediatorUnreadCount,
+            ),
+          )
+          .toList();
+      _isLoading = false;
+    });
+  }
+
+  Future<void> _refreshFromNetwork() async {
     try {
       final currentUser = await _authService.getCurrentUser();
       if (currentUser == null) {
@@ -48,6 +90,8 @@ class _ChatListPageState extends State<ChatListPage> {
         return;
       }
       _currentUserId = currentUser.$id;
+      await _chatListCache.saveUserId(currentUser.$id);
+
       final contacts = await _matchmakingService.getContacts(currentUser.$id);
       final acceptedContacts = contacts
           .where((contact) => contact.role == 'user')
@@ -61,6 +105,21 @@ class _ChatListPageState extends State<ChatListPage> {
           _isLoading = false;
         });
       }
+      await _chatListCache.save(
+        currentUser.$id,
+        items
+            .map(
+              (c) => CachedChatContact(
+                id: c.id,
+                name: c.name,
+                photoId: c.photoId,
+                latestMessage: c.latestMessage,
+                unread: c.unread,
+                mediatorUnreadCount: c.mediatorUnreadCount,
+              ),
+            )
+            .toList(),
+      );
     } catch (e) {
       debugPrint('Failed to load users for chat: $e');
       if (mounted) setState(() => _isLoading = false);
@@ -68,7 +127,6 @@ class _ChatListPageState extends State<ChatListPage> {
   }
 
   Future<_ChatListContact> _buildChatListContact(MatchContact contact) async {
-    final currentUserId = _currentUserId!;
     var name = contact.name.isNotEmpty ? contact.name : contact.id;
     String? photoId;
 
@@ -84,12 +142,8 @@ class _ChatListPageState extends State<ChatListPage> {
       // Seed users can live only in the matching backend.
     }
 
-    final messages = await _chatService.getMessages(
-      currentUserId: currentUserId,
-      contactId: contact.id,
-    );
-    final latestMessage = messages.isNotEmpty
-        ? messages.first.content
+    final latestMessage = contact.latestMessage.isNotEmpty
+        ? contact.latestMessage
         : (contact.context.isNotEmpty ? contact.context : '你們已經對上頻率，開場不用太完美。');
 
     return _ChatListContact(
@@ -122,6 +176,8 @@ class _ChatListPageState extends State<ChatListPage> {
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
                     children: [
+                      _buildHeaderRow(context),
+                      const SizedBox(height: 14),
                       SizedBox(
                         height: MediaQuery.of(context).size.height * 0.58,
                         child: DreamyEmptyState(
@@ -134,9 +190,15 @@ class _ChatListPageState extends State<ChatListPage> {
                   )
                 : ListView.builder(
                     padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
-                    itemCount: _contacts.length,
+                    itemCount: _contacts.length + 1,
                     itemBuilder: (context, index) {
-                      final contact = _contacts[index];
+                      if (index == 0) {
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 14),
+                          child: _buildHeaderRow(context),
+                        );
+                      }
+                      final contact = _contacts[index - 1];
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 12),
                         child: GlassCard(
@@ -384,9 +446,19 @@ class _ChatListPageState extends State<ChatListPage> {
             ),
           ),
         ),
-        const SizedBox(width: 40),
+        IconButton(
+          tooltip: '阿月行事曆',
+          onPressed: _currentUserId == null ? null : _openCalendar,
+          icon: const Icon(Icons.calendar_month_outlined),
+        ),
       ],
     );
+  }
+
+  void _openCalendar() {
+    final userId = _currentUserId;
+    if (userId == null) return;
+    Navigator.push(context, _dreamRoute(AyueCalendarPage(userId: userId)));
   }
 
   Widget _buildDriftMatchAvatar(_ChatListContact contact) {
@@ -470,7 +542,9 @@ class _ChatListPageState extends State<ChatListPage> {
                 child: SizedBox(
                   width: 40,
                   height: 40,
-                  child: ClipOval(child: _driftAvatarImage(contact.photoId, 40)),
+                  child: ClipOval(
+                    child: _driftAvatarImage(contact.photoId, 40),
+                  ),
                 ),
               ),
             ),
@@ -613,10 +687,7 @@ class _ChatListPageState extends State<ChatListPage> {
     );
   }
 
-  void _showProfileMenu(
-    BuildContext avatarContext,
-    _ChatListContact contact,
-  ) {
+  void _showProfileMenu(BuildContext avatarContext, _ChatListContact contact) {
     final RenderBox? box = avatarContext.findRenderObject() as RenderBox?;
     final Offset targetOffset = box?.localToGlobal(Offset.zero) ?? Offset.zero;
     final Size targetSize = box?.size ?? const Size(44, 44);

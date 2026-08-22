@@ -1,8 +1,9 @@
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:photo_manager_image_provider/photo_manager_image_provider.dart';
 
@@ -36,6 +37,7 @@ class _CreatePostPageState extends State<CreatePostPage>
 
   final List<XFile> _selectedImages = [];
   final List<String> _selectedAssetIds = [];
+  final Map<String, Uint8List> _webPreviewBytes = {};
   List<AssetPathEntity> _albums = [];
   AssetPathEntity? _selectedAlbum;
   List<AssetEntity> _assets = [];
@@ -53,7 +55,11 @@ class _CreatePostPageState extends State<CreatePostPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _loadPhotos();
+    if (kIsWeb) {
+      _isLoadingAssets = false;
+    } else {
+      _loadPhotos();
+    }
   }
 
   @override
@@ -65,7 +71,7 @@ class _CreatePostPageState extends State<CreatePostPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.resumed && !kIsWeb) {
       _loadPhotos();
     }
   }
@@ -149,6 +155,47 @@ class _CreatePostPageState extends State<CreatePostPage>
           _isLoadingAssets = false;
         });
       }
+    }
+  }
+
+  Future<void> _pickFromWeb() async {
+    final remaining = _maxImages - _selectedImages.length;
+    if (remaining <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('最多只能選擇 5 張相片'),
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+    try {
+      final picked = await ImagePicker().pickMultiImage(
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 90,
+        limit: remaining,
+      );
+      if (picked.isEmpty || !mounted) return;
+      final newImages = picked.take(remaining).toList();
+      final bytes = <String, Uint8List>{};
+      for (final f in newImages) {
+        try {
+          bytes[f.path] = await f.readAsBytes();
+        } catch (e) {
+          debugPrint('Web image read error: $e');
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        _selectedImages.addAll(newImages);
+        for (final entry in bytes.entries) {
+          _webPreviewBytes[entry.key] = entry.value;
+        }
+      });
+    } catch (e) {
+      debugPrint('Web multi-pick error: $e');
     }
   }
 
@@ -250,11 +297,13 @@ class _CreatePostPageState extends State<CreatePostPage>
   }
 
   void _removeImage(int index) {
+    final removed = _selectedImages[index];
     setState(() {
       _selectedImages.removeAt(index);
       if (index < _selectedAssetIds.length) {
         _selectedAssetIds.removeAt(index);
       }
+      _webPreviewBytes.remove(removed.path);
     });
   }
 
@@ -716,35 +765,14 @@ class _CreatePostPageState extends State<CreatePostPage>
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            TextField(
+            SystemInputField(
               controller: _captionController,
               maxLength: 2000,
               maxLines: 5,
               minLines: 3,
-              keyboardType: TextInputType.multiline,
-              style: TextStyle(
-                color: DreamyColors.textPrimaryColor(context),
-                fontSize: 15,
-                height: 1.5,
-              ),
-              decoration: InputDecoration(
-                hintText: '寫下這一刻的想法，或是這些照片背後的故事...',
-                hintStyle: TextStyle(
-                  color: DreamyColors.textSubColor(
-                    context,
-                  ).withValues(alpha: 0.6),
-                  fontSize: 14.5,
-                ),
-                // Override the global theme's `filled: true` + 999-radius
-                // pill shape, which paints a white oval behind the field.
-                filled: false,
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                counterText: '',
-                contentPadding: EdgeInsets.zero,
-                isCollapsed: true,
-              ),
+              hint: '寫下這一刻的想法，或是這些照片背後的故事...',
+              fontSize: 15,
+              counterText: '',
             ),
             const SizedBox(height: 6),
             Align(
@@ -937,9 +965,11 @@ class _CreatePostPageState extends State<CreatePostPage>
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               InkWell(
-                onTap: _albums.length > 1
-                    ? () => _showAlbumPickerSheet(context)
-                    : null,
+                onTap: kIsWeb
+                    ? _pickFromWeb
+                    : (_albums.length > 1
+                          ? () => _showAlbumPickerSheet(context)
+                          : null),
                 borderRadius: BorderRadius.circular(20),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
@@ -949,14 +979,14 @@ class _CreatePostPageState extends State<CreatePostPage>
                   child: Row(
                     children: [
                       Text(
-                        _selectedAlbum?.name ?? '相簿相片',
+                        kIsWeb ? '選擇相片' : (_selectedAlbum?.name ?? '相簿相片'),
                         style: TextStyle(
                           color: DreamyColors.textPrimaryColor(context),
                           fontSize: 15,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
-                      if (_albums.length > 1) ...[
+                      if (!kIsWeb && _albums.length > 1) ...[
                         const SizedBox(width: 4),
                         Icon(
                           Icons.keyboard_arrow_down_rounded,
@@ -978,7 +1008,20 @@ class _CreatePostPageState extends State<CreatePostPage>
             ],
           ),
           const SizedBox(height: 10),
-          if (!_hasPhotoPermission)
+          if (kIsWeb)
+            SizedBox(
+              height: 160,
+              child: Center(
+                child: ElevatedButton.icon(
+                  onPressed: _pickFromWeb,
+                  icon: const Icon(Icons.add_photo_alternate_outlined),
+                  label: Text(
+                    _selectedImages.isEmpty ? '選擇相片' : '繼續選擇相片',
+                  ),
+                ),
+              ),
+            )
+          else if (!_hasPhotoPermission)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 24),
               child: Center(
@@ -1190,6 +1233,7 @@ class _CreatePostPageState extends State<CreatePostPage>
 
   Widget _buildImageThumbnailItem(BuildContext context, int index) {
     final imagePath = _selectedImages[index].path;
+    final webBytes = _webPreviewBytes[imagePath];
     return Container(
       width: 104,
       height: 130,
@@ -1204,21 +1248,37 @@ class _CreatePostPageState extends State<CreatePostPage>
         children: [
           ClipRRect(
             borderRadius: BorderRadius.circular(5),
-            child: Image.file(
-              File(imagePath),
-              fit: BoxFit.cover,
-              width: 104,
-              height: 130,
-              errorBuilder: (context, error, stackTrace) => Container(
-                color: DreamyColors.surface2(context),
-                width: 104,
-                height: 130,
-                child: Icon(
-                  Icons.broken_image_rounded,
-                  color: DreamyColors.textSubColor(context),
-                ),
-              ),
-            ),
+            child: kIsWeb && webBytes != null
+                ? Image.memory(
+                    webBytes,
+                    fit: BoxFit.cover,
+                    width: 104,
+                    height: 130,
+                    errorBuilder: (context, error, stackTrace) => Container(
+                      color: DreamyColors.surface2(context),
+                      width: 104,
+                      height: 130,
+                      child: Icon(
+                        Icons.broken_image_rounded,
+                        color: DreamyColors.textSubColor(context),
+                      ),
+                    ),
+                  )
+                : Image.file(
+                    File(imagePath),
+                    fit: BoxFit.cover,
+                    width: 104,
+                    height: 130,
+                    errorBuilder: (context, error, stackTrace) => Container(
+                      color: DreamyColors.surface2(context),
+                      width: 104,
+                      height: 130,
+                      child: Icon(
+                        Icons.broken_image_rounded,
+                        color: DreamyColors.textSubColor(context),
+                      ),
+                    ),
+                  ),
           ),
           // Index badge
           Positioned(
@@ -1258,15 +1318,17 @@ class _CreatePostPageState extends State<CreatePostPage>
 
   Widget _buildAddMoreTile(BuildContext context) {
     return InkWell(
-      onTap: () {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('請直接點選下方相片牆加入相片'),
-            behavior: SnackBarBehavior.floating,
-            duration: Duration(seconds: 2),
-          ),
-        );
-      },
+      onTap: kIsWeb
+          ? _pickFromWeb
+          : () {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('請直接點選下方相片牆加入相片'),
+                  behavior: SnackBarBehavior.floating,
+                  duration: Duration(seconds: 2),
+                ),
+              );
+            },
       borderRadius: BorderRadius.circular(6),
       child: Container(
         width: 104,

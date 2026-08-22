@@ -1,9 +1,13 @@
 import 'dart:async';
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../models/chat_media.dart';
+import '../services/ayue_v3_api_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../widgets/chat_gif_content.dart';
 import '../widgets/custom_widgets.dart';
 
 class MediatorPrivateChatPage extends StatefulWidget {
@@ -25,19 +29,19 @@ class MediatorPrivateChatPage extends StatefulWidget {
 
 class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
+  final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
   final TextEditingController _messageController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
 
   final List<_PrivateChatEntry> _messages = [];
-  final Map<String, String> _quizAnswers = {};
   bool _isLoading = true;
   bool _isSending = false;
-  bool _isQuizBusy = false;
-  bool _hideAnsweredQuiz = false;
   Timer? _pollingTimer;
-  RelationshipFunState? _funState;
 
   static const List<String> _quickActions = ['幫我們協調約會', '你看完我們最近聊天，有什麼觀察？'];
+
+  final StringBuffer _streamingBuffer = StringBuffer();
+  int? _streamingPendingIndex;
 
   @override
   void initState() {
@@ -49,7 +53,6 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
   void _startPolling() {
     _pollingTimer = Timer.periodic(const Duration(seconds: 3), (_) {
       _loadMessages(silent: true);
-      _loadRelationshipFun(silent: true);
     });
   }
 
@@ -73,6 +76,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
             (message) => _PrivateChatEntry(
               text: message.content,
               isMe: message.senderId == widget.currentUserId,
+              media: message.media,
             ),
           )
           .toList();
@@ -84,7 +88,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
       } else {
         for (var i = 0; i < newEntries.length; i++) {
           if (newEntries[i].text != currentConfirmed[i].text ||
-              newEntries[i].isMe != currentConfirmed[i].isMe) {
+              newEntries[i].isMe != currentConfirmed[i].isMe ||
+              newEntries[i].media?.uri != currentConfirmed[i].media?.uri) {
             hasChanged = true;
             break;
           }
@@ -105,43 +110,10 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
           _scrollToEnd();
         }
       }
-      if (!silent) unawaited(_loadRelationshipFun());
     } catch (e) {
       if (!mounted) return;
       setState(() => _isLoading = false);
       if (!silent) _showError(e.toString());
-    }
-  }
-
-  Future<void> _loadRelationshipFun({bool silent = false}) async {
-    try {
-      final state = await _matchmakingService.getRelationshipFunState(
-        userId: widget.currentUserId,
-        otherId: widget.otherUserId,
-      );
-      if (!mounted) return;
-      setState(() {
-        if (!state.myCompleted) _hideAnsweredQuiz = false;
-        _funState = state.isVisible && !(_hideAnsweredQuiz && state.myCompleted)
-            ? state
-            : null;
-        _syncQuizAnswers(state);
-      });
-    } catch (e) {
-      if (!silent && mounted) _showError(e.toString());
-    }
-  }
-
-  void _syncQuizAnswers(RelationshipFunState state) {
-    if (state.status != 'active' || state.myCompleted) return;
-    for (final question in state.questions) {
-      final saved = state.myAnswers[question.id];
-      final current = _quizAnswers[question.id];
-      if (saved != null && saved.isNotEmpty) {
-        _quizAnswers[question.id] = saved;
-      } else if (current == null && question.options.isNotEmpty) {
-        _quizAnswers[question.id] = question.options.first;
-      }
     }
   }
 
@@ -160,21 +132,51 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
     _scrollToEnd();
 
     try {
-      final response = await _matchmakingService.sendMediatorPrivateMessage(
+      AyueV3FinalResponse? response;
+      await for (final event in _ayueV3Service.streamPrivateMessage(
         userId: widget.currentUserId,
         otherId: widget.otherUserId,
         message: text,
-      );
+      )) {
+        if (!mounted) return;
+        if (event.type == 'tool_started' &&
+            event.text?.trim().isNotEmpty == true &&
+            pendingIndex < _messages.length) {
+          setState(() {
+            _messages[pendingIndex] = _PrivateChatEntry(
+              text: event.text!.trim(),
+              isMe: false,
+              isPending: true,
+            );
+          });
+        } else if (event.type == 'token') {
+          _streamingPendingIndex ??= pendingIndex;
+          _appendStreamingToken(event.text ?? '', pendingIndex);
+        } else if (event.type == 'final') {
+          response = event.response;
+        } else if (event.type == 'error') {
+          throw AyueV3ApiException(event.reply ?? '阿月悄悄話暫時無法回覆。');
+        }
+      }
+      final streamingIndex = _streamingPendingIndex;
+      _streamingPendingIndex = null;
+      _streamingBuffer.clear();
+      if (response == null) {
+        throw const AyueV3ApiException('阿月悄悄話連線中斷，請稍後再試。');
+      }
       if (!mounted) return;
       setState(() {
-        if (pendingIndex < _messages.length &&
-            _messages[pendingIndex].isPending) {
-          _messages[pendingIndex] = _PrivateChatEntry(
-            text: response.reply,
+        final shouldReplace =
+            streamingIndex != null &&
+            streamingIndex < _messages.length &&
+            _messages[streamingIndex].isPending;
+        if (shouldReplace) {
+          _messages[streamingIndex] = _PrivateChatEntry(
+            text: response!.reply,
             isMe: false,
           );
         } else {
-          _messages.add(_PrivateChatEntry(text: response.reply, isMe: false));
+          _messages.add(_PrivateChatEntry(text: response!.reply, isMe: false));
         }
       });
       _scrollToEnd();
@@ -184,90 +186,27 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
           _messages[pendingIndex].isPending) {
         setState(() => _messages.removeAt(pendingIndex));
       }
+      _streamingPendingIndex = null;
+      _streamingBuffer.clear();
       if (mounted) _showError(e.toString());
     } finally {
       if (mounted) setState(() => _isSending = false);
     }
   }
 
-  Future<void> _startRelationshipQuiz() async {
-    if (_isQuizBusy) return;
-    setState(() => _isQuizBusy = true);
-    try {
-      final state = await _matchmakingService.startRelationshipQuiz(
-        userId: widget.currentUserId,
-        otherId: widget.otherUserId,
-      );
-      if (!mounted) return;
-      setState(() {
-        _hideAnsweredQuiz = false;
-        _funState = state;
-        _syncQuizAnswers(state);
-      });
-      _scrollToEnd();
-    } catch (e) {
-      if (mounted) _showError(e.toString());
-    } finally {
-      if (mounted) setState(() => _isQuizBusy = false);
-    }
-  }
-
-  Future<void> _submitRelationshipQuiz() async {
-    final state = _funState;
-    if (state == null || _isQuizBusy) return;
-    setState(() => _isQuizBusy = true);
-    try {
-      final answers = <String, String>{};
-      for (final question in state.questions) {
-        final answer = _quizAnswers[question.id];
-        if (answer != null && answer.isNotEmpty) {
-          answers[question.id] = answer;
-        }
+  void _appendStreamingToken(String fragment, int pendingIndex) {
+    if (!mounted || fragment.isEmpty) return;
+    setState(() {
+      _streamingBuffer.write(fragment);
+      if (pendingIndex < _messages.length) {
+        _messages[pendingIndex] = _PrivateChatEntry(
+          text: _streamingBuffer.toString(),
+          isMe: false,
+          isPending: true,
+        );
       }
-      final nextState = await _matchmakingService.answerRelationshipQuiz(
-        userId: widget.currentUserId,
-        otherId: widget.otherUserId,
-        answers: answers,
-      );
-      if (!mounted) return;
-      setState(() {
-        _hideAnsweredQuiz = nextState.myCompleted;
-        _funState = nextState.myCompleted ? null : nextState;
-      });
-      if (nextState.myCompleted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('答案已送出，測驗卡已收起。')));
-      }
-      _scrollToEnd();
-    } catch (e) {
-      if (mounted) _showError(e.toString());
-    } finally {
-      if (mounted) setState(() => _isQuizBusy = false);
-    }
-  }
-
-  Future<void> _drawRelationshipTopic() async {
-    if (_isQuizBusy) return;
-    setState(() => _isQuizBusy = true);
-    try {
-      await _matchmakingService.drawRelationshipTopic(
-        userId: widget.currentUserId,
-        otherId: widget.otherUserId,
-      );
-      if (!mounted) return;
-      setState(() {
-        _hideAnsweredQuiz = true;
-        _funState = null;
-      });
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('今天的話題已傳到你們的聊天室。')));
-    } catch (e) {
-      if (mounted) _showError(e.toString());
-    } finally {
-      if (mounted) setState(() => _isQuizBusy = false);
-    }
+    });
+    _scrollToEnd();
   }
 
   void _scrollToEnd() {
@@ -286,78 +225,82 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
     final topPadding = MediaQuery.of(context).padding.top;
     final totalHeaderHeight = topPadding + 60.0;
 
+    final headerContent = Container(
+      decoration: BoxDecoration(
+        color: DreamyColors.isLight(context)
+            ? Colors.white.withValues(alpha: kIsWeb ? 0.95 : 0.85)
+            : DreamyColors.surface2(context).withValues(alpha: kIsWeb ? 0.92 : 0.75),
+        border: Border(
+          bottom: BorderSide(
+            color: DreamyColors.textPrimaryColor(context).withValues(
+              alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
+            ),
+            width: 0.5,
+          ),
+        ),
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: SizedBox(
+          height: 60.0,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              children: [
+                IconButton(
+                  icon: Icon(
+                    Icons.arrow_back,
+                    color: DreamyColors.textPrimaryColor(context),
+                  ),
+                  onPressed: () => Navigator.pop(context),
+                ),
+                const GlowAvatar(
+                  size: 42,
+                  image: AssetImage('assets/images/講悄悄話.webp'),
+                  fallbackIcon: Icons.dark_mode_rounded,
+                  clipCircle: false,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        '阿月悄悄話',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      Text(
+                        '關於 ${widget.otherUserName}，只有你看得到',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       extendBodyBehindAppBar: true,
       appBar: PreferredSize(
         preferredSize: Size.fromHeight(totalHeaderHeight),
-        child: ClipRRect(
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-            child: Container(
-              decoration: BoxDecoration(
-                color: DreamyColors.isLight(context)
-                    ? Colors.white.withValues(alpha: 0.85)
-                    : DreamyColors.surface2(context).withValues(alpha: 0.75),
-                border: Border(
-                  bottom: BorderSide(
-                    color: DreamyColors.textPrimaryColor(context).withValues(
-                      alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-                    ),
-                    width: 0.5,
-                  ),
+        child: kIsWeb
+            ? headerContent
+            : ClipRRect(
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                  child: headerContent,
                 ),
               ),
-              child: SafeArea(
-                bottom: false,
-                child: SizedBox(
-                  height: 60.0,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Row(
-                      children: [
-                        IconButton(
-                          icon: Icon(
-                            Icons.arrow_back,
-                            color: DreamyColors.textPrimaryColor(context),
-                          ),
-                          onPressed: () => Navigator.pop(context),
-                        ),
-                        const GlowAvatar(
-                          size: 42,
-                          image: AssetImage('assets/images/講悄悄話.webp'),
-                          fallbackIcon: Icons.dark_mode_rounded,
-                          clipCircle: false,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Text(
-                                '阿月悄悄話',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.titleMedium,
-                              ),
-                              Text(
-                                '關於 ${widget.otherUserName}，只有你看得到',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
       ),
       body: DreamyBackground(
         child: Column(
@@ -385,7 +328,6 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
                       },
                     ),
             ),
-            _buildRelationshipQuizCard(),
             _buildQuickActions(),
             _buildInputArea(),
           ],
@@ -395,7 +337,6 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
   }
 
   Widget _buildQuickActions() {
-    final actions = [..._quickActions, '默契小測驗'];
     final isDrift = DreamyColors.isEtherealDrift(context);
     return SizedBox(
       height: 36,
@@ -403,7 +344,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 14),
         itemBuilder: (context, index) {
-          final action = actions[index];
+          final action = _quickActions[index];
           return OutlinedButton(
             style: OutlinedButton.styleFrom(
               padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 0),
@@ -424,11 +365,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
               ).withValues(alpha: 0.35),
               foregroundColor: DreamyColors.textPrimaryColor(context),
             ),
-            onPressed: _isSending || _isQuizBusy
-                ? null
-                : action == '默契小測驗'
-                ? _startRelationshipQuiz
-                : () => _sendMessage(action),
+            onPressed: _isSending ? null : () => _sendMessage(action),
             child: Text(
               action,
               style: TextStyle(
@@ -440,128 +377,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
           );
         },
         separatorBuilder: (context, index) => const SizedBox(width: 8),
-        itemCount: actions.length,
+        itemCount: _quickActions.length,
       ),
-    );
-  }
-
-  Widget _buildRelationshipQuizCard() {
-    final state = _funState;
-    if (state == null) return const SizedBox.shrink();
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
-      child: GlassCard(
-        radius: 18,
-        padding: const EdgeInsets.all(14),
-        color: DreamyColors.surface2(context).withValues(alpha: 0.94),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('來玩個默契小測驗吧！', style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(height: 8),
-            if (state.status == 'active' && state.myCompleted)
-              Text(
-                '你已經作答，等對方也完成後阿月會帶回結果。',
-                style: Theme.of(context).textTheme.bodySmall,
-              )
-            else if (state.status == 'active')
-              _buildActiveQuiz(state)
-            else if (state.status == 'completed')
-              _buildCompletedQuiz(state)
-            else
-              Text(
-                '這輪測驗已結束，可以再開一輪。',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildActiveQuiz(RelationshipFunState state) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        ...state.questions.map((question) {
-          final value =
-              _quizAnswers[question.id] ??
-              (question.options.isNotEmpty ? question.options.first : '');
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: DropdownButtonFormField<String>(
-              initialValue: value.isEmpty ? null : value,
-              decoration: InputDecoration(
-                labelText: question.text,
-                isDense: true,
-                filled: true,
-                fillColor: DreamyColors.surface(context),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-              ),
-              items: question.options
-                  .map(
-                    (option) =>
-                        DropdownMenuItem(value: option, child: Text(option)),
-                  )
-                  .toList(),
-              onChanged: _isQuizBusy
-                  ? null
-                  : (value) {
-                      if (value == null) return;
-                      setState(() => _quizAnswers[question.id] = value);
-                    },
-            ),
-          );
-        }),
-        SizedBox(
-          width: double.infinity,
-          child: ElevatedButton(
-            onPressed: _isQuizBusy ? null : _submitRelationshipQuiz,
-            child: _isQuizBusy
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Text('送出答案'),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildCompletedQuiz(RelationshipFunState state) {
-    final result = state.result;
-    final matched = result?.matchedAnswers.join('、') ?? '';
-    final topic = state.topic.trim();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          result == null
-              ? '測驗完成。'
-              : '你們這輪默契是 ${result.matchCount}/${result.total}'
-                    '${matched.isNotEmpty ? '：$matched' : '。'}',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-        if (topic.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          Text(topic, style: Theme.of(context).textTheme.bodyMedium),
-        ],
-        const SizedBox(height: 8),
-        SizedBox(
-          width: double.infinity,
-          child: ElevatedButton(
-            onPressed: _isQuizBusy ? null : _drawRelationshipTopic,
-            child: Text(topic.isEmpty ? '抽一個話題' : '再看今天話題'),
-          ),
-        ),
-      ],
     );
   }
 
@@ -623,15 +440,21 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
               ),
               child: entry.isPending
                   ? const TypingIndicator(label: '阿月看一下...')
-                  : Text(
-                      text,
-                      style: TextStyle(
-                        color: isMe
-                            ? DreamyColors.userBubbleText(context)
-                            : DreamyColors.aiBubbleText(context),
-                        fontSize: isDrift ? 15 : 16,
-                        height: isDrift ? 1.4 : 1.5,
-                      ),
+                  : entry.media != null
+                  ? ChatGifContent(
+                      media: entry.media!,
+                      caption: text,
+                      textColor: isMe
+                          ? DreamyColors.userBubbleText(context)
+                          : DreamyColors.aiBubbleText(context),
+                    )
+                  : MarkdownMessageText(
+                      text: text,
+                      color: isMe
+                          ? DreamyColors.userBubbleText(context)
+                          : DreamyColors.aiBubbleText(context),
+                      fontSize: isDrift ? 15 : 16,
+                      height: isDrift ? 1.4 : 1.5,
                     ),
             ),
           ),
@@ -671,37 +494,15 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
           child: Row(
             children: [
               Expanded(
-                child: TextField(
+                child: SystemInputField(
                   controller: _messageController,
                   minLines: 1,
                   maxLines: 5,
                   enabled: !_isSending,
                   textInputAction: TextInputAction.send,
                   onSubmitted: (_) => _sendMessage(),
-                  cursorColor: DreamyColors.textPrimaryColor(context),
-                  style: TextStyle(
-                    color: DreamyColors.textPrimaryColor(context),
-                    fontSize: isDrift ? 15 : 16,
-                  ),
-                  decoration: InputDecoration(
-                    hintText: '問阿月關於這個人...',
-                    filled: true,
-                    fillColor: DreamyColors.surface2(context),
-                    hintStyle: TextStyle(
-                      color: DreamyColors.aiBubbleText(
-                        context,
-                      ).withValues(alpha: 0.3),
-                      fontSize: isDrift ? 15 : 16,
-                    ),
-                    contentPadding: EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: isDrift ? 8 : 12,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(isDrift ? 18 : 24),
-                      borderSide: BorderSide.none,
-                    ),
-                  ),
+                  hint: '問阿月關於這個人...',
+                  fontSize: isDrift ? 15 : 16,
                 ),
               ),
               const SizedBox(width: 8),
@@ -733,6 +534,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
   void dispose() {
     _pollingTimer?.cancel();
     _matchmakingService.dispose();
+    _ayueV3Service.dispose();
     _messageController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -743,10 +545,12 @@ class _PrivateChatEntry {
   final String text;
   final bool isMe;
   final bool isPending;
+  final ChatMedia? media;
 
   const _PrivateChatEntry({
     required this.text,
     required this.isMe,
     this.isPending = false,
+    this.media,
   });
 }

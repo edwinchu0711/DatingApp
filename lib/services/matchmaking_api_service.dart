@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../models/chat_media.dart';
+
 class MatchmakingApiException implements Exception {
   final String message;
 
@@ -96,21 +98,28 @@ class ApiChatMessage {
   final String content;
   final String messageType;
   final Map<String, dynamic> metadata;
+  final ChatMedia? media;
 
   const ApiChatMessage({
     required this.senderId,
     required this.content,
     this.messageType = 'text',
     this.metadata = const {},
+    this.media,
   });
 
   factory ApiChatMessage.fromJson(Map<String, dynamic> json) {
     final metadata = json['metadata'];
+    final messageType = json['message_type']?.toString() ?? 'text';
     return ApiChatMessage(
       senderId: json['sender_id']?.toString() ?? '',
       content: json['content']?.toString() ?? '',
-      messageType: json['message_type']?.toString() ?? 'text',
+      messageType: messageType,
       metadata: metadata is Map<String, dynamic> ? metadata : const {},
+      media: ChatMedia.fromMessage(
+        messageType: messageType,
+        metadata: metadata,
+      ),
     );
   }
 }
@@ -433,6 +442,7 @@ class MatchContact {
   final String context;
   final bool isLocked;
   final int mediatorUnreadCount;
+  final String latestMessage;
 
   const MatchContact({
     required this.id,
@@ -441,6 +451,7 @@ class MatchContact {
     required this.context,
     required this.isLocked,
     this.mediatorUnreadCount = 0,
+    this.latestMessage = '',
   });
 
   factory MatchContact.fromJson(Map<String, dynamic> json) {
@@ -453,6 +464,7 @@ class MatchContact {
       mediatorUnreadCount: _intFromJson(
         json['mediator_unread_count'] ?? json['private_unread_count'],
       ),
+      latestMessage: json['latest_message']?.toString() ?? '',
     );
   }
 }
@@ -614,15 +626,15 @@ class MatchmakingApiService {
     return RelationshipFunState.fromJson(json);
   }
 
-  Future<RelationshipFunState> drawRelationshipTopic({
+  Future<RelationshipFunState> cancelRelationshipQuiz({
     required String userId,
     required String otherId,
   }) async {
-    await _post('/api/relationship/topic', {
+    final json = await _post('/api/relationship/quiz/cancel', {
       'user_id': userId,
       'other_id': otherId,
     });
-    return getRelationshipFunState(userId: userId, otherId: otherId);
+    return RelationshipFunState.fromJson(json);
   }
 
   Future<ProactiveCheckResponse> proactiveCheck(String userId) async {
@@ -650,8 +662,11 @@ class MatchmakingApiService {
     required String userId,
     String? initialInterest,
   }) async {
-    await _post('/api/profile/big-five/initialize', {
+    await _post('/api/chat', {
       'user_id': userId,
+      'message': '',
+      'state': 'big_five',
+      'initialize': true,
       if (initialInterest != null && initialInterest.trim().isNotEmpty)
         'initial_interest': initialInterest.trim(),
     });

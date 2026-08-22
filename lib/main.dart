@@ -1,19 +1,40 @@
+import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
+
+import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
+import 'firebase_options.dart';
 import 'pages/login_page.dart';
 import 'pages/main_page.dart';
 import 'pages/profile_setup_page.dart';
 import 'services/auth_service.dart';
+import 'services/chat_image_cache.dart';
+import 'services/push_notification_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/custom_widgets.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await AuthService.initializeAppwrite();
-  await LiquidGlassWidgets.initialize();
-  runApp(LiquidGlassWidgets.wrap(child: const MyApp()));
+  if (!kIsWeb) {
+    await LiquidGlassWidgets.initialize();
+  }
+  try {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+    unawaited(PushNotificationService.instance.initialize());
+  } catch (e) {
+    debugPrint('Firebase initialize failed (push disabled): $e');
+  }
+  unawaited(ChatImageCacheService().cleanupExpired());
+  const app = MyApp();
+  runApp(kIsWeb ? app : LiquidGlassWidgets.wrap(child: app));
 }
 
 class MyApp extends StatelessWidget {
@@ -28,7 +49,39 @@ class MyApp extends StatelessWidget {
           return MaterialApp(
             title: 'Folks',
             debugShowCheckedModeBanner: false,
+            navigatorKey: PushNotificationService.instance.navigatorKey,
+            scaffoldMessengerKey:
+                PushNotificationService.instance.scaffoldMessengerKey,
             theme: themeProvider.themeData,
+            scrollBehavior: const MaterialScrollBehavior().copyWith(
+              dragDevices: {
+                PointerDeviceKind.mouse,
+                PointerDeviceKind.touch,
+                PointerDeviceKind.stylus,
+                PointerDeviceKind.trackpad,
+              },
+              physics: const BouncingScrollPhysics(),
+            ),
+            builder: (context, child) {
+              final brightness = Theme.of(context).brightness;
+              return AnnotatedRegion<SystemUiOverlayStyle>(
+                value: SystemUiOverlayStyle(
+                  statusBarColor: Colors.transparent,
+                  statusBarIconBrightness: brightness == Brightness.dark
+                      ? Brightness.light
+                      : Brightness.dark,
+                  statusBarBrightness: brightness == Brightness.dark
+                      ? Brightness.dark
+                      : Brightness.light,
+                  systemNavigationBarColor: Colors.transparent,
+                  systemNavigationBarIconBrightness:
+                      brightness == Brightness.dark
+                      ? Brightness.light
+                      : Brightness.dark,
+                ),
+                child: child ?? const SizedBox.shrink(),
+              );
+            },
             home: const AuthCheck(),
           );
         },
@@ -69,6 +122,7 @@ class _AuthCheckState extends State<AuthCheck> {
           _userId = user.$id;
           _userEmail = user.email;
           _userName = user.name;
+          unawaited(PushNotificationService.instance.registerCurrentUser());
 
           try {
             await _authService.getUserProfile(user.$id);

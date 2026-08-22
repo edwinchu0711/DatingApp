@@ -4,7 +4,6 @@ import 'package:appwrite/models.dart' as models;
 import 'package:flutter/foundation.dart';
 import 'appwrite_config.dart';
 import 'mock_auth_service.dart';
-
 class AuthService {
   final Client _client = AppwriteConfig.getClient();
   late final Account _account;
@@ -13,6 +12,10 @@ class AuthService {
 
   /// Mock 模式開關（測試時設置為 true）
   static bool useMock = false;
+
+  /// In-memory profile cache. Profiles change rarely; caching avoids repeated
+  /// Appwrite round-trips on every page load. Cleared on update/logout.
+  static final Map<String, models.Document> _profileCache = {};
 
   AuthService() {
     _account = Account(_client);
@@ -99,6 +102,8 @@ class AuthService {
       await _account.deleteSession(sessionId: 'current');
     } catch (e) {
       // Ignore if no session exists
+    } finally {
+      _profileCache.clear();
     }
   }
 
@@ -150,11 +155,15 @@ class AuthService {
 
   // Get user profile from Appwrite
   Future<models.Document> getUserProfile(String userId) async {
-    return await _databases.getDocument(
+    final cached = _profileCache[userId];
+    if (cached != null) return cached;
+    final document = await _databases.getDocument(
       databaseId: AppwriteConfig.databaseId,
       collectionId: AppwriteConfig.collectionId,
       documentId: userId,
     );
+    _profileCache[userId] = document;
+    return document;
   }
 
   // Update user profile
@@ -162,12 +171,43 @@ class AuthService {
     required String userId,
     required Map<String, dynamic> data,
   }) async {
-    return await _databases.updateDocument(
+    final document = await _databases.updateDocument(
       databaseId: AppwriteConfig.databaseId,
       collectionId: AppwriteConfig.collectionId,
       documentId: userId,
       data: data,
     );
+    _profileCache[userId] = document;
+    return document;
+  }
+
+  // Upload profile photo from bytes (used on web where there is no file path).
+  Future<models.File> uploadProfilePhotoBytes(
+    String userId,
+    Uint8List bytes, {
+    String filename = 'profile_photo.jpg',
+  }) async {
+    if (useMock) {
+      return models.File(
+        $id: 'mock-photo-id',
+        $createdAt: DateTime.now().toIso8601String(),
+        $updatedAt: DateTime.now().toIso8601String(),
+        bucketId: AppwriteConfig.bucketId,
+        name: filename,
+        signature: '',
+        mimeType: 'image/jpeg',
+        sizeOriginal: bytes.length,
+        chunksTotal: 1,
+        chunksUploaded: 1,
+        $permissions: [],
+      );
+    }
+    final file = await _storage.createFile(
+      bucketId: AppwriteConfig.bucketId,
+      fileId: ID.unique(),
+      file: InputFile.fromBytes(bytes: bytes, filename: filename),
+    );
+    return file;
   }
 
   // Upload profile photo
