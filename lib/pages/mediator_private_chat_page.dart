@@ -227,14 +227,12 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
 
     final headerContent = Container(
       decoration: BoxDecoration(
-        color: DreamyColors.isLight(context)
-            ? Colors.white.withValues(alpha: kIsWeb ? 0.95 : 0.85)
-            : DreamyColors.surface2(context).withValues(alpha: kIsWeb ? 0.92 : 0.75),
+        color: DreamyColors.chatHeaderBackground(context).withValues(
+          alpha: kIsWeb ? 0.96 : 0.88,
+        ),
         border: Border(
           bottom: BorderSide(
-            color: DreamyColors.textPrimaryColor(context).withValues(
-              alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-            ),
+            color: DreamyColors.chatBarBorder(context),
             width: 0.5,
           ),
         ),
@@ -465,31 +463,39 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
 
   Widget _buildInputArea() {
     final isDrift = DreamyColors.isEtherealDrift(context);
-    return ClipRRect(
-      borderRadius: BorderRadius.vertical(
-        top: Radius.circular(isDrift ? 20 : 28),
+    final double radius = isDrift ? 20.0 : 28.0;
+    return CustomPaint(
+      foregroundPainter: TopRoundedBorderPainter(
+        color: DreamyColors.chatBarBorder(context),
+        radius: radius,
+        strokeWidth: 1.0,
       ),
-      child: Container(
-        padding: EdgeInsets.fromLTRB(
-          12,
-          isDrift ? 6 : 10,
-          12,
-          isDrift ? 6 : 10,
+      child: ClipRRect(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(radius),
         ),
-        decoration: BoxDecoration(
-          color: DreamyColors.isLight(context)
-              ? Colors.white.withValues(alpha: 0.95)
-              : DreamyColors.surface2(context).withValues(alpha: 0.9),
-          border: Border(
-            top: BorderSide(
-              color: DreamyColors.textPrimaryColor(
-                context,
-              ).withValues(alpha: DreamyColors.isLight(context) ? 0.08 : 0.15),
-              width: 0.5,
-            ),
+        child: Container(
+          padding: EdgeInsets.fromLTRB(
+            12,
+            isDrift ? 6 : 10,
+            12,
+            isDrift ? 6 : 10,
           ),
-        ),
-        child: SafeArea(
+          decoration: BoxDecoration(
+            color: DreamyColors.chatInputBackground(context).withValues(
+              alpha: 0.96,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: DreamyColors.isLight(context)
+                    ? const Color(0x1A7D5233)
+                    : Colors.black.withValues(alpha: 0.12),
+                blurRadius: 12,
+                offset: const Offset(0, -2),
+              ),
+            ],
+          ),
+          child: SafeArea(
           top: false,
           child: Row(
             children: [
@@ -521,7 +527,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
           ),
         ),
       ),
-    );
+    ),
+  );
   }
 
   void _showError(String message) {

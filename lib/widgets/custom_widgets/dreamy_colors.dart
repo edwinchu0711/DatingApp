@@ -75,14 +75,12 @@ class DreamyColors {
   static Color background(BuildContext context) =>
       OtterTokens.of(context).background;
 
-  static Color surface(BuildContext context) =>
-      OtterTokens.of(context).surface;
+  static Color surface(BuildContext context) => OtterTokens.of(context).surface;
 
   static Color surface2(BuildContext context) =>
       OtterTokens.of(context).surfaceContainer;
 
-  static Color brand(BuildContext context) =>
-      OtterTokens.of(context).primary;
+  static Color brand(BuildContext context) => OtterTokens.of(context).primary;
 
   static Color textPrimaryColor(BuildContext context) =>
       OtterTokens.of(context).onSurface;
@@ -130,8 +128,8 @@ class DreamyColors {
   /// Otter tertiary fixed dim, brightness-aware.
   static Color tertiaryFixedDim(BuildContext context) =>
       Theme.of(context).brightness == Brightness.light
-          ? kDriftTertiaryFixedDimLight
-          : kDriftTertiaryFixedDim;
+      ? kDriftTertiaryFixedDimLight
+      : kDriftTertiaryFixedDim;
 
   /// Otter on-primary-container (text on filled primary surfaces), brightness-aware.
   static Color onPrimaryContainer(BuildContext context) =>
@@ -159,4 +157,83 @@ class DreamyColors {
       ),
     ];
   }
+
+  /// Background color for chat top headers (warm soft cream in light mode, surface container in dark mode).
+  static Color chatHeaderBackground(BuildContext context) {
+    if (isLight(context)) {
+      return const Color(0xFFFFF2E6);
+    }
+    return surface2(context);
+  }
+
+  /// Background color for chat bottom input bars (warm soft cream in light mode, surface container in dark mode).
+  static Color chatInputBackground(BuildContext context) {
+    if (isLight(context)) {
+      return const Color(0xFFFFF2E6);
+    }
+    return surface2(context);
+  }
+
+  /// Border color for chat top header and bottom input bars.
+  static Color chatBarBorder(BuildContext context) {
+    if (isLight(context)) {
+      return const Color(0xFFE8CFBF).withValues(alpha: 0.7);
+    }
+    return textPrimaryColor(context).withValues(alpha: 0.15);
+  }
 }
+
+/// A custom painter that draws a top border with rounded top-left and top-right corners.
+class TopRoundedBorderPainter extends CustomPainter {
+  final Color color;
+  final double radius;
+  final double strokeWidth;
+
+  const TopRoundedBorderPainter({
+    required this.color,
+    required this.radius,
+    this.strokeWidth = 1.0,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (color.a == 0 || strokeWidth <= 0) return;
+    final half = strokeWidth / 2.0;
+    final r = radius.clamp(0.0, size.width / 2.0);
+
+    final path = Path();
+    if (r > 0) {
+      path.moveTo(half, (r + half).clamp(0.0, size.height));
+      path.lineTo(half, r + half);
+      path.arcToPoint(
+        Offset(r + half, half),
+        radius: Radius.circular(r),
+      );
+      path.lineTo(size.width - (r + half), half);
+      path.arcToPoint(
+        Offset(size.width - half, r + half),
+        radius: Radius.circular(r),
+      );
+      path.lineTo(size.width - half, (r + half).clamp(0.0, size.height));
+    } else {
+      path.moveTo(half, half);
+      path.lineTo(size.width - half, half);
+    }
+
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round;
+
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant TopRoundedBorderPainter oldDelegate) {
+    return oldDelegate.color != color ||
+        oldDelegate.radius != radius ||
+        oldDelegate.strokeWidth != strokeWidth;
+  }
+}
+
