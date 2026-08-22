@@ -376,6 +376,11 @@ class GlassInput extends StatelessWidget {
                 icon: Icon(suffixIcon, size: 18),
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                style: IconButton.styleFrom(
+                  minimumSize: const Size(36, 36),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: EdgeInsets.zero,
+                ),
               ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),

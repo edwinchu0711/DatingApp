@@ -183,6 +183,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
 
   @override
   Widget build(BuildContext context) {
+    final topInset = MediaQuery.of(context).padding.top + kToolbarHeight + 12;
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppBar(
@@ -201,7 +202,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
       ),
       body: ListView(
         physics: const ClampingScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(14, 76, 14, 12),
+        padding: EdgeInsets.fromLTRB(14, topInset, 14, 12),
           children: [
             GlassCard(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
