@@ -797,10 +797,7 @@ class ThemeProvider extends ChangeNotifier {
 
   Future<void> _loadTheme() async {
     final prefs = await SharedPreferences.getInstance();
-    final themeIndex = prefs.getInt(_themeKey);
-    if (themeIndex != null && themeIndex < ThemeType.values.length) {
-      _currentTheme = ThemeType.values[themeIndex];
-    }
+    _currentTheme = ThemeType.etherealDrift;
     _enableLiquidGlass = prefs.getBool(_liquidGlassKey) ?? true;
     _otterDarkMode = prefs.getBool(_otterDarkKey) ?? false;
     notifyListeners();

@@ -62,286 +62,101 @@ class DreamyColors {
     offset: Offset(0, 2),
   );
 
-  static bool isRetro(BuildContext context) =>
-      Theme.of(context).colorScheme.primary == kRetroPeach;
-
-  /// True when the Otter (Ethereal Drift) theme is in light mode. Resolves
-  /// via the current [Theme]'s brightness so it reacts to the in-app
-  /// dark-mode toggle without rebuilding widgets that capture `kDrift*`.
   static bool isOtterLight(BuildContext context) =>
-      isEtherealDrift(context) &&
       Theme.of(context).brightness == Brightness.light;
 
   static bool isLight(BuildContext context) =>
-      !isRetro(context) &&
-      !isEtherealDrift(context) &&
       Theme.of(context).brightness == Brightness.light;
 
-  static bool isNightBlue(BuildContext context) =>
-      Theme.of(context).colorScheme.primary == kNightBluePrimary;
+  static bool isRetro(BuildContext context) => false;
+  static bool isNightBlue(BuildContext context) => false;
+  static bool isEtherealDrift(BuildContext context) => true;
 
-  static bool isEtherealDrift(BuildContext context) =>
-      Theme.of(context).colorScheme.primary == kDriftPrimary;
+  static Color background(BuildContext context) =>
+      OtterTokens.of(context).background;
 
-  static Color background(BuildContext context) => isRetro(context)
-      ? kRetroBackground
-      : isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftBackgroundLight
-            : kDriftBackground)
-      : isLight(context)
-      ? kLightBackground
-      : isNightBlue(context)
-      ? kNightBlueBackground
-      : kBackground;
+  static Color surface(BuildContext context) =>
+      OtterTokens.of(context).surface;
 
-  static Color surface(BuildContext context) => isRetro(context)
-      ? kRetroSurface
-      : isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftSurfaceLight
-            : kDriftSurface)
-      : isLight(context)
-      ? kLightSurface
-      : isNightBlue(context)
-      ? kNightBlueSurface
-      : kSurface;
+  static Color surface2(BuildContext context) =>
+      OtterTokens.of(context).surfaceContainer;
 
-  static Color surface2(BuildContext context) => isRetro(context)
-      ? kRetroSurface2
-      : isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftSurfaceContainerLight
-            : kDriftSurfaceContainer)
-      : isLight(context)
-      ? kLightSurface2
-      : isNightBlue(context)
-      ? kNightBlueSurface2
-      : kSurface2;
+  static Color brand(BuildContext context) =>
+      OtterTokens.of(context).primary;
 
-  static Color brand(BuildContext context) => isRetro(context)
-      ? kRetroPeach
-      : isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftPrimaryLight
-            : kDriftPrimary)
-      : isLight(context)
-      ? kLightBrand
-      : isNightBlue(context)
-      ? kNightBluePrimary
-      : kBrand;
+  static Color textPrimaryColor(BuildContext context) =>
+      OtterTokens.of(context).onSurface;
 
-  static Color textPrimaryColor(BuildContext context) => isRetro(context)
-      ? kRetroTextPrimary
-      : isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftOnSurfaceLight
-            : kDriftOnSurface)
-      : isLight(context)
-      ? kLightTextPrimary
-      : isNightBlue(context)
-      ? kNightBlueTextPrimary
-      : kTextPrimary;
+  static Color textSubColor(BuildContext context) =>
+      OtterTokens.of(context).onSurfaceVariant;
 
-  static Color textSubColor(BuildContext context) => isRetro(context)
-      ? kRetroTextSecondary
-      : isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftOnSurfaceVariantLight
-            : kDriftOnSurfaceVariant)
-      : isLight(context)
-      ? kLightTextSub
-      : isNightBlue(context)
-      ? kNightBlueTextSecondary
-      : kTextPrimary.withValues(alpha: 0.72);
+  static Color bubbleAI(BuildContext context) =>
+      OtterTokens.of(context).surfaceContainer;
 
-  static Color bubbleAI(BuildContext context) => isRetro(context)
-      ? kRetroBubbleAI
-      : isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftSurfaceContainerLight
-            : kDriftSurfaceContainer)
-      : isLight(context)
-      ? kLightBubbleAI
-      : isNightBlue(context)
-      ? kNightBlueBubbleAI
-      : kBubbleAI;
+  static Color bubbleUser(BuildContext context) =>
+      OtterTokens.of(context).primaryContainer;
 
-  static Color bubbleUser(BuildContext context) => isRetro(context)
-      ? kRetroBubbleUser
-      : isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftPrimaryContainerLight
-            : kDriftPrimaryContainer)
-      : isLight(context)
-      ? kLightBubbleUser
-      : isNightBlue(context)
-      ? kNightBlueBubbleUser
-      : kBubbleUser;
+  static Color userBubbleText(BuildContext context) =>
+      OtterTokens.of(context).onPrimaryContainer;
 
-  static Color userBubbleText(BuildContext context) => isRetro(context)
-      ? Colors.white
-      : isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftOnPrimaryContainerLight
-            : kDriftOnPrimaryContainer)
-      : isLight(context) || isNightBlue(context)
-      ? Colors.white
-      : kTextDark;
+  static Color aiBubbleText(BuildContext context) =>
+      OtterTokens.of(context).onSurface;
 
-  static Color aiBubbleText(BuildContext context) => isRetro(context)
-      ? kRetroTextPrimary
-      : isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftOnSurfaceLight
-            : kDriftOnSurface)
-      : isLight(context)
-      ? kLightTextPrimary
-      : isNightBlue(context)
-      ? kNightBlueTextPrimary
-      : kTextPrimary;
+  static Color avatarFill(BuildContext context) =>
+      OtterTokens.of(context).primaryContainer;
 
-  static Color avatarFill(BuildContext context) => isRetro(context)
-      ? kRetroPeach
-      : isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftPrimaryContainerLight
-            : kDriftPrimaryContainer)
-      : isLight(context)
-      ? kLightTextPrimary
-      : isNightBlue(context)
-      ? kNightBluePrimary
-      : kBrand;
+  static Color avatarIcon(BuildContext context) =>
+      OtterTokens.of(context).onPrimaryContainer;
 
-  static Color avatarIcon(BuildContext context) => isRetro(context)
-      ? Colors.white
-      : isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftOnPrimaryContainerLight
-            : kDriftOnPrimaryContainer)
-      : isLight(context)
-      ? kLightBrand
-      : isNightBlue(context)
-      ? Colors.white
-      : kTextDark;
-
-  static Color border(BuildContext context) => isRetro(context)
-      ? kRetroBorder
-      : isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftOutlineVariantLight
-            : kDriftOutlineVariant)
-      : isNightBlue(context)
-      ? kNightBlueBorder
-      : textPrimaryColor(
-          context,
-        ).withValues(alpha: isLight(context) ? 0.12 : 0.07);
+  static Color border(BuildContext context) =>
+      OtterTokens.of(context).outlineVariant;
 
   /// Otter primary container (user bubble / filled accents), brightness-aware.
   static Color primaryContainer(BuildContext context) =>
-      isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftPrimaryContainerLight
-            : kDriftPrimaryContainer)
-      : brand(context);
+      OtterTokens.of(context).primaryContainer;
 
   /// Otter tertiary (Coral Heart — likes / matches), brightness-aware.
-  static Color tertiary(BuildContext context) => isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftTertiaryLight
-            : kDriftTertiary)
-      : brand(context);
+  static Color tertiary(BuildContext context) =>
+      OtterTokens.of(context).tertiary;
 
   /// Otter tertiary container, brightness-aware.
   static Color tertiaryContainer(BuildContext context) =>
-      isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftTertiaryContainerLight
-            : kDriftTertiaryContainer)
-      : brand(context);
+      OtterTokens.of(context).tertiaryContainer;
 
   /// Otter primary fixed dim, brightness-aware.
-  static Color primaryFixedDim(BuildContext context) => isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftPrimaryFixedDimLight
-            : kDriftPrimaryFixedDim)
-      : brand(context);
+  static Color primaryFixedDim(BuildContext context) =>
+      OtterTokens.of(context).primaryFixedDim;
 
   /// Otter tertiary fixed dim, brightness-aware.
   static Color tertiaryFixedDim(BuildContext context) =>
-      isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftTertiaryFixedDimLight
-            : kDriftTertiaryFixedDim)
-      : brand(context);
+      Theme.of(context).brightness == Brightness.light
+          ? kDriftTertiaryFixedDimLight
+          : kDriftTertiaryFixedDim;
 
   /// Otter on-primary-container (text on filled primary surfaces), brightness-aware.
   static Color onPrimaryContainer(BuildContext context) =>
-      isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftOnPrimaryContainerLight
-            : kDriftOnPrimaryContainer)
-      : Colors.white;
+      OtterTokens.of(context).onPrimaryContainer;
 
-  static Color brandForeground(BuildContext context) => isRetro(context)
-      ? kRetroTextPrimary
-      : isEtherealDrift(context)
-      ? (Theme.of(context).brightness == Brightness.light
-            ? kDriftOnPrimaryLight
-            : kDriftOnPrimary)
-      : isNightBlue(context)
-      ? Colors.white
-      : isLight(context)
-      ? kLightTextPrimary
-      : kTextDark;
+  static Color brandForeground(BuildContext context) =>
+      OtterTokens.of(context).onPrimary;
 
   static List<BoxShadow> cardShadow(BuildContext context) {
-    if (!isLight(context) && !isEtherealDrift(context)) {
-      return const [
-        BoxShadow(
-          color: Colors.transparent,
-          blurRadius: 0,
-          offset: Offset.zero,
-        ),
-      ];
-    }
-    if (isEtherealDrift(context)) {
-      return [
-        BoxShadow(
-          color: OtterTokens.of(context).warmShadow,
-          blurRadius: 30,
-          offset: const Offset(0, 10),
-        ),
-      ];
-    }
     return [
       BoxShadow(
-        color: Colors.black.withValues(alpha: 0.06),
-        blurRadius: 16,
-        offset: const Offset(0, 4),
+        color: OtterTokens.of(context).warmShadow,
+        blurRadius: 30,
+        offset: const Offset(0, 10),
       ),
     ];
   }
 
   static List<BoxShadow> brandShadowFor(BuildContext context) {
-    if (!isLight(context) && !isEtherealDrift(context)) {
-      return const [
-        BoxShadow(
-          color: Colors.transparent,
-          blurRadius: 0,
-          offset: Offset.zero,
-        ),
-      ];
-    }
-    if (isEtherealDrift(context)) {
-      return [
-        BoxShadow(
-          color: OtterTokens.of(context).warmShadow,
-          blurRadius: 30,
-          offset: const Offset(0, 10),
-        ),
-      ];
-    }
-    return const [brandShadow];
+    return [
+      BoxShadow(
+        color: OtterTokens.of(context).warmShadow,
+        blurRadius: 30,
+        offset: const Offset(0, 10),
+      ),
+    ];
   }
 }

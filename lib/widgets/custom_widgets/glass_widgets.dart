@@ -1,9 +1,11 @@
-import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' hide GlassCard;
+import 'package:provider/provider.dart';
 
+import '../../theme/app_theme.dart';
 import '../../theme/ethereal_drift_tokens.dart';
 import 'dreamy_colors.dart';
 
@@ -129,14 +131,11 @@ class GlassCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final effectiveRadius = DreamyColors.isRetro(context)
-        ? math.min(radius, 10.0)
-        : radius;
     final content = Container(
       padding: padding,
       decoration: BoxDecoration(
         color: color ?? DreamyColors.surface(context),
-        borderRadius: BorderRadius.circular(effectiveRadius),
+        borderRadius: BorderRadius.circular(radius),
         border:
             border ?? Border.all(color: DreamyColors.border(context), width: 1),
         boxShadow: boxShadow ?? DreamyColors.cardShadow(context),
@@ -145,7 +144,7 @@ class GlassCard extends StatelessWidget {
     );
 
     final card = ClipRRect(
-      borderRadius: BorderRadius.circular(effectiveRadius),
+      borderRadius: BorderRadius.circular(radius),
       child: (blur && !kIsWeb)
           ? BackdropFilter(
               filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
@@ -232,9 +231,6 @@ class GlowButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final effectiveRadius = DreamyColors.isRetro(context)
-        ? math.min(radius, 8.0)
-        : radius;
     final content = Row(
       mainAxisSize: MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
@@ -255,15 +251,15 @@ class GlowButton extends StatelessWidget {
         padding: padding,
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(effectiveRadius),
-          color: outlined ? Colors.transparent : DreamyColors.brand(context),
+          borderRadius: BorderRadius.circular(radius),
+          color: outlined
+              ? DreamyColors.surface(context).withValues(alpha: 0.5)
+              : DreamyColors.brand(context),
           border: Border.all(
             color: outlined
-                ? DreamyColors.textPrimaryColor(context).withValues(
-                    alpha: DreamyColors.isLight(context) ? 0.30 : 0.40,
-                  )
+                ? DreamyColors.border(context)
                 : DreamyColors.brand(context),
-            width: 1,
+            width: 1.2,
           ),
           boxShadow: outlined ? null : DreamyColors.brandShadowFor(context),
         ),
@@ -273,7 +269,7 @@ class GlowButton extends StatelessWidget {
                 ? DreamyColors.textPrimaryColor(context)
                 : DreamyColors.brandForeground(context),
             fontSize: 15,
-            fontWeight: outlined ? FontWeight.w400 : FontWeight.w500,
+            fontWeight: outlined ? FontWeight.w500 : FontWeight.w600,
           ),
           child: IconTheme(
             data: IconThemeData(
@@ -554,7 +550,8 @@ class SystemInputField extends StatelessWidget {
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
           borderSide: BorderSide(
-            color: borderColor ??
+            color:
+                borderColor ??
                 DreamyColors.border(context).withValues(alpha: 0.75),
             width: borderWidth ?? 1.5,
           ),
@@ -569,7 +566,8 @@ class SystemInputField extends StatelessWidget {
         disabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
           borderSide: BorderSide(
-            color: borderColor ??
+            color:
+                borderColor ??
                 DreamyColors.border(context).withValues(alpha: 0.4),
             width: borderWidth ?? 1.5,
           ),
@@ -593,39 +591,38 @@ class FloatingNavBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isRetro = DreamyColors.isRetro(context);
-    final isLight = DreamyColors.isLight(context);
-    final isNight = DreamyColors.isNightBlue(context);
+    final tokens = OtterTokens.of(context);
+    final themeProvider = Provider.of<ThemeProvider>(context);
+    final enableGlass = themeProvider.enableLiquidGlass;
 
-    // Clean aesthetic solid / gradient background without liquid glass
-    final navBgColor = isLight
-        ? Colors.white.withValues(alpha: 0.96)
-        : isNight
-        ? const Color(0xFF161B26).withValues(alpha: 0.96)
-        : DreamyColors.surface2(context).withValues(alpha: 0.96);
+    // Otter warm palette for nav bar background
+    final navBgColor = tokens.isDark
+        ? const Color(0xFF181E2C).withValues(
+            alpha: 0.94,
+          ) // Midnight navy warm container
+        : const Color(
+            0xFFFFEFE2,
+          ).withValues(alpha: 0.95); // Warm cream peach container
 
     final gradientBg = LinearGradient(
       begin: Alignment.topCenter,
       end: Alignment.bottomCenter,
-      colors: isLight
-          ? [Colors.white, const Color(0xFFF8FAFC)]
-          : isNight
-          ? [const Color(0xFF1C2230), const Color(0xFF141824)]
-          : [
-              DreamyColors.surface2(context),
-              DreamyColors.surface2(context).withValues(alpha: 0.85),
-            ],
+      colors: tokens.isDark
+          ? [const Color(0xFF1E2536), const Color(0xFF141926)]
+          : [const Color(0xFFFFF3E8), const Color(0xFFFFE8D6)],
     );
 
-    final borderColor = isLight
-        ? Colors.black.withValues(alpha: 0.06)
-        : Colors.white.withValues(alpha: 0.08);
+    final borderColor = tokens.isDark
+        ? const Color(0xFF384052)
+        : const Color(0xFFE8D0BE);
 
     final shadows = [
       BoxShadow(
-        color: Colors.black.withValues(alpha: isLight ? 0.08 : 0.25),
-        blurRadius: 18,
-        offset: const Offset(0, 4),
+        color: tokens.isDark
+            ? Colors.black.withValues(alpha: 0.35)
+            : const Color(0xFF7D5233).withValues(alpha: 0.12),
+        blurRadius: 20,
+        offset: const Offset(0, 6),
       ),
     ];
 
@@ -638,8 +635,8 @@ class FloatingNavBar extends StatelessWidget {
         decoration: BoxDecoration(
           color: navBgColor,
           gradient: gradientBg,
-          borderRadius: BorderRadius.circular(isRetro ? 12 : 22),
-          border: Border.all(color: borderColor, width: 1),
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: borderColor, width: 1.2),
           boxShadow: shadows,
         ),
         child: LayoutBuilder(
@@ -649,33 +646,36 @@ class FloatingNavBar extends StatelessWidget {
 
             return Stack(
               children: [
-                // Active pill indicator
-                AnimatedPositioned(
-                  duration: const Duration(milliseconds: 260),
-                  curve: Curves.easeOutCubic,
-                  left: selectedIndex * tabWidth,
-                  width: tabWidth,
-                  top: 0,
-                  bottom: 0,
-                  child: Container(
-                    margin: const EdgeInsets.symmetric(
-                      horizontal: 3,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(isRetro ? 8 : 18),
-                      color: DreamyColors.brand(
-                        context,
-                      ).withValues(alpha: isLight ? 0.12 : 0.20),
-                      border: Border.all(
-                        color: DreamyColors.brand(
-                          context,
-                        ).withValues(alpha: isLight ? 0.25 : 0.35),
-                        width: 1,
+                // 1. Non-glass mode indicator (underneath the items)
+                if (!enableGlass)
+                  AnimatedPositioned(
+                    duration: const Duration(milliseconds: 260),
+                    curve: Curves.easeOutCubic,
+                    left: selectedIndex * tabWidth,
+                    width: tabWidth,
+                    top: 0,
+                    bottom: 0,
+                    child: Container(
+                      margin: const EdgeInsets.symmetric(
+                        horizontal: 3,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(20),
+                        color: tokens.primary.withValues(
+                          alpha: tokens.isDark ? 0.28 : 0.16,
+                        ),
+                        border: Border.all(
+                          color: tokens.primary.withValues(
+                            alpha: tokens.isDark ? 0.50 : 0.38,
+                          ),
+                          width: 1.2,
+                        ),
                       ),
                     ),
                   ),
-                ),
+
+                // 2. Items (Icons and Text)
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceAround,
                   children: List.generate(items.length, (index) {
@@ -685,7 +685,7 @@ class FloatingNavBar extends StatelessWidget {
                         ? DreamyColors.brand(context)
                         : DreamyColors.textSubColor(
                             context,
-                          ).withValues(alpha: isLight ? 0.6 : 0.7);
+                          ).withValues(alpha: tokens.isDark ? 0.7 : 0.6);
 
                     return Expanded(
                       child: PressableScale(
@@ -694,14 +694,15 @@ class FloatingNavBar extends StatelessWidget {
                         child: Container(
                           color: Colors.transparent,
                           alignment: Alignment.center,
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              AnimatedScale(
-                                scale: active ? 1.06 : 1.0,
-                                duration: const Duration(milliseconds: 200),
-                                child: item.assetPath != null
+                          child: AnimatedScale(
+                            scale: active ? (enableGlass ? 1.15 : 1.06) : 1.0,
+                            duration: const Duration(milliseconds: 260),
+                            curve: Curves.easeOutCubic,
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                item.assetPath != null
                                     ? AnimatedOpacity(
                                         duration: const Duration(
                                           milliseconds: 200,
@@ -709,14 +710,14 @@ class FloatingNavBar extends StatelessWidget {
                                         opacity: active ? 1.0 : 0.6,
                                         child: Image.asset(
                                           item.assetPath!,
-                                          height: 30,
+                                          height: 28,
                                           cacheWidth: 60,
                                           fit: BoxFit.contain,
                                           errorBuilder:
                                               (context, error, stackTrace) {
                                                 return Icon(
                                                   item.icon ?? Icons.circle,
-                                                  size: 30,
+                                                  size: 28,
                                                   color: activeColor,
                                                 );
                                               },
@@ -727,30 +728,66 @@ class FloatingNavBar extends StatelessWidget {
                                             ? (item.activeIcon ?? item.icon)
                                             : item.icon,
                                         color: activeColor,
-                                        size: 30,
+                                        size: 28,
                                       ),
-                              ),
-                              const SizedBox(height: 1),
-                              Text(
-                                item.label,
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: active
-                                      ? FontWeight.bold
-                                      : FontWeight.w500,
-                                  color: activeColor,
-                                  height: 1.0,
+                                const SizedBox(height: 2),
+                                Text(
+                                  item.label,
+                                  style: TextStyle(
+                                    fontSize: 11.0,
+                                    fontWeight: active
+                                        ? FontWeight.bold
+                                        : FontWeight.w500,
+                                    color: activeColor,
+                                    height: 1.0,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
                     );
                   }),
                 ),
+
+                // 3. Liquid Glass Indicator (Placed ABOVE the items for real liquid glass refraction)
+                // Completely transparent without tint colors or heavy borders
+                // Expanded size: slightly wider and taller than default tab bounds
+                if (enableGlass && !kIsWeb)
+                  AnimatedPositioned(
+                    duration: const Duration(milliseconds: 320),
+                    curve: Curves.easeOutBack,
+                    left: selectedIndex * tabWidth - 4, // 向外延伸寬度
+                    width: tabWidth + 8, // 增大寬度
+                    top: -4, // 向上延伸
+                    bottom: -4, // 向下延伸
+                    child: IgnorePointer(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 2,
+                          vertical: 1,
+                        ),
+                        child: AdaptiveGlass(
+                          quality: GlassQuality.premium,
+                          shape: LiquidRoundedSuperellipse(borderRadius: 22.0),
+                          settings: LiquidGlassSettings(
+                            blur: 0.1,
+                            glassColor: Colors.transparent,
+                            refractiveIndex: 1.03,
+                            thickness: 20,
+                            chromaticAberration: 0.02,
+                            lightIntensity: 0.45,
+                            specularSharpness: GlassSpecularSharpness.sharp,
+                            visibility: 1,
+                          ),
+                          child: const SizedBox.expand(),
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             );
           },

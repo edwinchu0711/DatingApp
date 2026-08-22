@@ -852,21 +852,6 @@ class _SettingsPageState extends State<SettingsPage> {
               ).withValues(alpha: 0.36),
             ),
           ),
-          _settingTile(
-            icon: Icons.palette_outlined,
-            title: '選擇主題',
-            subtitle: '切換不同的深夜氛圍',
-            trailing: Icon(
-              Icons.chevron_right,
-              color: DreamyColors.textSubColor(context),
-            ),
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => const ThemeSelectionPage(),
-              ),
-            ),
-          ),
           if (DreamyColors.isEtherealDrift(context))
             _settingTile(
               icon: Icons.dark_mode_outlined,
@@ -964,11 +949,40 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _buildLogoutButton() {
-    return GlowButton(
-      onPressed: _logout,
-      outlined: true,
-      icon: Icons.logout,
-      child: const Text('登出', style: TextStyle(color: Color(0xFFFF9BAE))),
+    return Center(
+      child: PressableScale(
+        onTap: _logout,
+        pressedScale: 0.96,
+        child: Container(
+          height: 44,
+          padding: const EdgeInsets.symmetric(horizontal: 28),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(9999),
+            color: const Color(0xFFFF9BAE).withValues(alpha: 0.12),
+            border: Border.all(
+              color: const Color(0xFFFF9BAE).withValues(alpha: 0.45),
+              width: 1.2,
+            ),
+          ),
+          child: const Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.logout, size: 18, color: Color(0xFFFF9BAE)),
+              SizedBox(width: 8),
+              Text(
+                '登出',
+                style: TextStyle(
+                  color: Color(0xFFFF9BAE),
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.5,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -1647,19 +1661,55 @@ class DriftSettingsPage extends StatelessWidget {
   }
 
   Widget _buildLogoutCard(BuildContext context, {bool popFirst = false}) {
-    return DriftGlassButton(
+    final tokens = OtterTokens.of(context);
+    final shape = BorderRadius.circular(kDriftRadiusFull);
+    // Gentle warm red-coral tint that harmonizes with Otter surfaces
+    final subtleErrorBg = tokens.isDark
+        ? const Color(0xFF381E24) // Soft dark burgundy
+        : const Color(0xFFFFE8E8); // Soft warm blush
+    final subtleErrorBorder = tokens.isDark
+        ? const Color(0xFF7A3E45) // Subtle berry border
+        : const Color(0xFFE5B0B4); // Gentle blush border
+    final subtleErrorText = tokens.isDark
+        ? const Color(0xFFE5989B) // Soft rose text
+        : const Color(0xFFC45A4E); // Warm rose text
+
+    return PressableScale(
       onTap: () {
         if (popFirst) Navigator.pop(context);
         onLogout();
       },
-      filled: false,
-      child: const Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.logout_rounded, size: 20, color: kDriftError),
-          SizedBox(width: 8),
-          Text('登出', style: TextStyle(color: kDriftError)),
-        ],
+      pressedScale: 0.96,
+      child: Center(
+        child: Container(
+          height: 44,
+          padding: const EdgeInsets.symmetric(horizontal: 26),
+          decoration: BoxDecoration(
+            borderRadius: shape,
+            color: subtleErrorBg,
+            border: Border.all(
+              color: subtleErrorBorder,
+              width: 1,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.logout_rounded, size: 18, color: subtleErrorText),
+              const SizedBox(width: 8),
+              Text(
+                '登出',
+                style: TextStyle(
+                  color: subtleErrorText,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.3,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1770,23 +1820,6 @@ class DriftSettingsPage extends StatelessWidget {
                             themeProvider.setLiquidGlassEnabled(value),
                         activeThumbColor: DreamyColors.brand(context),
                         activeTrackColor: DreamyColors.bubbleUser(context),
-                      ),
-                    ),
-                    _driftDivider(context),
-                    _driftTile(
-                      context,
-                      icon: Icons.palette_outlined,
-                      title: '選擇主題',
-                      subtitle: '切換不同的深夜氛圍',
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        color: DreamyColors.brand(context),
-                      ),
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const ThemeSelectionPage(),
-                        ),
                       ),
                     ),
                     _driftDivider(context),
