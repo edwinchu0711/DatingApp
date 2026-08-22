@@ -587,18 +587,9 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (!_isReschedule) ...[
-              TextField(
+              SystemInputField(
                 controller: _title,
-                style: const TextStyle(fontSize: 13.5),
-                decoration: const InputDecoration(
-                  labelText: '標題',
-                  isDense: true,
-                  contentPadding: EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  labelStyle: TextStyle(fontSize: 12.5),
-                ),
+                label: '標題',
               ),
               const SizedBox(height: 10),
             ],
@@ -663,32 +654,14 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
               ],
             ),
             const SizedBox(height: 10),
-            TextField(
+            SystemInputField(
               controller: _location,
-              style: const TextStyle(fontSize: 13.5),
-              decoration: const InputDecoration(
-                labelText: '地點',
-                isDense: true,
-                contentPadding: EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                labelStyle: TextStyle(fontSize: 12.5),
-              ),
+              label: '地點',
             ),
             const SizedBox(height: 10),
-            TextField(
+            SystemInputField(
               controller: _notes,
-              style: const TextStyle(fontSize: 13.5),
-              decoration: const InputDecoration(
-                labelText: '備註',
-                isDense: true,
-                contentPadding: EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                labelStyle: TextStyle(fontSize: 12.5),
-              ),
+              label: '備註',
             ),
           ],
         ),

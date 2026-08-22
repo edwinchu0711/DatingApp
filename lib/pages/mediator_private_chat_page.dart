@@ -494,37 +494,15 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
           child: Row(
             children: [
               Expanded(
-                child: TextField(
+                child: SystemInputField(
                   controller: _messageController,
                   minLines: 1,
                   maxLines: 5,
                   enabled: !_isSending,
                   textInputAction: TextInputAction.send,
                   onSubmitted: (_) => _sendMessage(),
-                  cursorColor: DreamyColors.textPrimaryColor(context),
-                  style: TextStyle(
-                    color: DreamyColors.textPrimaryColor(context),
-                    fontSize: isDrift ? 15 : 16,
-                  ),
-                  decoration: InputDecoration(
-                    hintText: '問阿月關於這個人...',
-                    filled: true,
-                    fillColor: DreamyColors.surface2(context),
-                    hintStyle: TextStyle(
-                      color: DreamyColors.aiBubbleText(
-                        context,
-                      ).withValues(alpha: 0.3),
-                      fontSize: isDrift ? 15 : 16,
-                    ),
-                    contentPadding: EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: isDrift ? 8 : 12,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(isDrift ? 18 : 24),
-                      borderSide: BorderSide.none,
-                    ),
-                  ),
+                  hint: '問阿月關於這個人...',
+                  fontSize: isDrift ? 15 : 16,
                 ),
               ),
               const SizedBox(width: 8),

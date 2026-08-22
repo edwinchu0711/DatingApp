@@ -405,62 +405,26 @@ class _RelationshipDateEditorDialogState
               ],
             ),
             const SizedBox(height: 10),
-            TextField(
+            SystemInputField(
               controller: _activity,
-              style: const TextStyle(fontSize: 13.5),
-              decoration: const InputDecoration(
-                labelText: '想做什麼',
-                isDense: true,
-                contentPadding: EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                labelStyle: TextStyle(fontSize: 12.5),
-              ),
+              label: '想做什麼',
             ),
             const SizedBox(height: 10),
-            TextField(
+            SystemInputField(
               controller: _location,
-              style: const TextStyle(fontSize: 13.5),
-              decoration: const InputDecoration(
-                labelText: '地點',
-                isDense: true,
-                contentPadding: EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                labelStyle: TextStyle(fontSize: 12.5),
-              ),
+              label: '地點',
             ),
             const SizedBox(height: 10),
-            TextField(
+            SystemInputField(
               controller: _budget,
-              style: const TextStyle(fontSize: 13.5),
-              decoration: const InputDecoration(
-                labelText: '預算',
-                isDense: true,
-                contentPadding: EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                labelStyle: TextStyle(fontSize: 12.5),
-              ),
+              label: '預算',
             ),
             const SizedBox(height: 10),
-            TextField(
+            SystemInputField(
               controller: _notes,
               minLines: 1,
               maxLines: 3,
-              style: const TextStyle(fontSize: 13.5),
-              decoration: const InputDecoration(
-                labelText: '備註',
-                isDense: true,
-                contentPadding: EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                labelStyle: TextStyle(fontSize: 12.5),
-              ),
+              label: '備註',
             ),
           ],
         ),

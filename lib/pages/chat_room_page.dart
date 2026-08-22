@@ -956,7 +956,6 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
 
   Widget _buildFeedbackPanel() {
     final target = _feedbackTarget;
-    final isDrift = DreamyColors.isEtherealDrift(context);
     final isBlockedNotice = target?.messageType == 'system';
     final question = isBlockedNotice
         ? '系統攔截了一則可能讓你感到不適的訊息，你覺得呢？'
@@ -1019,47 +1018,12 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
               ],
             ),
             const SizedBox(height: 8),
-            TextField(
+            SystemInputField(
               controller: _feedbackDetailController,
               enabled: !_feedbackSubmitting,
               minLines: 1,
               maxLines: 3,
-              style: TextStyle(
-                color: DreamyColors.textPrimaryColor(context),
-                fontSize: isDrift ? 13 : 14,
-              ),
-              decoration: InputDecoration(
-                hintText: '可以的話，簡單說一下發生什麼事（不會影響對方，只供安全團隊參考）',
-                hintStyle: TextStyle(
-                  color: DreamyColors.textSubColor(context).withValues(alpha: 0.7),
-                  fontSize: isDrift ? 12 : 13,
-                ),
-                filled: true,
-                fillColor: DreamyColors.surface(context),
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(4),
-                  borderSide: BorderSide.none,
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(4),
-                  borderSide: BorderSide(
-                    color: DreamyColors.border(context).withValues(alpha: 0.55),
-                    width: 1,
-                  ),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(4),
-                  borderSide: BorderSide(
-                    color: DreamyColors.brand(context),
-                    width: 1.2,
-                  ),
-                ),
-              ),
+              hint: '可以的話，簡單說一下發生什麼事（不會影響對方，只供安全團隊參考）',
             ),
             const SizedBox(height: 8),
             Align(
@@ -1159,7 +1123,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                   ),
                   const SizedBox(width: 4),
                   Expanded(
-                    child: TextField(
+                    child: SystemInputField(
                       controller: _messageController,
                       focusNode: _messageFocusNode,
                       onTap: () {
@@ -1173,31 +1137,15 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                       maxLines: 5,
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _sendMessage(),
-                      cursorColor: DreamyColors.textPrimaryColor(context),
-                      style: TextStyle(
-                        color: DreamyColors.textPrimaryColor(context),
-                        fontSize: isDrift ? 15 : 16,
+                      hint: '傳一點真實的你...',
+                      fontSize: isDrift ? 15 : 16,
+                      contentPadding: EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: isDrift ? 12 : 14,
                       ),
-                      decoration: InputDecoration(
-                        hintText: '傳一點真實的你...',
-                        filled: true,
-                        fillColor: DreamyColors.surface2(context),
-                        hintStyle: TextStyle(
-                          color: DreamyColors.aiBubbleText(
-                            context,
-                          ).withValues(alpha: 0.3),
-                          fontSize: isDrift ? 15 : 16,
-                        ),
-                        contentPadding: EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: isDrift ? 8 : 12,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(
-                            isDrift ? 18 : 24,
-                          ),
-                          borderSide: BorderSide.none,
-                        ),
+                      borderWidth: 2,
+                      borderColor: DreamyColors.border(context).withValues(
+                        alpha: DreamyColors.isLight(context) ? 0.9 : 1.0,
                       ),
                     ),
                   ),
@@ -1242,7 +1190,6 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     required String riskLevel,
     required String triggeredByMsgId,
   }) async {
-    final isDrift = DreamyColors.isEtherealDrift(context);
     final isBlocked = riskLevel == 'blocked';
     final warningAsset = isBlocked
         ? 'assets/images/給Sender的-Restricted .webp'
@@ -1320,48 +1267,13 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                         ),
                   ),
                   const SizedBox(height: 6),
-                  TextField(
+                  SystemInputField(
                     controller: appealController,
                     enabled: !submitting,
                     minLines: 2,
                     maxLines: 4,
                     maxLength: 2000,
-                    style: TextStyle(
-                      color: DreamyColors.textPrimaryColor(context),
-                      fontSize: isDrift ? 13 : 14,
-                    ),
-                    decoration: InputDecoration(
-                      hintText: '例如：我們認識很久了，這只是我們平常的說話方式…',
-                      hintStyle: TextStyle(
-                        color: DreamyColors.textSubColor(context).withValues(alpha: 0.7),
-                        fontSize: isDrift ? 12 : 13,
-                      ),
-                      filled: true,
-                      fillColor: DreamyColors.surface(context),
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
-                      ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(4),
-                        borderSide: BorderSide.none,
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(4),
-                        borderSide: BorderSide(
-                          color: DreamyColors.border(context).withValues(alpha: 0.55),
-                          width: 1,
-                        ),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(4),
-                        borderSide: BorderSide(
-                          color: DreamyColors.brand(context),
-                          width: 1.2,
-                        ),
-                      ),
-                    ),
+                    hint: '例如：我們認識很久了，這只是我們平常的說話方式…',
                   ),
                 ],
               ),
