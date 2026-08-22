@@ -307,8 +307,20 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
       barrierDismissible: false,
       builder: (dialogContext) {
         return AlertDialog(
-          title: const Text('你的第一版個性分析完成了'),
-          content: const Text('AI 已經抓到你的基本偏好。你可以繼續聊深一點，或先回到配對頁看看。'),
+          title: const Text(
+            '你的第一版個性分析完成了',
+            style: TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          content: const Text(
+            'AI 已經抓到你的基本偏好。你可以繼續聊深一點，或先回到配對頁看看。',
+            style: TextStyle(
+              fontSize: 14,
+              height: 1.4,
+            ),
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, 'deep_profile'),
@@ -405,14 +417,12 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
 
     final headerContent = Container(
       decoration: BoxDecoration(
-        color: DreamyColors.isLight(context)
-            ? Colors.white.withValues(alpha: kIsWeb ? 0.95 : 0.85)
-            : DreamyColors.surface2(context).withValues(alpha: kIsWeb ? 0.92 : 0.75),
+        color: DreamyColors.chatHeaderBackground(context).withValues(
+          alpha: kIsWeb ? 0.96 : 0.88,
+        ),
         border: Border(
           bottom: BorderSide(
-            color: DreamyColors.textPrimaryColor(context).withValues(
-              alpha: DreamyColors.isLight(context) ? 0.08 : 0.15,
-            ),
+            color: DreamyColors.chatBarBorder(context),
             width: 0.5,
           ),
         ),
@@ -556,31 +566,34 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
 
   Widget _buildInputArea() {
     final isDrift = DreamyColors.isEtherealDrift(context);
-    return ClipRRect(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      child: Container(
-        padding: EdgeInsets.fromLTRB(12, 10, 12, 10),
-        decoration: BoxDecoration(
-          color: DreamyColors.isLight(context)
-              ? Colors.white.withValues(alpha: 0.95)
-              : DreamyColors.surface2(context).withValues(alpha: 0.9),
-          border: Border(
-            top: BorderSide(
-              color: DreamyColors.textPrimaryColor(
-                context,
-              ).withValues(alpha: DreamyColors.isLight(context) ? 0.08 : 0.15),
-              width: 0.5,
-            ),
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.08),
-              blurRadius: 12,
-              offset: const Offset(0, -2),
-            ),
-          ],
+    final double radius = isDrift ? 20.0 : 28.0;
+    return CustomPaint(
+      foregroundPainter: TopRoundedBorderPainter(
+        color: DreamyColors.chatBarBorder(context),
+        radius: radius,
+        strokeWidth: 1.0,
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(radius),
         ),
-        child: SafeArea(
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          decoration: BoxDecoration(
+            color: DreamyColors.chatInputBackground(context).withValues(
+              alpha: 0.96,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: DreamyColors.isLight(context)
+                    ? const Color(0x1A7D5233)
+                    : Colors.black.withValues(alpha: 0.12),
+                blurRadius: 12,
+                offset: const Offset(0, -2),
+              ),
+            ],
+          ),
+          child: SafeArea(
           top: false,
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -651,12 +664,15 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
           ),
         ),
       ),
-    );
+    ),
+  );
   }
 
   void _scrollToEnd() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scrollController.hasClients) return;
+      final target = _scrollController.position.maxScrollExtent;
+      _scrollController.jumpTo(target);
       _scrollController.animateTo(
         _scrollController.position.maxScrollExtent,
         duration: const Duration(milliseconds: 250),

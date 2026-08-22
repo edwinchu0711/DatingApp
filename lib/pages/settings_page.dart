@@ -234,6 +234,7 @@ class _SettingsPageState extends State<SettingsPage> {
             : SafeArea(
                 bottom: false,
                 child: ListView(
+                  physics: const ClampingScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
                   children: [
                     _buildProfileCard(),
@@ -276,6 +277,7 @@ class _SettingsPageState extends State<SettingsPage> {
             : SafeArea(
                 bottom: false,
                 child: ListView(
+                  physics: const ClampingScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
                   children: [
                     _buildSettingsGroup(),
@@ -300,6 +302,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ? const Center(child: TypingIndicator(label: '正在讀取你的設定'))
             : ListView(
                 controller: _postsScrollController,
+                physics: const ClampingScrollPhysics(),
                 padding: const EdgeInsets.only(bottom: 108),
                 children: [
                   _buildDriftHero(context),
@@ -411,7 +414,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           // Top floating header.
           Positioned(
-            top: topPadding + 16,
+            top: topPadding + 11,
             left: kDriftContainerPaddingMobile,
             right: kDriftContainerPaddingMobile,
             child: Center(
@@ -805,23 +808,18 @@ class _SettingsPageState extends State<SettingsPage> {
                     height: 20,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: _proactiveFrequency,
-                      dropdownColor: DreamyColors.surface2(context),
-                      style: TextStyle(
-                        color: DreamyColors.textPrimaryColor(context),
-                      ),
-                      items: const [
-                        DropdownMenuItem(value: 'none', child: Text('已暫停')),
-                        DropdownMenuItem(value: '60', child: Text('1 分鐘')),
-                        DropdownMenuItem(value: '3600', child: Text('1 小時')),
-                        DropdownMenuItem(value: '86400', child: Text('每天')),
-                      ],
-                      onChanged: (value) {
-                        if (value != null) _updateProactiveFrequency(value);
-                      },
-                    ),
+                : OtterDropdownField<String>(
+                    inline: true,
+                    value: _proactiveFrequency,
+                    items: const [
+                      DropdownMenuItem(value: 'none', child: Text('已暫停')),
+                      DropdownMenuItem(value: '60', child: Text('1 分鐘')),
+                      DropdownMenuItem(value: '3600', child: Text('1 小時')),
+                      DropdownMenuItem(value: '86400', child: Text('每天')),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) _updateProactiveFrequency(value);
+                    },
                   ),
           ),
           _settingTile(
@@ -850,21 +848,6 @@ class _SettingsPageState extends State<SettingsPage> {
               activeTrackColor: DreamyColors.brand(
                 context,
               ).withValues(alpha: 0.36),
-            ),
-          ),
-          _settingTile(
-            icon: Icons.palette_outlined,
-            title: '選擇主題',
-            subtitle: '切換不同的深夜氛圍',
-            trailing: Icon(
-              Icons.chevron_right,
-              color: DreamyColors.textSubColor(context),
-            ),
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => const ThemeSelectionPage(),
-              ),
             ),
           ),
           if (DreamyColors.isEtherealDrift(context))
@@ -964,11 +947,40 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _buildLogoutButton() {
-    return GlowButton(
-      onPressed: _logout,
-      outlined: true,
-      icon: Icons.logout,
-      child: const Text('登出', style: TextStyle(color: Color(0xFFFF9BAE))),
+    return Center(
+      child: PressableScale(
+        onTap: _logout,
+        pressedScale: 0.96,
+        child: Container(
+          height: 44,
+          padding: const EdgeInsets.symmetric(horizontal: 28),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(9999),
+            color: const Color(0xFFFF9BAE).withValues(alpha: 0.12),
+            border: Border.all(
+              color: const Color(0xFFFF9BAE).withValues(alpha: 0.45),
+              width: 1.2,
+            ),
+          ),
+          child: const Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.logout, size: 18, color: Color(0xFFFF9BAE)),
+              SizedBox(width: 8),
+              Text(
+                '登出',
+                style: TextStyle(
+                  color: Color(0xFFFF9BAE),
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.5,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -1199,7 +1211,8 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
           child: Stack(
             children: [
               ListView(
-                padding: const EdgeInsets.fromLTRB(16, 76, 16, 104),
+                physics: const ClampingScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(16, 48, 16, 104),
                 children: [
                   Center(
                     child: Stack(
@@ -1222,7 +1235,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 28),
+                  const SizedBox(height: 20),
                   GlassCard(
                     radius: 28,
                     child: Column(
@@ -1331,14 +1344,11 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   }
 
   Widget _buildRegionDropdown() {
-    return DropdownButtonFormField<String>(
-      initialValue: _selectedRegion,
-      dropdownColor: DreamyColors.surface2(context),
-      style: TextStyle(color: DreamyColors.textPrimaryColor(context)),
-      decoration: const InputDecoration(
-        labelText: '地區',
-        prefixIcon: Icon(Icons.location_on_outlined),
-      ),
+    return OtterDropdownField<String>(
+      value: _selectedRegion,
+      labelText: '地區',
+      prefixIcon: Icons.location_on_outlined,
+      hintText: '請選擇地區',
       items: _taiwanCities
           .map((v) => DropdownMenuItem(value: v, child: Text(v)))
           .toList(),
@@ -1567,6 +1577,7 @@ class DriftSettingsPage extends StatelessWidget {
       body: DreamyBackground(
         child: SafeArea(
           child: ListView(
+            physics: const ClampingScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(
               kDriftContainerPaddingMobile,
               16,
@@ -1607,6 +1618,7 @@ class DriftSettingsPage extends StatelessWidget {
       body: DreamyBackground(
         child: SafeArea(
           child: ListView(
+            physics: const ClampingScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(
               kDriftContainerPaddingMobile,
               16,
@@ -1647,19 +1659,55 @@ class DriftSettingsPage extends StatelessWidget {
   }
 
   Widget _buildLogoutCard(BuildContext context, {bool popFirst = false}) {
-    return DriftGlassButton(
+    final tokens = OtterTokens.of(context);
+    final shape = BorderRadius.circular(kDriftRadiusFull);
+    // Gentle warm red-coral tint that harmonizes with Otter surfaces
+    final subtleErrorBg = tokens.isDark
+        ? const Color(0xFF381E24) // Soft dark burgundy
+        : const Color(0xFFFFE8E8); // Soft warm blush
+    final subtleErrorBorder = tokens.isDark
+        ? const Color(0xFF7A3E45) // Subtle berry border
+        : const Color(0xFFE5B0B4); // Gentle blush border
+    final subtleErrorText = tokens.isDark
+        ? const Color(0xFFE5989B) // Soft rose text
+        : const Color(0xFFC45A4E); // Warm rose text
+
+    return PressableScale(
       onTap: () {
         if (popFirst) Navigator.pop(context);
         onLogout();
       },
-      filled: false,
-      child: const Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.logout_rounded, size: 20, color: kDriftError),
-          SizedBox(width: 8),
-          Text('登出', style: TextStyle(color: kDriftError)),
-        ],
+      pressedScale: 0.96,
+      child: Center(
+        child: Container(
+          height: 44,
+          padding: const EdgeInsets.symmetric(horizontal: 26),
+          decoration: BoxDecoration(
+            borderRadius: shape,
+            color: subtleErrorBg,
+            border: Border.all(
+              color: subtleErrorBorder,
+              width: 1,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.logout_rounded, size: 18, color: subtleErrorText),
+              const SizedBox(width: 8),
+              Text(
+                '登出',
+                style: TextStyle(
+                  color: subtleErrorText,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.3,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1726,36 +1774,31 @@ class DriftSettingsPage extends StatelessWidget {
                                 color: DreamyColors.brand(context),
                               ),
                             )
-                          : DropdownButtonHideUnderline(
-                              child: DropdownButton<String>(
-                                value: proactiveFrequency,
-                                dropdownColor: DreamyColors.surface2(context),
-                                style: TextStyle(
-                                  color: DreamyColors.textPrimaryColor(context),
+                          : OtterDropdownField<String>(
+                              inline: true,
+                              value: proactiveFrequency,
+                              items: const [
+                                DropdownMenuItem(
+                                  value: 'none',
+                                  child: Text('已暫停'),
                                 ),
-                                items: const [
-                                  DropdownMenuItem(
-                                    value: 'none',
-                                    child: Text('已暫停'),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: '60',
-                                    child: Text('1 分鐘'),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: '3600',
-                                    child: Text('1 小時'),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: '86400',
-                                    child: Text('每天'),
-                                  ),
-                                ],
-                                onChanged: (value) {
-                                  if (value != null)
-                                    onUpdateProactiveFrequency(value);
-                                },
-                              ),
+                                DropdownMenuItem(
+                                  value: '60',
+                                  child: Text('1 分鐘'),
+                                ),
+                                DropdownMenuItem(
+                                  value: '3600',
+                                  child: Text('1 小時'),
+                                ),
+                                DropdownMenuItem(
+                                  value: '86400',
+                                  child: Text('每天'),
+                                ),
+                              ],
+                              onChanged: (value) {
+                                if (value != null)
+                                  onUpdateProactiveFrequency(value);
+                              },
                             ),
                     ),
                     _driftDivider(context),
@@ -1770,23 +1813,6 @@ class DriftSettingsPage extends StatelessWidget {
                             themeProvider.setLiquidGlassEnabled(value),
                         activeThumbColor: DreamyColors.brand(context),
                         activeTrackColor: DreamyColors.bubbleUser(context),
-                      ),
-                    ),
-                    _driftDivider(context),
-                    _driftTile(
-                      context,
-                      icon: Icons.palette_outlined,
-                      title: '選擇主題',
-                      subtitle: '切換不同的深夜氛圍',
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        color: DreamyColors.brand(context),
-                      ),
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const ThemeSelectionPage(),
-                        ),
                       ),
                     ),
                     _driftDivider(context),

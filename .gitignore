@@ -11,18 +11,33 @@ memory
 .pub/
 build/
 
+# Keys & Secrets
+*.jks
+*.keystore
+*.p12
+*.pem
+key.properties
+.env
+.env.*
+
+# Logs
+*.log
+
 # Android
 android/.gradle/
 android/app/debug/
 android/app/profile/
 android/app/release/
 android/local.properties
+android/app/google-services.json
+android/.kotlin/
 
 # iOS
 ios/Pods/
 ios/.symlinks/
 ios/Flutter/Flutter.framework
 ios/Flutter/Flutter.podspec
+ios/Runner/GoogleService-Info.plist
 
 # IDE
 .idea/

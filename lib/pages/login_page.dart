@@ -62,40 +62,6 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
     }
   }
 
-  Future<void> _signInWithGoogle() async {
-    if (_isLoading) return;
-    setState(() => _isLoading = true);
-    try {
-      await _authService.signInWithGoogle();
-      final isLoggedIn = await _authService.isLoggedIn;
-      if (!isLoggedIn || !mounted) return;
-      unawaited(PushNotificationService.instance.registerCurrentUser());
-      final user = await _authService.getCurrentUser();
-      if (user == null || !mounted) return;
-      try {
-        await _authService.getUserProfile(user.$id);
-        await _navigateAfterLogin();
-      } catch (_) {
-        if (!mounted) return;
-        Navigator.pushAndRemoveUntil(
-          context,
-          MaterialPageRoute(
-            builder: (context) => ProfileSetupPage(
-              userId: user.$id,
-              email: user.email,
-              name: user.name,
-            ),
-          ),
-          (route) => false,
-        );
-      }
-    } catch (e) {
-      if (mounted) _showSnack('Google 登入失敗：$e');
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
-    }
-  }
-
   Future<void> _navigateAfterLogin() async {
     final user = await _authService.getCurrentUser();
     if (user == null || !mounted) return;
@@ -270,50 +236,6 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                                 : const Text('登入'),
                           ),
                         ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Divider(
-                            color: DreamyColors.border(
-                              context,
-                            ).withValues(alpha: 0.5),
-                          ),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          child: Text(
-                            '或',
-                            style: TextStyle(
-                              color: DreamyColors.textSubColor(context),
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
-                        Expanded(
-                          child: Divider(
-                            color: DreamyColors.border(
-                              context,
-                            ).withValues(alpha: 0.5),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    GlowButton(
-                      height: 44,
-                      radius: 14,
-                      onPressed: _isLoading ? null : _signInWithGoogle,
-                      outlined: true,
-                      icon: Icons.g_mobiledata_rounded,
-                      child: const Text(
-                        '使用 Google 帳號登入',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
                       ),
                     ),
                     const SizedBox(height: 16),

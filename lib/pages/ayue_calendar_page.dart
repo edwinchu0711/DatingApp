@@ -183,7 +183,9 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
 
   @override
   Widget build(BuildContext context) {
+    final topInset = MediaQuery.of(context).padding.top + kToolbarHeight + 12;
     return Scaffold(
+      extendBodyBehindAppBar: true,
       appBar: AppBar(
         title: const Text('阿月行事曆'),
         actions: [
@@ -198,10 +200,9 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
         icon: const Icon(Icons.add, size: 18),
         label: const Text('新增行程', style: TextStyle(fontSize: 13)),
       ),
-      body: RefreshIndicator(
-        onRefresh: _load,
-        child: ListView(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      body: ListView(
+        physics: const ClampingScrollPhysics(),
+        padding: EdgeInsets.fromLTRB(14, topInset, 14, 12),
           children: [
             GlassCard(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
@@ -288,7 +289,6 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
             const SizedBox(height: 80),
           ],
         ),
-      ),
     );
   }
 
@@ -706,19 +706,11 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
     List<TimeOfDay> options,
     ValueChanged<TimeOfDay> save,
   ) {
-    return DropdownButtonFormField<int>(
-      initialValue: _minutesOfDay(value),
+    return OtterDropdownField<int>(
+      value: _minutesOfDay(value),
       isExpanded: true,
-      style: TextStyle(
-        fontSize: 13,
-        color: DreamyColors.textPrimaryColor(context),
-      ),
-      decoration: InputDecoration(
-        labelText: label,
-        isDense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        labelStyle: const TextStyle(fontSize: 12),
-      ),
+      labelText: label,
+      hintText: label,
       items: options
           .map(
             (option) => DropdownMenuItem<int>(

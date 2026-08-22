@@ -135,9 +135,7 @@ class VibeTag extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
         color: filled ? DreamyColors.brand(context) : Colors.transparent,
-        borderRadius: BorderRadius.circular(
-          DreamyColors.isRetro(context) ? 6 : 999,
-        ),
+        borderRadius: BorderRadius.circular(999),
         border: Border.all(
           color: filled
               ? DreamyColors.brand(context)

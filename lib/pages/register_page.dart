@@ -363,28 +363,12 @@ class _RegisterPageState extends State<RegisterPage> {
   }
 
   Widget _buildGenderDropdown() {
-    return DropdownButtonFormField<String>(
+    return OtterDropdownField<String>(
       key: const Key('gender_dropdown'),
-      initialValue: _selectedGender,
-      dropdownColor: DreamyColors.surface2(context),
-      style: TextStyle(
-        color: DreamyColors.textPrimaryColor(context),
-        fontSize: 14,
-      ),
-      decoration: InputDecoration(
-        isDense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        labelText: '性別',
-        labelStyle: TextStyle(
-          fontSize: 13,
-          color: DreamyColors.textSubColor(context),
-        ),
-        prefixIcon: const Icon(Icons.people_outline, size: 18),
-        prefixIconConstraints: const BoxConstraints(
-          minWidth: 36,
-          minHeight: 36,
-        ),
-      ),
+      value: _selectedGender,
+      labelText: '性別',
+      prefixIcon: Icons.people_outline,
+      hintText: '請選擇性別',
       items: const [
         DropdownMenuItem(value: 'male', child: Text('男')),
         DropdownMenuItem(value: 'female', child: Text('女')),
@@ -394,28 +378,12 @@ class _RegisterPageState extends State<RegisterPage> {
   }
 
   Widget _buildRegionDropdown() {
-    return DropdownButtonFormField<String>(
+    return OtterDropdownField<String>(
       key: const Key('region_dropdown'),
-      initialValue: _selectedRegion,
-      dropdownColor: DreamyColors.surface2(context),
-      style: TextStyle(
-        color: DreamyColors.textPrimaryColor(context),
-        fontSize: 14,
-      ),
-      decoration: InputDecoration(
-        isDense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        labelText: '地區',
-        labelStyle: TextStyle(
-          fontSize: 13,
-          color: DreamyColors.textSubColor(context),
-        ),
-        prefixIcon: const Icon(Icons.location_on_outlined, size: 18),
-        prefixIconConstraints: const BoxConstraints(
-          minWidth: 36,
-          minHeight: 36,
-        ),
-      ),
+      value: _selectedRegion,
+      labelText: '地區',
+      prefixIcon: Icons.location_on_outlined,
+      hintText: '請選擇地區',
       items: _taiwanCities
           .map((v) => DropdownMenuItem(value: v, child: Text(v)))
           .toList(),

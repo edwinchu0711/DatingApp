@@ -165,120 +165,116 @@ class ChatListPageState extends State<ChatListPage> {
       body: DreamyBackground(
         child: SafeArea(
           bottom: false,
-          child: RefreshIndicator(
-            onRefresh: _loadUsers,
-            color: DreamyColors.brand(context),
-            backgroundColor: DreamyColors.surface2(context),
-            child: _isLoading
-                ? const Center(child: TypingIndicator(label: '正在讀取同頻聊天室'))
-                : _contacts.isEmpty
-                ? ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
-                    children: [
-                      _buildHeaderRow(context),
-                      const SizedBox(height: 14),
-                      SizedBox(
-                        height: MediaQuery.of(context).size.height * 0.58,
-                        child: DreamyEmptyState(
-                          icon: Icons.chat_bubble_outline,
-                          title: '還沒有開始深夜對話',
-                          message: '當有人和你的頻率對上，聊天室會在這裡亮起來。',
+          child: _isLoading
+              ? const Center(child: TypingIndicator(label: '正在讀取同頻聊天室'))
+              : _contacts.isEmpty
+              ? ListView(
+                  physics: const ClampingScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
+                  children: [
+                    _buildHeaderRow(context),
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      height: MediaQuery.of(context).size.height * 0.58,
+                      child: DreamyEmptyState(
+                        icon: Icons.chat_bubble_outline,
+                        title: '還沒有開始深夜對話',
+                        message: '當有人和你的頻率對上，聊天室會在這裡亮起來。',
+                      ),
+                    ),
+                  ],
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
+                  physics: const ClampingScrollPhysics(),
+                  itemCount: _contacts.length + 1,
+                  itemBuilder: (context, index) {
+                    if (index == 0) {
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 14),
+                        child: _buildHeaderRow(context),
+                      );
+                    }
+                    final contact = _contacts[index - 1];
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: GlassCard(
+                        radius: 24,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 14,
+                        ),
+                        onTap: () async {
+                          if (_currentUserId == null) return;
+                          await Navigator.push(
+                            context,
+                            _dreamRoute(
+                              ChatRoomPage(
+                                currentUserId: _currentUserId!,
+                                otherUserId: contact.id,
+                                otherUserName: contact.name,
+                                otherUserPhotoId: contact.photoId,
+                                mediatorUnreadCount:
+                                    contact.mediatorUnreadCount,
+                              ),
+                            ),
+                          );
+                          await _loadUsers();
+                        },
+                        child: Row(
+                          children: [
+                            Builder(
+                              builder: (avatarCtx) => GestureDetector(
+                                onLongPress: () =>
+                                    _showProfileMenu(avatarCtx, contact),
+                                child: _buildAvatar(contact.photoId),
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    contact.name,
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.titleMedium,
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    contact.latestMessage,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: DreamyColors.textSubColor(
+                                        context,
+                                      ).withValues(alpha: 0.8),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (contact.unread)
+                              Container(
+                                width: 10,
+                                height: 10,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: DreamyColors.brand(context),
+                                ),
+                              )
+                            else
+                              Icon(
+                                Icons.chevron_right,
+                                color: DreamyColors.textSubColor(context),
+                              ),
+                          ],
                         ),
                       ),
-                    ],
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
-                    itemCount: _contacts.length + 1,
-                    itemBuilder: (context, index) {
-                      if (index == 0) {
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 14),
-                          child: _buildHeaderRow(context),
-                        );
-                      }
-                      final contact = _contacts[index - 1];
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: GlassCard(
-                          radius: 24,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 14,
-                          ),
-                          onTap: () async {
-                            if (_currentUserId == null) return;
-                            await Navigator.push(
-                              context,
-                              _dreamRoute(
-                                ChatRoomPage(
-                                  currentUserId: _currentUserId!,
-                                  otherUserId: contact.id,
-                                  otherUserName: contact.name,
-                                  otherUserPhotoId: contact.photoId,
-                                  mediatorUnreadCount:
-                                      contact.mediatorUnreadCount,
-                                ),
-                              ),
-                            );
-                            await _loadUsers();
-                          },
-                          child: Row(
-                            children: [
-                              Builder(
-                                builder: (avatarCtx) => GestureDetector(
-                                  onLongPress: () =>
-                                      _showProfileMenu(avatarCtx, contact),
-                                  child: _buildAvatar(contact.photoId),
-                                ),
-                              ),
-                              const SizedBox(width: 14),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      contact.name,
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.titleMedium,
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      contact.latestMessage,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: DreamyColors.textSubColor(
-                                          context,
-                                        ).withValues(alpha: 0.8),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              if (contact.unread)
-                                Container(
-                                  width: 10,
-                                  height: 10,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: DreamyColors.brand(context),
-                                  ),
-                                )
-                              else
-                                Icon(
-                                  Icons.chevron_right,
-                                  color: DreamyColors.textSubColor(context),
-                                ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-          ),
+                    );
+                  },
+                ),
         ),
       ),
     );
@@ -291,66 +287,63 @@ class ChatListPageState extends State<ChatListPage> {
       body: DreamyBackground(
         child: SafeArea(
           bottom: false,
-          child: RefreshIndicator(
-            onRefresh: _loadUsers,
-            color: DreamyColors.brand(context),
-            backgroundColor: DreamyColors.surface2(context),
-            child: _isLoading
-                ? const Center(child: TypingIndicator(label: '正在讀取同頻聊天室'))
-                : _contacts.isEmpty
-                ? ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.fromLTRB(
-                      kDriftContainerPaddingMobile,
-                      16,
-                      kDriftContainerPaddingMobile,
-                      108,
-                    ),
-                    children: [
-                      _buildHeaderRow(context),
-                      const SizedBox(height: 14),
-                      SizedBox(
-                        height: MediaQuery.of(context).size.height * 0.58,
-                        child: Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.chat_bubble_outline,
-                                size: 64,
-                                color: DreamyColors.brand(context),
+          child: _isLoading
+              ? const Center(child: TypingIndicator(label: '正在讀取同頻聊天室'))
+              : _contacts.isEmpty
+              ? ListView(
+                  physics: const ClampingScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(
+                    kDriftContainerPaddingMobile,
+                    16,
+                    kDriftContainerPaddingMobile,
+                    108,
+                  ),
+                  children: [
+                    _buildHeaderRow(context),
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      height: MediaQuery.of(context).size.height * 0.58,
+                      child: Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.chat_bubble_outline,
+                              size: 64,
+                              color: DreamyColors.brand(context),
+                            ),
+                            const SizedBox(height: 18),
+                            Text(
+                              '還沒有開始深夜對話',
+                              style: TextStyle(
+                                color: DreamyColors.textPrimaryColor(context),
+                                fontSize: 20,
+                                fontWeight: FontWeight.w700,
                               ),
-                              const SizedBox(height: 18),
-                              Text(
-                                '還沒有開始深夜對話',
-                                style: TextStyle(
-                                  color: DreamyColors.textPrimaryColor(context),
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.w700,
-                                ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              '當有人和你的頻率對上，聊天室會在這裡亮起來。',
+                              style: TextStyle(
+                                color: DreamyColors.textSubColor(context),
+                                fontSize: 16,
                               ),
-                              const SizedBox(height: 8),
-                              Text(
-                                '當有人和你的頻率對上，聊天室會在這裡亮起來。',
-                                style: TextStyle(
-                                  color: DreamyColors.textSubColor(context),
-                                  fontSize: 16,
-                                ),
-                                textAlign: TextAlign.center,
-                              ),
-                            ],
-                          ),
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
                         ),
                       ),
-                    ],
-                  )
-                : ListView(
-                    padding: const EdgeInsets.fromLTRB(
-                      kDriftContainerPaddingMobile,
-                      16,
-                      kDriftContainerPaddingMobile,
-                      108,
                     ),
+                  ],
+                )
+              : ListView(
+                  physics: const ClampingScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(
+                    kDriftContainerPaddingMobile,
+                    16,
+                    kDriftContainerPaddingMobile,
+                    108,
+                  ),
                     children: [
                       _buildHeaderRow(context),
                       const SizedBox(height: 14),
@@ -417,41 +410,47 @@ class ChatListPageState extends State<ChatListPage> {
                         ),
                       ),
                     ],
-                  ),
-          ),
-        ),
-      ),
-    );
+                   ),
+         ),
+       ),
+     );
   }
 
   Widget _buildHeaderRow(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        const SizedBox(width: 40),
-        ShaderMask(
-          shaderCallback: (bounds) => LinearGradient(
-            colors: [
-              DreamyColors.brand(context),
-              DreamyColors.tertiary(context),
-            ],
-          ).createShader(bounds),
-          child: const Text(
-            '聊天',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 1.5,
+    return SizedBox(
+      width: double.infinity,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          ShaderMask(
+            shaderCallback: (bounds) => LinearGradient(
+              colors: [
+                DreamyColors.brand(context),
+                DreamyColors.tertiary(context),
+              ],
+            ).createShader(bounds),
+            child: const Text(
+              '聊天',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 1.5,
+              ),
             ),
           ),
-        ),
-        IconButton(
-          tooltip: '阿月行事曆',
-          onPressed: _currentUserId == null ? null : _openCalendar,
-          icon: const Icon(Icons.calendar_month_outlined),
-        ),
-      ],
+          Positioned.fill(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: IconButton(
+                tooltip: '阿月行事曆',
+                onPressed: _currentUserId == null ? null : _openCalendar,
+                icon: const Icon(Icons.calendar_month_outlined),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 

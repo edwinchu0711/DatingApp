@@ -119,45 +119,40 @@ class _MatchingPageState extends State<MatchingPage> {
       body: DreamyBackground(
         child: SafeArea(
           bottom: false,
-          child: RefreshIndicator(
-            onRefresh: _loadAnalysis,
-            color: DreamyColors.brand(context),
-            backgroundColor: DreamyColors.surface2(context),
-            child: ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(16, 24, 16, 108),
-              children: [
-                Text(
-                  '今晚想讓 AI 更懂哪一部分的你？',
-                  style: Theme.of(context).textTheme.headlineSmall,
-                ),
-                const SizedBox(height: 22),
-                _buildEntranceCard(
-                  icon: Icons.auto_awesome,
-                  title: '找阿月配對',
-                  subtitle: '聊聊你的此刻',
-                  onTap: () => _openPage(const MatchChatPage()),
-                ),
-                const SizedBox(height: 14),
-                _buildEntranceCard(
-                  icon: Icons.psychology_alt_outlined,
-                  title: '讓阿月更懂你',
-                  subtitle: '慢慢認識你',
-                  onTap: () => _openPage(const PersonalityChatPage()),
-                ),
-                if (!_isLoadingAnalysis && _invitations.isNotEmpty) ...[
-                  const SizedBox(height: 16),
-                  _buildInvitationSection(),
-                ],
-                const SizedBox(height: 28),
-                _buildProfileSummary(),
-                if (!_isLoadingAnalysis &&
-                    _analysis.optimizationItems.isNotEmpty) ...[
-                  const SizedBox(height: 18),
-                  _buildOptimizationSection(),
-                ],
+          child: ListView(
+            physics: const ClampingScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(16, 24, 16, 108),
+            children: [
+              Text(
+                '今晚想讓 AI 更懂哪一部分的你？',
+                style: Theme.of(context).textTheme.headlineSmall,
+              ),
+              const SizedBox(height: 22),
+              _buildEntranceCard(
+                icon: Icons.auto_awesome,
+                title: '找阿月配對',
+                subtitle: '聊聊你的此刻',
+                onTap: () => _openPage(const MatchChatPage()),
+              ),
+              const SizedBox(height: 14),
+              _buildEntranceCard(
+                icon: Icons.psychology_alt_outlined,
+                title: '讓阿月更懂你',
+                subtitle: '慢慢認識你',
+                onTap: () => _openPage(const PersonalityChatPage()),
+              ),
+              if (!_isLoadingAnalysis && _invitations.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                _buildInvitationSection(),
               ],
-            ),
+              const SizedBox(height: 28),
+              _buildProfileSummary(),
+              if (!_isLoadingAnalysis &&
+                  _analysis.optimizationItems.isNotEmpty) ...[
+                const SizedBox(height: 18),
+                _buildOptimizationSection(),
+              ],
+            ],
           ),
         ),
       ),
@@ -174,68 +169,63 @@ class _MatchingPageState extends State<MatchingPage> {
       body: DreamyBackground(
         child: SafeArea(
           bottom: false,
-          child: RefreshIndicator(
-            onRefresh: _loadAnalysis,
-            color: DreamyColors.brand(context),
-            backgroundColor: DreamyColors.surface2(context),
-            child: ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(
-                kDriftContainerPaddingMobile,
-                16,
-                kDriftContainerPaddingMobile,
-                108,
-              ),
-              children: [
-                // Floating glass header (centered without bell button).
-                Center(
-                  child: ShaderMask(
-                    shaderCallback: (bounds) => LinearGradient(
-                      colors: [
-                        DreamyColors.brand(context),
-                        DreamyColors.tertiary(context),
-                      ],
-                    ).createShader(bounds),
-                    child: const Text(
-                      '心動對頻',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.5,
-                      ),
+          child: ListView(
+            physics: const ClampingScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(
+              kDriftContainerPaddingMobile,
+              16,
+              kDriftContainerPaddingMobile,
+              108,
+            ),
+            children: [
+              // Floating glass header (centered without bell button).
+              Center(
+                child: ShaderMask(
+                  shaderCallback: (bounds) => LinearGradient(
+                    colors: [
+                      DreamyColors.brand(context),
+                      DreamyColors.tertiary(context),
+                    ],
+                  ).createShader(bounds),
+                  child: const Text(
+                    '心動對頻',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 22,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.5,
                     ),
                   ),
                 ),
-                const SizedBox(height: 16),
-                _buildOtterHeroBanner(),
+              ),
+              const SizedBox(height: 16),
+              _buildOtterHeroBanner(),
+              const SizedBox(height: 14),
+              _buildDriftEntrance(
+                title: '找阿月配對',
+                subtitle: '聊聊你的此刻',
+                tagText: '即刻對頻',
+                onTap: () => _openPage(const MatchChatPage()),
+              ),
+              const SizedBox(height: 10),
+              _buildDriftEntrance(
+                title: '讓阿月更懂你',
+                subtitle: '慢慢認識你的特質',
+                tagText: '深度剖析',
+                onTap: () => _openPage(const PersonalityChatPage()),
+              ),
+              if (!_isLoadingAnalysis && _invitations.isNotEmpty) ...[
                 const SizedBox(height: 14),
-                _buildDriftEntrance(
-                  title: '找阿月配對',
-                  subtitle: '聊聊你的此刻',
-                  tagText: '即刻對頻',
-                  onTap: () => _openPage(const MatchChatPage()),
-                ),
-                const SizedBox(height: 10),
-                _buildDriftEntrance(
-                  title: '讓阿月更懂你',
-                  subtitle: '慢慢認識你的特質',
-                  tagText: '深度剖析',
-                  onTap: () => _openPage(const PersonalityChatPage()),
-                ),
-                if (!_isLoadingAnalysis && _invitations.isNotEmpty) ...[
-                  const SizedBox(height: 14),
-                  _buildDriftInvitations(),
-                ],
-                const SizedBox(height: 16),
-                _buildDriftProfileSummary(),
-                if (!_isLoadingAnalysis &&
-                    _analysis.optimizationItems.isNotEmpty) ...[
-                  const SizedBox(height: 14),
-                  _buildDriftOptimization(),
-                ],
+                _buildDriftInvitations(),
               ],
-            ),
+              const SizedBox(height: 16),
+              _buildDriftProfileSummary(),
+              if (!_isLoadingAnalysis &&
+                  _analysis.optimizationItems.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                _buildDriftOptimization(),
+              ],
+            ],
           ),
         ),
       ),
