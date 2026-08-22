@@ -414,7 +414,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           // Top floating header.
           Positioned(
-            top: topPadding + 16,
+            top: topPadding + 11,
             left: kDriftContainerPaddingMobile,
             right: kDriftContainerPaddingMobile,
             child: Center(
@@ -1211,7 +1211,8 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
           child: Stack(
             children: [
               ListView(
-                padding: const EdgeInsets.fromLTRB(16, 76, 16, 104),
+                physics: const ClampingScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(16, 48, 16, 104),
                 children: [
                   Center(
                     child: Stack(
@@ -1234,7 +1235,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 28),
+                  const SizedBox(height: 20),
                   GlassCard(
                     radius: 28,
                     child: Column(

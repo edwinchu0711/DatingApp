@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
@@ -64,6 +63,25 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   final TextEditingController _feedbackDetailController =
       TextEditingController();
   final Set<String> _answeredFeedbackIds = {};
+
+  String? _noticeMessage;
+  bool _isNoticeError = false;
+  Timer? _noticeTimer;
+
+  void _showInlineNotice(String message, {bool isError = false}) {
+    _noticeTimer?.cancel();
+    setState(() {
+      _noticeMessage = message;
+      _isNoticeError = isError;
+    });
+    _noticeTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) {
+        setState(() {
+          _noticeMessage = null;
+        });
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -141,15 +159,11 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         _feedbackChoice = '';
         _feedbackDetailController.clear();
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已收到你的回饋，謝謝你讓我們更安全。')),
-      );
+      _showInlineNotice('已收到你的回饋，謝謝你讓我們更安全。');
     } catch (e) {
       debugPrint('Failed to submit feedback: $e');
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('回饋送出失敗，請稍後再試。')));
+      _showInlineNotice('回饋送出失敗，請稍後再試。', isError: true);
     } finally {
       if (mounted) setState(() => _feedbackSubmitting = false);
     }
@@ -319,14 +333,11 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           );
           return;
         }
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              result.riskLevel == 'unavailable'
-                  ? '安全檢查暫時無法完成，訊息未送出'
-                  : '訊息因安全考量未送出',
-            ),
-          ),
+        _showInlineNotice(
+          result.riskLevel == 'unavailable'
+              ? '安全檢查暫時無法完成，訊息未送出'
+              : '訊息因安全考量未送出',
+          isError: true,
         );
         return;
       }
@@ -359,9 +370,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           );
         });
       }
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('訊息送不出去：$e')));
+      _showInlineNotice('訊息送不出去：$e', isError: true);
     }
   }
 
@@ -435,9 +444,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
             );
           });
         }
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('圖片因安全考量未送出')),
-        );
+        _showInlineNotice('圖片因安全考量未送出', isError: true);
         return;
       }
       if (idx >= 0) {
@@ -457,9 +464,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           );
         });
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('圖片送不出去：$e')),
-      );
+      _showInlineNotice('圖片送不出去：$e', isError: true);
     } finally {
       if (mounted) setState(() => _isSendingImage = false);
     }
@@ -559,6 +564,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                       ),
                     ),
             ),
+            if (_noticeMessage != null) _buildInlineNotice(),
             _buildBottomInputArea(),
             AnimatedSize(
               duration: const Duration(milliseconds: 250),
@@ -1066,6 +1072,66 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     );
   }
 
+  Widget _buildInlineNotice() {
+    final message = _noticeMessage;
+    if (message == null) return const SizedBox.shrink();
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 200),
+      child: Container(
+        width: double.infinity,
+        margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+        child: GlassCard(
+          radius: 14,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          color: _isNoticeError
+              ? Colors.red.withValues(alpha: 0.15)
+              : DreamyColors.brand(context).withValues(alpha: 0.15),
+          border: Border.all(
+            color: _isNoticeError
+                ? Colors.red.withValues(alpha: 0.4)
+                : DreamyColors.brand(context).withValues(alpha: 0.4),
+            width: 1,
+          ),
+          child: Row(
+            children: [
+              Icon(
+                _isNoticeError
+                    ? Icons.error_outline_rounded
+                    : Icons.check_circle_outline_rounded,
+                size: 18,
+                color: _isNoticeError
+                    ? Colors.redAccent
+                    : DreamyColors.brand(context),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  message,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: DreamyColors.textPrimaryColor(context),
+                  ),
+                ),
+              ),
+              GestureDetector(
+                onTap: () {
+                  _noticeTimer?.cancel();
+                  setState(() => _noticeMessage = null);
+                },
+                child: Icon(
+                  Icons.close_rounded,
+                  size: 16,
+                  color: DreamyColors.textSubColor(context),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildBottomInputArea() {
     final isDrift = DreamyColors.isEtherealDrift(context);
     final double radius = isDrift ? 20.0 : 28.0;
@@ -1174,6 +1240,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
 
   @override
   void dispose() {
+    _noticeTimer?.cancel();
     _realtimeSubscription?.close();
     _pollingTimer?.cancel();
     _mediatorUnreadTimer?.cancel();
@@ -1221,18 +1288,12 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
               );
               if (!dialogContext.mounted) return;
               Navigator.pop(dialogContext);
-              ScaffoldMessenger.of(
-                dialogContext,
-              ).showSnackBar(
-                const SnackBar(content: Text('已送出說明，安全團隊會一起檢視。')),
-              );
+              _showInlineNotice('已送出說明，安全團隊會一起檢視。');
             } catch (e) {
               debugPrint('Failed to submit appeal: $e');
               if (!dialogContext.mounted) return;
               setDialogState(() => submitting = false);
-              ScaffoldMessenger.of(
-                dialogContext,
-              ).showSnackBar(const SnackBar(content: Text('說明送出失敗，請稍後再試。')));
+              _showInlineNotice('說明送出失敗，請稍後再試。', isError: true);
             }
           }
 

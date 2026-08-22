@@ -307,8 +307,20 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
       barrierDismissible: false,
       builder: (dialogContext) {
         return AlertDialog(
-          title: const Text('你的第一版個性分析完成了'),
-          content: const Text('AI 已經抓到你的基本偏好。你可以繼續聊深一點，或先回到配對頁看看。'),
+          title: const Text(
+            '你的第一版個性分析完成了',
+            style: TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          content: const Text(
+            'AI 已經抓到你的基本偏好。你可以繼續聊深一點，或先回到配對頁看看。',
+            style: TextStyle(
+              fontSize: 14,
+              height: 1.4,
+            ),
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, 'deep_profile'),
@@ -659,6 +671,8 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
   void _scrollToEnd() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scrollController.hasClients) return;
+      final target = _scrollController.position.maxScrollExtent;
+      _scrollController.jumpTo(target);
       _scrollController.animateTo(
         _scrollController.position.maxScrollExtent,
         duration: const Duration(milliseconds: 250),

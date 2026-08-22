@@ -184,6 +184,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      extendBodyBehindAppBar: true,
       appBar: AppBar(
         title: const Text('阿月行事曆'),
         actions: [
@@ -198,10 +199,9 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
         icon: const Icon(Icons.add, size: 18),
         label: const Text('新增行程', style: TextStyle(fontSize: 13)),
       ),
-      body: RefreshIndicator(
-        onRefresh: _load,
-        child: ListView(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      body: ListView(
+        physics: const ClampingScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(14, 76, 14, 12),
           children: [
             GlassCard(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
@@ -288,7 +288,6 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
             const SizedBox(height: 80),
           ],
         ),
-      ),
     );
   }
 

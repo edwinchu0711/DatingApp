@@ -61,27 +61,28 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      extendBodyBehindAppBar: true,
       appBar: AppBar(title: const Text('阿月記住的事')),
       body: DreamyBackground(
         child: _loading
             ? const Center(child: TypingIndicator(label: '正在整理記憶'))
-            : RefreshIndicator(
-                onRefresh: _load,
-                child: _memories.isEmpty
-                    ? ListView(
-                        children: const [
-                          SizedBox(height: 160),
-                          DreamyEmptyState(
-                            icon: Icons.psychology_alt_outlined,
-                            title: '目前沒有長期偏好',
-                            message: '阿月只會顯示已通過後端驗證的 owner 記憶。',
-                          ),
-                        ],
-                      )
-                    : ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(16, 20, 16, 32),
-                        itemCount: _memories.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 10),
+            : _memories.isEmpty
+                ? ListView(
+                    physics: const ClampingScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(16, 76, 16, 32),
+                    children: const [
+                      DreamyEmptyState(
+                        icon: Icons.psychology_alt_outlined,
+                        title: '目前沒有長期偏好',
+                        message: '阿月只會顯示已通過後端驗證的 owner 記憶。',
+                      ),
+                    ],
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.fromLTRB(16, 76, 16, 32),
+                    physics: const ClampingScrollPhysics(),
+                    itemCount: _memories.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 10),
                         itemBuilder: (context, index) {
                           final memory = _memories[index];
                           final busy = _busyKeys.contains(memory.key);
@@ -135,7 +136,6 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
                           );
                         },
                       ),
-              ),
       ),
     );
   }

@@ -417,33 +417,40 @@ class ChatListPageState extends State<ChatListPage> {
   }
 
   Widget _buildHeaderRow(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        const SizedBox(width: 40),
-        ShaderMask(
-          shaderCallback: (bounds) => LinearGradient(
-            colors: [
-              DreamyColors.brand(context),
-              DreamyColors.tertiary(context),
-            ],
-          ).createShader(bounds),
-          child: const Text(
-            '聊天',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 1.5,
+    return SizedBox(
+      width: double.infinity,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          ShaderMask(
+            shaderCallback: (bounds) => LinearGradient(
+              colors: [
+                DreamyColors.brand(context),
+                DreamyColors.tertiary(context),
+              ],
+            ).createShader(bounds),
+            child: const Text(
+              '聊天',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 1.5,
+              ),
             ),
           ),
-        ),
-        IconButton(
-          tooltip: '阿月行事曆',
-          onPressed: _currentUserId == null ? null : _openCalendar,
-          icon: const Icon(Icons.calendar_month_outlined),
-        ),
-      ],
+          Positioned.fill(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: IconButton(
+                tooltip: '阿月行事曆',
+                onPressed: _currentUserId == null ? null : _openCalendar,
+                icon: const Icon(Icons.calendar_month_outlined),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
