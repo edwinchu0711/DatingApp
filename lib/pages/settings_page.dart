@@ -45,7 +45,9 @@ const List<String> _taiwanCities = [
 ];
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key});
+  final bool settingsTab;
+
+  const SettingsPage({super.key, this.settingsTab = false});
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -221,6 +223,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.settingsTab) return _buildSettingsTab(context);
     if (DreamyColors.isEtherealDrift(context)) return _buildDrift(context);
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -234,7 +237,47 @@ class _SettingsPageState extends State<SettingsPage> {
                   padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
                   children: [
                     _buildProfileCard(),
-                    const SizedBox(height: 18),
+                  ],
+                ),
+              ),
+      ),
+    );
+  }
+
+  // Standalone settings tab in the bottom navigation: shows only the
+  // settings group (and logout), no profile card.
+  Widget _buildSettingsTab(BuildContext context) {
+    if (DreamyColors.isEtherealDrift(context)) {
+      if (_isLoading) {
+        return Scaffold(
+          backgroundColor: Colors.transparent,
+          extendBodyBehindAppBar: true,
+          body: DreamyBackground(
+            child: const Center(child: TypingIndicator(label: '正在讀取你的設定')),
+          ),
+        );
+      }
+      return DriftSettingsPage(
+        userData: _userData,
+        userId: _userId,
+        proactiveFrequency: _proactiveFrequency,
+        isSavingFrequency: _isSavingFrequency,
+        onUpdateProactiveFrequency: _updateProactiveFrequency,
+        onProfileUpdated: _loadUserData,
+        onLogout: _logout,
+      ).buildTab(context);
+    }
+    return Scaffold(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      extendBodyBehindAppBar: true,
+      body: DreamyBackground(
+        child: _isLoading
+            ? const Center(child: TypingIndicator(label: '正在讀取你的設定'))
+            : SafeArea(
+                bottom: false,
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
+                  children: [
                     _buildSettingsGroup(),
                     const SizedBox(height: 18),
                     _buildLogoutButton(),
@@ -371,63 +414,40 @@ class _SettingsPageState extends State<SettingsPage> {
             top: topPadding + 16,
             left: kDriftContainerPaddingMobile,
             right: kDriftContainerPaddingMobile,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const SizedBox(width: 36),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 5,
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: DreamyColors.isLight(context)
+                      ? Colors.white.withValues(alpha: 0.35)
+                      : DreamyColors.surface2(context).withValues(alpha: 0.4),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.4),
+                    width: 1,
                   ),
-                  decoration: BoxDecoration(
-                    color: DreamyColors.isLight(context)
-                        ? Colors.white.withValues(alpha: 0.35)
-                        : DreamyColors.surface2(context).withValues(alpha: 0.4),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.4),
-                      width: 1,
-                    ),
-                  ),
-                  child: ShaderMask(
-                    shaderCallback: (bounds) => LinearGradient(
-                      colors: [
-                        DreamyColors.brand(context),
-                        DreamyColors.tertiary(context),
-                      ],
-                    ).createShader(bounds),
-                    child: const Text(
-                      '個人頁面',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.5,
-                      ),
+                ),
+                child: ShaderMask(
+                  shaderCallback: (bounds) => LinearGradient(
+                    colors: [
+                      DreamyColors.brand(context),
+                      DreamyColors.tertiary(context),
+                    ],
+                  ).createShader(bounds),
+                  child: const Text(
+                    '個人頁面',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 22,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.5,
                     ),
                   ),
                 ),
-                DriftGlassCircleButton(
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => DriftSettingsPage(
-                        userData: _userData,
-                        userId: _userId,
-                        proactiveFrequency: _proactiveFrequency,
-                        isSavingFrequency: _isSavingFrequency,
-                        onUpdateProactiveFrequency: _updateProactiveFrequency,
-                        onProfileUpdated: _loadUserData,
-                        onLogout: _logout,
-                      ),
-                    ),
-                  ),
-                  icon: Icons.settings_rounded,
-                  size: 36,
-                  iconColor: DreamyColors.textPrimaryColor(context),
-                ),
-              ],
+              ),
             ),
           ),
           // Floating name + region.
@@ -1541,8 +1561,6 @@ class DriftSettingsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final themeProvider = Provider.of<ThemeProvider>(context);
-
     return Scaffold(
       backgroundColor: Colors.transparent,
       extendBodyBehindAppBar: true,
@@ -1565,32 +1583,94 @@ class DriftSettingsPage extends StatelessWidget {
                     size: 40,
                     iconColor: DreamyColors.textPrimaryColor(context),
                   ),
-                  ShaderMask(
-                    shaderCallback: (bounds) => LinearGradient(
-                      colors: [
-                        DreamyColors.brand(context),
-                        DreamyColors.tertiary(context),
-                      ],
-                    ).createShader(bounds),
-                    child: const Text(
-                      '設定',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 1,
-                      ),
-                    ),
-                  ),
+                  _buildDriftTitle(context),
                   const SizedBox(width: 40),
                 ],
               ),
               const SizedBox(height: kDriftStackGapLg),
-              DriftCard(
-                radius: kDriftRadiusLg,
-                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
-                child: Column(
-                  children: [
+              _buildSettingsCard(context),
+              const SizedBox(height: kDriftStackGapLg),
+              _buildLogoutCard(context, popFirst: true),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // Settings as a bottom-nav tab: centered title, no back button, extra
+  // bottom padding so the floating nav bar never covers the logout button.
+  Widget buildTab(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      extendBodyBehindAppBar: true,
+      body: DreamyBackground(
+        child: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(
+              kDriftContainerPaddingMobile,
+              16,
+              kDriftContainerPaddingMobile,
+              112,
+            ),
+            children: [
+              Center(child: _buildDriftTitle(context)),
+              const SizedBox(height: kDriftStackGapLg),
+              _buildSettingsCard(context),
+              const SizedBox(height: kDriftStackGapLg),
+              _buildLogoutCard(context, popFirst: false),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDriftTitle(BuildContext context) {
+    return ShaderMask(
+      shaderCallback: (bounds) => LinearGradient(
+        colors: [
+          DreamyColors.brand(context),
+          DreamyColors.tertiary(context),
+        ],
+      ).createShader(bounds),
+      child: const Text(
+        '設定',
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: 22,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 1,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLogoutCard(BuildContext context, {bool popFirst = false}) {
+    return DriftGlassButton(
+      onTap: () {
+        if (popFirst) Navigator.pop(context);
+        onLogout();
+      },
+      filled: false,
+      child: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.logout_rounded, size: 20, color: kDriftError),
+          SizedBox(width: 8),
+          Text('登出', style: TextStyle(color: kDriftError)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSettingsCard(BuildContext context) {
+    final themeProvider = Provider.of<ThemeProvider>(context);
+    return DriftCard(
+      radius: kDriftRadiusLg,
+      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+      child: Column(
+        children: [
                     _driftTile(
                       context,
                       icon: Icons.person_outline_rounded,
@@ -1762,29 +1842,8 @@ class DriftSettingsPage extends StatelessWidget {
                       onTap: () {},
                     ),
                   ],
-                ),
-              ),
-              const SizedBox(height: kDriftStackGapLg),
-              DriftGlassButton(
-                onTap: () {
-                  Navigator.pop(context);
-                  onLogout();
-                },
-                filled: false,
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.logout_rounded, size: 20, color: kDriftError),
-                    SizedBox(width: 8),
-                    Text('登出', style: TextStyle(color: kDriftError)),
-                  ],
-                ),
-              ),
-            ],
-          ),
         ),
-      ),
-    );
+      );
   }
 
   Widget _driftTile(

@@ -27,6 +27,7 @@ class _MainPageState extends State<MainPage> {
     ChatListPage(key: _chatListKey),
     const MatchingPage(),
     const SettingsPage(),
+    const SettingsPage(settingsTab: true),
     MatchResultsPage(key: MatchResultsPage.sharedKey),
   ];
 
@@ -101,6 +102,10 @@ class _MainPageState extends State<MainPage> {
                 FloatingNavItem(
                   assetPath: 'assets/images/NavBar 使用者主頁.webp',
                   label: '個人',
+                ),
+                FloatingNavItem(
+                  assetPath: 'assets/images/otter_mascot_2.webp',
+                  label: '設定',
                 ),
               ],
             ),
