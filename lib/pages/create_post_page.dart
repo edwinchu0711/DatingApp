@@ -765,35 +765,14 @@ class _CreatePostPageState extends State<CreatePostPage>
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            TextField(
+            SystemInputField(
               controller: _captionController,
               maxLength: 2000,
               maxLines: 5,
               minLines: 3,
-              keyboardType: TextInputType.multiline,
-              style: TextStyle(
-                color: DreamyColors.textPrimaryColor(context),
-                fontSize: 15,
-                height: 1.5,
-              ),
-              decoration: InputDecoration(
-                hintText: '寫下這一刻的想法，或是這些照片背後的故事...',
-                hintStyle: TextStyle(
-                  color: DreamyColors.textSubColor(
-                    context,
-                  ).withValues(alpha: 0.6),
-                  fontSize: 14.5,
-                ),
-                // Override the global theme's `filled: true` + 999-radius
-                // pill shape, which paints a white oval behind the field.
-                filled: false,
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                counterText: '',
-                contentPadding: EdgeInsets.zero,
-                isCollapsed: true,
-              ),
+              hint: '寫下這一刻的想法，或是這些照片背後的故事...',
+              fontSize: 15,
+              counterText: '',
             ),
             const SizedBox(height: 6),
             Align(

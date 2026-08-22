@@ -1058,39 +1058,15 @@ class _MatchChatPageState extends State<MatchChatPage> {
                     const SizedBox(width: 2),
                   ],
                   Expanded(
-                    child: TextField(
+                    child: SystemInputField(
                       controller: _messageController,
                       enabled: !disabled && !_isSending,
                       minLines: 1,
                       maxLines: 5,
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _sendMessage(),
-                      cursorColor: DreamyColors.textPrimaryColor(context),
-                      style: TextStyle(
-                        color: DreamyColors.textPrimaryColor(context),
-                        fontSize: isDrift ? 15 : 16,
-                      ),
-                      decoration: InputDecoration(
-                        hintText: '說一點最近的你...',
-                        filled: true,
-                        fillColor: DreamyColors.surface2(context),
-                        hintStyle: TextStyle(
-                          color: DreamyColors.aiBubbleText(
-                            context,
-                          ).withValues(alpha: 0.3),
-                          fontSize: isDrift ? 15 : 16,
-                        ),
-                        contentPadding: EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: isDrift ? 8 : 12,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(
-                            isDrift ? 18 : 24,
-                          ),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
+                      hint: '說一點最近的你...',
+                      fontSize: isDrift ? 15 : 16,
                     ),
                   ),
                   const SizedBox(width: 8),

@@ -621,38 +621,14 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
               Row(
                 children: [
                   Expanded(
-                    child: TextField(
+                    child: SystemInputField(
                       controller: _controller,
                       enabled: !_isLoading && !_isSending,
                       onSubmitted: (_) => _sendCurrentMessage(),
                       minLines: 1,
                       maxLines: 5,
-                      cursorColor: DreamyColors.textPrimaryColor(context),
-                      style: TextStyle(
-                        color: DreamyColors.textPrimaryColor(context),
-                        fontSize: isDrift ? 15 : 16,
-                      ),
-                      decoration: InputDecoration(
-                        hintText: '慢慢說，我在聽...',
-                        filled: true,
-                        fillColor: DreamyColors.surface2(context),
-                        hintStyle: TextStyle(
-                          color: DreamyColors.aiBubbleText(
-                            context,
-                          ).withValues(alpha: 0.3),
-                          fontSize: isDrift ? 15 : 16,
-                        ),
-                        contentPadding: EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: isDrift ? 8 : 12,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(
-                            (isDrift ? 18 : 24),
-                          ),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
+                      hint: '慢慢說，我在聽...',
+                      fontSize: isDrift ? 15 : 16,
                     ),
                   ),
                   const SizedBox(width: 8),
