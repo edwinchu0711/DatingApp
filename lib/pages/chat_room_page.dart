@@ -15,6 +15,7 @@ import '../widgets/chat_gif_content.dart';
 import '../widgets/chat_image_content.dart';
 import '../widgets/chat_image_picker_sheet.dart';
 import '../widgets/custom_widgets.dart';
+import '../widgets/intervention_widgets.dart';
 import '../widgets/relationship_date_coordination_card.dart';
 import 'ayue_calendar_page.dart';
 import 'mediator_private_chat_page.dart';
@@ -57,16 +58,22 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   bool _showImagePicker = false;
   RealtimeSubscription? _realtimeSubscription;
   Future<List<int>>? _otherAvatarFuture;
-  ChatMessage? _feedbackTarget;
-  String _feedbackChoice = '';
-  bool _feedbackSubmitting = false;
-  final TextEditingController _feedbackDetailController =
-      TextEditingController();
-  final Set<String> _answeredFeedbackIds = {};
+  ChatMessage? _receiverCardTarget;
+  final Set<String> _answeredInterventionIds = {};
 
   String? _noticeMessage;
   bool _isNoticeError = false;
   Timer? _noticeTimer;
+
+  // 寄件方介入狀態（指令驅動）
+  InterventionDirective? _senderBannerDirective;
+  final SenderCooldownController _senderCooldown = SenderCooldownController();
+
+  // 收件方介入狀態（指令驅動）
+  // _receiverCardTarget 與 _answeredInterventionIds 已在上方取代舊 feedback 欄位。
+  // 同段對話、同 action 的前端節流：display_throttle_seconds 內不重複顯示同級介入。
+  // 後端已做節流（suppressed），這裡作為降級保護，防止 cache 重放或 suppressed 漏網。
+  final Map<String, DateTime> _lastInterventionShownAt = {};
 
   void _showInlineNotice(String message, {bool isError = false}) {
     _noticeTimer?.cancel();
@@ -109,14 +116,17 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     }
   }
 
-  ChatMessage? _nextFeedbackCandidate() {
+  ChatMessage? _nextReceiverCandidate() {
     final candidates = <ChatMessage>[
       for (final msg in _messages)
         if (!msg.isPending &&
             !msg.isFailed &&
             msg.triggeredByMsgId.isNotEmpty &&
-            _shouldAskFeedback(msg.riskLevel) &&
-            !_answeredFeedbackIds.contains(msg.triggeredByMsgId) &&
+            msg.receiverDirective != null &&
+            !msg.receiverDirective!.suppressed &&
+            // observation 的環境圖示不進卡片，由 _buildAmbientSlot 處理。
+            msg.receiverDirective!.action != 'show_ambient_icon' &&
+            !_answeredInterventionIds.contains(msg.triggeredByMsgId) &&
             (msg.senderId == widget.otherUserId ||
                 msg.messageType == 'system'))
           msg,
@@ -126,47 +136,73 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     return candidates.first;
   }
 
-  bool _shouldAskFeedback(String level) =>
-      const {'observation', 'warning', 'restricted', 'blocked'}.contains(level);
+  bool _passesReceiverThrottle(InterventionDirective directive) {
+    final window = directive.displayThrottleSeconds;
+    if (window <= 0) return true;
+    final now = DateTime.now();
+    for (final msg in _messages) {
+      final d = msg.receiverDirective;
+      if (d == null) continue;
+      if (d.suppressed) continue;
+      if (d.action != directive.action) continue;
+      if (msg.senderId != widget.otherUserId && msg.messageType != 'system') {
+        continue;
+      }
+      final age = now.difference(msg.timestamp).inSeconds;
+      if (age < window) return false;
+    }
+    return true;
+  }
 
-  void _dismissFeedbackPanel() {
-    final target = _feedbackTarget;
+  void _dismissReceiverCard() {
+    final target = _receiverCardTarget;
     if (target != null) {
-      _answeredFeedbackIds.add(target.triggeredByMsgId);
+      _answeredInterventionIds.add(target.triggeredByMsgId);
+      final d = target.receiverDirective;
+      if (d != null) {
+        _lastInterventionShownAt[d.action] = DateTime.now();
+      }
     }
     setState(() {
-      _feedbackTarget = null;
-      _feedbackChoice = '';
-      _feedbackDetailController.clear();
+      _receiverCardTarget = null;
     });
   }
 
-  Future<void> _submitFeedback(String choice) async {
-    final target = _feedbackTarget;
-    if (target == null || _feedbackSubmitting) return;
-    setState(() => _feedbackSubmitting = true);
+  Future<void> _submitReceiverFeedback(String choice) async {
+    final target = _receiverCardTarget;
+    if (target == null) return;
     try {
       await _chatService.submitFeedback(
         triggeredByMsgId: target.triggeredByMsgId,
         role: 'receiver',
         feedback: choice,
-        detail: _feedbackDetailController.text,
       );
-      _answeredFeedbackIds.add(target.triggeredByMsgId);
-      if (!mounted) return;
-      setState(() {
-        _feedbackTarget = null;
-        _feedbackChoice = '';
-        _feedbackDetailController.clear();
-      });
-      _showInlineNotice('已收到你的回饋，謝謝你讓我們更安全。');
     } catch (e) {
       debugPrint('Failed to submit feedback: $e');
-      if (!mounted) return;
-      _showInlineNotice('回饋送出失敗，請稍後再試。', isError: true);
-    } finally {
-      if (mounted) setState(() => _feedbackSubmitting = false);
     }
+  }
+
+  Future<void> _submitReceiverReport(String text) async {
+    final target = _receiverCardTarget;
+    if (target == null || text.trim().isEmpty) return;
+    try {
+      await _chatService.submitFeedback(
+        triggeredByMsgId: target.triggeredByMsgId,
+        role: 'receiver',
+        feedback: 'uncomfortable',
+        detail: text,
+      );
+      _answeredInterventionIds.add(target.triggeredByMsgId);
+      _showInlineNotice('已收到你的回饋，謝謝你讓我們更安全。');
+    } catch (e) {
+      debugPrint('Failed to submit report: $e');
+      _showInlineNotice('送出失敗，請稍後再試。', isError: true);
+    }
+  }
+
+  void _showPlaceholderAction(String label) {
+    // 封鎖／檢舉／停止對話等後端 API 尚未就緒（Phase 4），先顯示 notice。
+    _showInlineNotice('$label 功能即將推出');
   }
 
   bool _onScrollNotification(ScrollNotification notification) {
@@ -208,13 +244,15 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         _messages = reconciled;
         _isLoading = false;
       });
-      final candidate = _nextFeedbackCandidate();
-      if (candidate != null && _feedbackTarget == null) {
-        setState(() {
-          _feedbackTarget = candidate;
-          _feedbackChoice = '';
-          _feedbackDetailController.clear();
-        });
+      final candidate = _nextReceiverCandidate();
+      if (candidate != null && _receiverCardTarget == null) {
+        final d = candidate.receiverDirective!;
+        if (_passesReceiverThrottle(d)) {
+          setState(() {
+            _receiverCardTarget = candidate;
+            _lastInterventionShownAt[d.action] = DateTime.now();
+          });
+        }
       }
       _scrollToBottomIfNear();
     } catch (e) {
@@ -284,6 +322,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   }
 
   Future<void> _sendMessage() async {
+    if (_senderCooldown.isCooling) return;
     final text = _messageController.text.trim();
     if (text.isEmpty) return;
     _messageController.clear();
@@ -314,6 +353,9 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
       );
 
       if (!mounted) return;
+      final receipt = result.senderReceipt;
+      final senderDirective = receipt?.senderDirective;
+
       if (result.isFailed) {
         final idx = _messages.indexWhere((m) => m.id == localMsg.id);
         if (idx >= 0) {
@@ -326,11 +368,8 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
             );
           });
         }
-        if (result.riskLevel == 'blocked' && mounted) {
-          await _showSenderRiskDialog(
-            riskLevel: result.riskLevel,
-            triggeredByMsgId: result.triggeredByMsgId,
-          );
+        if (senderDirective != null && !senderDirective.suppressed) {
+          await _presentSenderDirective(senderDirective, result.triggeredByMsgId);
           return;
         }
         _showInlineNotice(
@@ -352,11 +391,8 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           );
         });
       }
-      if ({'warning', 'restricted'}.contains(result.riskLevel) && mounted) {
-        await _showSenderRiskDialog(
-          riskLevel: result.riskLevel,
-          triggeredByMsgId: result.triggeredByMsgId,
-        );
+      if (senderDirective != null && !senderDirective.suppressed) {
+        await _presentSenderDirective(senderDirective, result.triggeredByMsgId);
       }
     } catch (e) {
       debugPrint('Failed to send: $e');
@@ -371,6 +407,37 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         });
       }
       _showInlineNotice('訊息送不出去：$e', isError: true);
+    }
+  }
+
+  Future<void> _presentSenderDirective(
+    InterventionDirective directive,
+    String triggeredByMsgId,
+  ) async {
+    switch (directive.action) {
+      case 'show_reflection_banner':
+        setState(() => _senderBannerDirective = directive);
+        break;
+      case 'show_modal_warning':
+      case 'block_message':
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: !directive.requireAcknowledgment,
+          builder: (_) => SenderInterventionModal(
+            directive: directive,
+            onSubmitAppeal: (text) => _chatService.submitAppeal(
+              triggeredByMsgId: triggeredByMsgId,
+              senderId: widget.currentUserId,
+              appealText: text,
+            ),
+          ),
+        );
+        if (directive.cooldownSeconds > 0) {
+          _senderCooldown.start(directive.cooldownSeconds);
+        }
+        break;
+      default:
+        break;
     }
   }
 
@@ -392,7 +459,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   }
 
   Future<void> _uploadAndSendImage(XFile picked) async {
-    if (_isSendingImage) return;
+    if (_isSendingImage || _senderCooldown.isCooling) return;
     setState(() => _isSendingImage = true);
     late final ChatMessage localMsg;
     try {
@@ -523,7 +590,23 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         child: Column(
           children: [
             SizedBox(height: totalHeaderHeight),
-            if (_feedbackTarget != null) _buildFeedbackPanel(),
+            if (_receiverCardTarget?.receiverDirective != null)
+              ReceiverSafetyCard(
+                directive: _receiverCardTarget!.receiverDirective!,
+                onSubmitFeedback: _submitReceiverFeedback,
+                onSubmitReport: _submitReceiverReport,
+                onBlock: () => _showPlaceholderAction('封鎖'),
+                onReport: () => _showPlaceholderAction('檢舉'),
+                onEndChat: () => _showPlaceholderAction('停止對話'),
+                onContinueChat:
+                    _receiverCardTarget!.receiverDirective!.showOptions &&
+                            _receiverCardTarget!.receiverDirective!.action ==
+                                'show_blocked_notice'
+                        ? _dismissReceiverCard
+                        : null,
+                onDismiss: _dismissReceiverCard,
+              ),
+            if (_receiverCardTarget == null) _buildAmbientSlot(),
             Expanded(
               child: _isLoading
                   ? const Center(child: TypingIndicator(label: '正在打開聊天室'))
@@ -958,118 +1041,29 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     );
   }
 
-  Widget _buildFeedbackPanel() {
-    final target = _feedbackTarget;
-    final isBlockedNotice = target?.messageType == 'system';
-    final question = isBlockedNotice
-        ? '系統攔截了一則可能讓你感到不適的訊息，你覺得呢？'
-        : '剛才那則訊息讓你感到不舒服嗎？';
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
-      child: GlassCard(
-        radius: 16,
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  Icons.shield_outlined,
-                  size: 18,
-                  color: DreamyColors.brand(context),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    question,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: '關閉',
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.close, size: 18),
-                  onPressed: _feedbackSubmitting ? null : _dismissFeedbackPanel,
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Row(
-              children: [
-                _FeedbackChoiceButton(
-                  label: '沒有不舒服',
-                  selected: _feedbackChoice == 'comfortable',
-                  onTap: _feedbackSubmitting
-                      ? null
-                      : () => setState(
-                          () => _feedbackChoice = 'comfortable',
-                        ),
-                ),
-                const SizedBox(width: 8),
-                _FeedbackChoiceButton(
-                  label: '有點不舒服',
-                  selected: _feedbackChoice == 'uncomfortable',
-                  onTap: _feedbackSubmitting
-                      ? null
-                      : () => setState(
-                          () => _feedbackChoice = 'uncomfortable',
-                        ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            SystemInputField(
-              controller: _feedbackDetailController,
-              enabled: !_feedbackSubmitting,
-              minLines: 1,
-              maxLines: 3,
-              hint: '可以的話，簡單說一下發生什麼事（不會影響對方，只供安全團隊參考）',
-            ),
-            const SizedBox(height: 8),
-            Align(
-              alignment: Alignment.centerRight,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextButton(
-                    onPressed: _feedbackSubmitting
-                        ? null
-                        : _dismissFeedbackPanel,
-                    child: const Text('略過'),
-                  ),
-                  const SizedBox(width: 4),
-                  GlowButton(
-                    onPressed: _feedbackChoice.isEmpty || _feedbackSubmitting
-                        ? null
-                        : () => _submitFeedback(_feedbackChoice),
-                    height: 34,
-                    radius: 16,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: _feedbackSubmitting
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
-                            ),
-                          )
-                        : const Text(
-                            '送出回饋',
-                            style: TextStyle(fontSize: 13),
-                          ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
+  Widget _buildAmbientSlot() {
+    // 收件方 observation 的環境圖示：只在節流窗外、最新一則可見 directive
+    // 仍為 ambient 時才顯示。
+    for (final msg in _messages) {
+      if (msg.isPending || msg.isFailed) continue;
+      if (msg.senderId != widget.otherUserId && msg.messageType != 'system') {
+        continue;
+      }
+      final d = msg.receiverDirective;
+      if (d == null || d.suppressed) continue;
+      if (d.action != 'show_ambient_icon') return const SizedBox.shrink();
+      // 前端節流降級：後端 suppressed 已擋掉大部分，這裡再擋 cache/重放。
+      final window = d.displayThrottleSeconds;
+      if (window > 0) {
+        final shown = _lastInterventionShownAt[d.action];
+        if (shown != null &&
+            DateTime.now().difference(shown).inSeconds < window) {
+          return const SizedBox.shrink();
+        }
+      }
+      return AmbientSafetyIcon(directive: d);
+    }
+    return const SizedBox.shrink();
   }
 
   Widget _buildInlineNotice() {
@@ -1171,71 +1165,110 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                children: [
-                  IconButton(
-                    tooltip: '傳送圖片',
-                    onPressed: _isSendingImage ? null : _toggleImagePicker,
-                    icon: Icon(
-                      _showImagePicker
-                          ? Icons.keyboard_hide_outlined
-                          : Icons.image_outlined,
-                    ),
-                    color: _showImagePicker
-                        ? DreamyColors.brand(context)
-                        : DreamyColors.textSubColor(context),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: SystemInputField(
-                      controller: _messageController,
-                      focusNode: _messageFocusNode,
-                      onTap: () {
-                        if (_showImagePicker) {
-                          setState(() {
-                            _showImagePicker = false;
-                          });
-                        }
-                      },
-                      minLines: 1,
-                      maxLines: 5,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _sendMessage(),
-                      hint: '傳一點真實的你...',
-                      fontSize: isDrift ? 15 : 16,
-                      contentPadding: EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: isDrift ? 12 : 14,
+              if (_senderBannerDirective != null)
+                SenderReflectionBanner(directive: _senderBannerDirective!),
+              ListenableBuilder(
+                listenable: _senderCooldown,
+                builder: (context, _) {
+                  final cooling = _senderCooldown.isCooling;
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (cooling)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.lock_clock_outlined,
+                                size: 14,
+                                color: DreamyColors.textSubColor(context),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                _senderCooldown.label,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: DreamyColors.textSubColor(context),
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      Row(
+                        children: [
+                          IconButton(
+                            tooltip: '傳送圖片',
+                            onPressed:
+                                _isSendingImage || cooling ? null : _toggleImagePicker,
+                            icon: Icon(
+                              _showImagePicker
+                                  ? Icons.keyboard_hide_outlined
+                                  : Icons.image_outlined,
+                            ),
+                            color: _showImagePicker
+                                ? DreamyColors.brand(context)
+                                : DreamyColors.textSubColor(context),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: SystemInputField(
+                              controller: _messageController,
+                              focusNode: _messageFocusNode,
+                              enabled: !cooling,
+                              onTap: () {
+                                if (_showImagePicker) {
+                                  setState(() {
+                                    _showImagePicker = false;
+                                  });
+                                }
+                              },
+                              minLines: 1,
+                              maxLines: 5,
+                              textInputAction: TextInputAction.send,
+                              onSubmitted: (_) => _sendMessage(),
+                              hint: cooling ? '冷卻中…' : '傳一點真實的你...',
+                              fontSize: isDrift ? 15 : 16,
+                              contentPadding: EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: isDrift ? 12 : 14,
+                              ),
+                              borderWidth: 2,
+                              borderColor: DreamyColors.border(context).withValues(
+                                alpha: DreamyColors.isLight(context) ? 0.9 : 1.0,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          GlowButton(
+                            onPressed: cooling ? null : _sendMessage,
+                            height: isDrift ? 38 : 48,
+                            radius: isDrift ? 18 : 24,
+                            padding: EdgeInsets.symmetric(
+                              horizontal: isDrift ? 10 : 14,
+                            ),
+                            child: Icon(
+                              Icons.send_rounded,
+                              size: isDrift ? 18 : 24,
+                              color: DreamyColors.brandForeground(context),
+                            ),
+                          ),
+                        ],
                       ),
-                      borderWidth: 2,
-                      borderColor: DreamyColors.border(context).withValues(
-                        alpha: DreamyColors.isLight(context) ? 0.9 : 1.0,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  GlowButton(
-                    onPressed: _sendMessage,
-                    height: isDrift ? 38 : 48,
-                    radius: isDrift ? 18 : 24,
-                    padding: EdgeInsets.symmetric(
-                      horizontal: isDrift ? 10 : 14,
-                    ),
-                    child: Icon(
-                      Icons.send_rounded,
-                      size: isDrift ? 18 : 24,
-                      color: DreamyColors.brandForeground(context),
-                    ),
-                  ),
-                ],
+                    ],
+                  );
+                },
               ),
             ],
           ),
         ),
       ),
     ),
-  );
+    );
   }
 
   @override
@@ -1247,119 +1280,10 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     _matchmakingService.dispose();
     _messageController.dispose();
     _messageFocusNode.dispose();
-    _feedbackDetailController.dispose();
+    _senderCooldown.dispose();
     _scrollController.removeListener(_onScrollChanged);
     _scrollController.dispose();
     super.dispose();
-  }
-
-  Future<void> _showSenderRiskDialog({
-    required String riskLevel,
-    required String triggeredByMsgId,
-  }) async {
-    final isBlocked = riskLevel == 'blocked';
-    final warningAsset = isBlocked
-        ? 'assets/images/給Sender的-Restricted .webp'
-        : 'assets/images/給 Sender的 - Warning .webp';
-    final title = isBlocked ? '訊息未送出' : '這則訊息已送出';
-    final body = isBlocked
-        ? '這則訊息因為安全考量暫時無法送出。'
-        : '安全系統建議留意對話的節奏與對方的界線。';
-    final appealController = TextEditingController();
-    var submitting = false;
-
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) {
-          Future<void> confirm() async {
-            final appealText = appealController.text.trim();
-            if (appealText.isEmpty) {
-              Navigator.pop(dialogContext);
-              return;
-            }
-            setDialogState(() => submitting = true);
-            try {
-              await _chatService.submitAppeal(
-                triggeredByMsgId: triggeredByMsgId,
-                senderId: widget.currentUserId,
-                appealText: appealText,
-              );
-              if (!dialogContext.mounted) return;
-              Navigator.pop(dialogContext);
-              _showInlineNotice('已送出說明，安全團隊會一起檢視。');
-            } catch (e) {
-              debugPrint('Failed to submit appeal: $e');
-              if (!dialogContext.mounted) return;
-              setDialogState(() => submitting = false);
-              _showInlineNotice('說明送出失敗，請稍後再試。', isError: true);
-            }
-          }
-
-          return AlertDialog(
-            backgroundColor: DreamyColors.surface(context),
-            title: Text(title),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: SizedBox(
-                      width: double.infinity,
-                      height: 150,
-                      child: Image.asset(
-                        warningAsset,
-                        fit: BoxFit.contain,
-                        errorBuilder: (context, error, stackTrace) =>
-                            const SizedBox.shrink(),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(body, style: Theme.of(context).textTheme.bodyMedium),
-                  const SizedBox(height: 12),
-                  Text(
-                    '如果覺得是誤判，可以簡單說明一下情況。',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: DreamyColors.textSubColor(context),
-                        ),
-                  ),
-                  const SizedBox(height: 6),
-                  SystemInputField(
-                    controller: appealController,
-                    enabled: !submitting,
-                    minLines: 2,
-                    maxLines: 4,
-                    maxLength: 2000,
-                    hint: '例如：我們認識很久了，這只是我們平常的說話方式…',
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed:
-                    submitting ? null : () => Navigator.pop(dialogContext),
-                child: const Text('確認'),
-              ),
-              ElevatedButton(
-                onPressed: submitting ? null : confirm,
-                child: submitting
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Text('送出說明'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
   }
 
   Route<T> _dreamRoute<T>(Widget page) {
@@ -1379,64 +1303,3 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   }
 }
 
-class _FeedbackChoiceButton extends StatelessWidget {
-  final String label;
-  final bool selected;
-  final VoidCallback? onTap;
-
-  const _FeedbackChoiceButton({
-    required this.label,
-    required this.selected,
-    this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final isDrift = DreamyColors.isEtherealDrift(context);
-    return InkWell(
-      borderRadius: BorderRadius.circular(14),
-      onTap: onTap,
-      child: Container(
-        padding: EdgeInsets.symmetric(
-          horizontal: isDrift ? 12 : 14,
-          vertical: isDrift ? 7 : 9,
-        ),
-        decoration: BoxDecoration(
-          color: selected
-              ? DreamyColors.brand(context).withValues(alpha: 0.18)
-              : DreamyColors.surface2(context),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: selected
-                ? DreamyColors.brand(context)
-                : DreamyColors.border(context).withValues(alpha: 0.5),
-            width: selected ? 1.2 : 0.5,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              selected
-                  ? Icons.check_circle_rounded
-                  : Icons.circle_outlined,
-              size: 16,
-              color: selected
-                  ? DreamyColors.brand(context)
-                  : DreamyColors.textSubColor(context),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: isDrift ? 13 : 14,
-                color: DreamyColors.textPrimaryColor(context),
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}

@@ -1,0 +1,693 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../services/chat_service.dart';
+import 'custom_widgets.dart';
+
+/// 吉祥物圖檔對應（依 03_前端規格 §5）。
+///
+/// 寄件方 blocked 與所有豁免級刻意無圖（回傳空字串），
+/// 由呼叫端決定略過圖片區。所有圖檔皆為本地資產，不使用任何 emoji。
+String interventionMascotAsset(String? mascot) {
+  switch (mascot) {
+    case 'warning_sign':
+      return 'assets/images/給 Sender的 - Warning .webp';
+    case 'danger':
+      return 'assets/images/給Sender的-Restricted .webp';
+    case 'heart':
+      return 'assets/images/otter_mascot_1.webp';
+    default:
+      return '';
+  }
+}
+
+/// 寄件方冷卻狀態（restricted 60s ／ blocked 1800s）。
+///
+/// 寄件方在冷卻期間應看到輸入區顯示「冷卻中」與倒數，且不能送出。
+class SenderCooldownController extends ChangeNotifier {
+  Timer? _timer;
+  DateTime? _cooldownUntil;
+  int _remainingSeconds = 0;
+
+  bool get isCooling => _remainingSeconds > 0;
+  int get remainingSeconds => _remainingSeconds;
+
+  String get label {
+    final s = _remainingSeconds;
+    final mm = (s ~/ 60).toString().padLeft(2, '0');
+    final ss = (s % 60).toString().padLeft(2, '0');
+    return '冷卻中 $mm:$ss';
+  }
+
+  void start(int seconds) {
+    _timer?.cancel();
+    if (seconds <= 0) {
+      _cooldownUntil = null;
+      _remainingSeconds = 0;
+      notifyListeners();
+      return;
+    }
+    _cooldownUntil = DateTime.now().add(Duration(seconds: seconds));
+    _remainingSeconds = seconds;
+    notifyListeners();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      final until = _cooldownUntil;
+      if (until == null) {
+        stop();
+        return;
+      }
+      final left = until.difference(DateTime.now()).inSeconds;
+      if (left <= 0) {
+        stop();
+      } else {
+        _remainingSeconds = left;
+        notifyListeners();
+      }
+    });
+  }
+
+  void stop() {
+    _timer?.cancel();
+    _timer = null;
+    _cooldownUntil = null;
+    _remainingSeconds = 0;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+}
+
+/// 收件方安全資訊卡（對話流內）。
+///
+/// 依指令旗標在兩段式（有回饋按鈕）與單段式（直接顯示行動）之間切換，
+/// 完全由後端 directive 驅動，不寫死文案。
+class ReceiverSafetyCard extends StatefulWidget {
+  final InterventionDirective directive;
+  final void Function(String feedback)? onSubmitFeedback;
+  final void Function(String text)? onSubmitReport;
+  final VoidCallback? onBlock;
+  final VoidCallback? onReport;
+  final VoidCallback? onEndChat;
+  final VoidCallback? onContinueChat;
+  final VoidCallback? onDismiss;
+
+  const ReceiverSafetyCard({
+    super.key,
+    required this.directive,
+    this.onSubmitFeedback,
+    this.onSubmitReport,
+    this.onBlock,
+    this.onReport,
+    this.onEndChat,
+    this.onContinueChat,
+    this.onDismiss,
+  });
+
+  @override
+  State<ReceiverSafetyCard> createState() => _ReceiverSafetyCardState();
+}
+
+class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
+  late bool _expanded;
+  bool _submittingFeedback = false;
+  bool _submittingReport = false;
+  String _feedbackChoice = '';
+  final TextEditingController _reportController = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    // 有回饋按鈕採兩段式，否則（含所有已豁免）行動直接顯示。
+    _expanded = !widget.directive.showFeedbackButtons;
+  }
+
+  @override
+  void dispose() {
+    _reportController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit(String choice) async {
+    final handler = widget.onSubmitFeedback;
+    if (handler == null || _submittingFeedback) return;
+    setState(() {
+      _feedbackChoice = choice;
+      _submittingFeedback = true;
+    });
+    try {
+      handler(choice);
+      if (choice == 'uncomfortable' && mounted) {
+        setState(() => _expanded = true);
+      }
+    } finally {
+      if (mounted) setState(() => _submittingFeedback = false);
+    }
+  }
+
+  Future<void> _submitReport() async {
+    final handler = widget.onSubmitReport;
+    final text = _reportController.text.trim();
+    if (handler == null || _submittingReport || text.isEmpty) return;
+    setState(() => _submittingReport = true);
+    try {
+      handler(text);
+      _reportController.clear();
+    } finally {
+      if (mounted) setState(() => _submittingReport = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final d = widget.directive;
+    if (d.suppressed) return const SizedBox.shrink();
+
+    final mascotAsset = interventionMascotAsset(d.mascot);
+    final titleText = d.title ?? d.body ?? '';
+    final bodyText = d.title != null && d.body != null ? d.body! : null;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+      child: GlassCard(
+        radius: 16,
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (mascotAsset.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8, top: 2),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Image.asset(
+                        mascotAsset,
+                        width: 36,
+                        height: 36,
+                        fit: BoxFit.contain,
+                        errorBuilder: (context, error, stackTrace) =>
+                            Icon(
+                              Icons.shield_outlined,
+                              size: 24,
+                              color: DreamyColors.brand(context),
+                            ),
+                      ),
+                    ),
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8, top: 2),
+                    child: Icon(
+                      Icons.shield_outlined,
+                      size: 22,
+                      color: DreamyColors.brand(context),
+                    ),
+                  ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (titleText.isNotEmpty)
+                        Text(
+                          titleText,
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                      if (bodyText != null && bodyText.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            bodyText,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (widget.onDismiss != null)
+                  IconButton(
+                    tooltip: '關閉',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.close, size: 18),
+                    onPressed: widget.onDismiss,
+                  ),
+              ],
+            ),
+            if (d.showFeedbackButtons && !_expanded) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  _ChoiceChip(
+                    label: '沒問題',
+                    selected: _feedbackChoice == 'comfortable',
+                    onTap: _submittingFeedback
+                        ? null
+                        : () => _submit('comfortable'),
+                  ),
+                  const SizedBox(width: 8),
+                  _ChoiceChip(
+                    label: '有問題',
+                    selected: _feedbackChoice == 'uncomfortable',
+                    onTap: _submittingFeedback
+                        ? null
+                        : () => _submit('uncomfortable'),
+                  ),
+                ],
+              ),
+            ],
+            if (_expanded) ...[
+              const SizedBox(height: 6),
+              Text(
+                '已記錄',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: DreamyColors.textSubColor(context),
+                    ),
+              ),
+              if (d.showOptions) ...[
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (widget.onContinueChat != null)
+                      _ActionChip(label: '繼續對話', onTap: widget.onContinueChat!),
+                    if (widget.onBlock != null)
+                      _ActionChip(label: '封鎖', onTap: widget.onBlock!),
+                    if (widget.onReport != null)
+                      _ActionChip(label: '檢舉', onTap: widget.onReport!),
+                    if (widget.onEndChat != null)
+                      _ActionChip(label: '停止對話', onTap: widget.onEndChat!),
+                  ],
+                ),
+              ],
+              if (d.allowReportText) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '想補充說明嗎？（選填）',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: SystemInputField(
+                        controller: _reportController,
+                        enabled: !_submittingReport,
+                        minLines: 1,
+                        maxLines: 3,
+                        maxLength: 2000,
+                        hint: '例如：他一直問我住哪…',
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: GlowButton(
+                        onPressed:
+                            _submittingReport ? null : _submitReport,
+                        height: 34,
+                        radius: 16,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: _submittingReport
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Text(
+                                '送出',
+                                style: TextStyle(fontSize: 13),
+                              ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 寄件方反思 banner（warning 正常／所有已豁免級共用）。
+///
+/// 一行高，位於輸入欄上方，不擋輸入、不需互動。
+class SenderReflectionBanner extends StatelessWidget {
+  final InterventionDirective directive;
+
+  const SenderReflectionBanner({super.key, required this.directive});
+
+  @override
+  Widget build(BuildContext context) {
+    if (directive.suppressed) return const SizedBox.shrink();
+    final text = directive.body ?? directive.title ?? '';
+    if (text.isEmpty) return const SizedBox.shrink();
+    final mascotAsset = interventionMascotAsset(directive.mascot);
+    final showMascot = mascotAsset.isNotEmpty && !directive.sanctionExempted;
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: DreamyColors.brand(context).withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: DreamyColors.brand(context).withValues(alpha: 0.35),
+        ),
+      ),
+      child: Row(
+        children: [
+          if (showMascot)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Image.asset(
+                mascotAsset,
+                width: 28,
+                height: 28,
+                fit: BoxFit.contain,
+                errorBuilder: (context, error, stackTrace) =>
+                    const SizedBox.shrink(),
+              ),
+            ),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 13,
+                color: DreamyColors.textPrimaryColor(context),
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 寄件方跳窗（restricted／blocked 正常施加）。
+///
+/// 必須處理才能繼續；有冷卻倒數；blocked 級刻意不放吉祥物。
+class SenderInterventionModal extends StatefulWidget {
+  final InterventionDirective directive;
+  final Future<void> Function(String appealText)? onSubmitAppeal;
+
+  const SenderInterventionModal({
+    super.key,
+    required this.directive,
+    this.onSubmitAppeal,
+  });
+
+  @override
+  State<SenderInterventionModal> createState() =>
+      _SenderInterventionModalState();
+}
+
+class _SenderInterventionModalState extends State<SenderInterventionModal> {
+  final TextEditingController _appealController = TextEditingController();
+  late int _remaining;
+  Timer? _timer;
+  bool _submitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _remaining = widget.directive.cooldownSeconds;
+    if (_remaining > 0) {
+      _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (_remaining <= 1) {
+          _timer?.cancel();
+          setState(() => _remaining = 0);
+        } else {
+          setState(() => _remaining -= 1);
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _appealController.dispose();
+    super.dispose();
+  }
+
+  bool get _canConfirm =>
+      _remaining <= 0 || !widget.directive.requireAcknowledgment;
+
+  Future<void> _confirm() async {
+    if (!_canConfirm) return;
+    final text = _appealController.text.trim();
+    final handler = widget.onSubmitAppeal;
+    if (handler == null || text.isEmpty) {
+      if (mounted) Navigator.of(context).pop();
+      return;
+    }
+    setState(() => _submitting = true);
+    try {
+      await handler(text);
+      if (mounted) Navigator.of(context).pop();
+    } catch (_) {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final d = widget.directive;
+    final mascotAsset = interventionMascotAsset(d.mascot);
+    // 寄件方 blocked 與豁免級不放圖（豁免本來就不會是 modal）。
+    final showMascot = mascotAsset.isNotEmpty && d.mascot != null;
+    final mm = (_remaining ~/ 60).toString().padLeft(2, '0');
+    final ss = (_remaining % 60).toString().padLeft(2, '0');
+
+    return AlertDialog(
+      backgroundColor: DreamyColors.surface(context),
+      title: Text(d.title ?? ''),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (showMascot)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: SizedBox(
+                    width: double.infinity,
+                    height: 140,
+                    child: Image.asset(
+                      mascotAsset,
+                      fit: BoxFit.contain,
+                      errorBuilder: (context, error, stackTrace) =>
+                          const SizedBox.shrink(),
+                    ),
+                  ),
+                ),
+              ),
+            if ((d.body ?? '').isNotEmpty)
+              Text(d.body!, style: Theme.of(context).textTheme.bodyMedium),
+            if (d.allowReportText) ...[
+              const SizedBox(height: 12),
+              Text(
+                '如果覺得是誤判，可以說明情況。',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: DreamyColors.textSubColor(context),
+                    ),
+              ),
+              const SizedBox(height: 6),
+              SystemInputField(
+                controller: _appealController,
+                enabled: !_submitting,
+                minLines: 2,
+                maxLines: 4,
+                maxLength: 2000,
+                hint: '例如：我們認識很久了，這只是我們平常的說話方式…',
+              ),
+            ],
+          ],
+        ),
+      ),
+      actionsAlignment: MainAxisAlignment.spaceBetween,
+      actions: [
+        if (_remaining > 0)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Text(
+              '$mm:$ss',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: DreamyColors.textSubColor(context),
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+            ),
+          )
+        else
+          const SizedBox.shrink(),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextButton(
+              onPressed:
+                  _submitting || !_canConfirm ? null : () => Navigator.of(context).pop(),
+              child: const Text('確認'),
+            ),
+            if (d.allowReportText)
+              ElevatedButton(
+                onPressed: _submitting || !_canConfirm ? null : _confirm,
+                child: _submitting
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('送出說明'),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// 收件方環境圖示（observation）。
+///
+/// 極小、在聊天室角落、無互動元件、不擋操作。
+class AmbientSafetyIcon extends StatelessWidget {
+  final InterventionDirective directive;
+
+  const AmbientSafetyIcon({super.key, required this.directive});
+
+  @override
+  Widget build(BuildContext context) {
+    if (directive.suppressed) return const SizedBox.shrink();
+    final text = directive.body ?? '';
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.shield_outlined,
+            size: 14,
+            color: DreamyColors.textSubColor(context),
+          ),
+          if (text.isNotEmpty) ...[
+            const SizedBox(width: 4),
+            Text(
+              text,
+              style: TextStyle(
+                fontSize: 11,
+                color: DreamyColors.textSubColor(context),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ChoiceChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  const _ChoiceChip({
+    required this.label,
+    required this.selected,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected
+              ? DreamyColors.brand(context).withValues(alpha: 0.18)
+              : DreamyColors.surface2(context),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected
+                ? DreamyColors.brand(context)
+                : DreamyColors.border(context).withValues(alpha: 0.5),
+            width: selected ? 1.2 : 0.5,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+              size: 16,
+              color: selected
+                  ? DreamyColors.brand(context)
+                  : DreamyColors.textSubColor(context),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 13,
+                color: DreamyColors.textPrimaryColor(context),
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ActionChip extends StatelessWidget {
+  final String label;
+  final VoidCallback onTap;
+
+  const _ActionChip({required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: DreamyColors.surface2(context),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: DreamyColors.border(context).withValues(alpha: 0.5),
+            width: 0.5,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 13,
+            color: DreamyColors.textPrimaryColor(context),
+          ),
+        ),
+      ),
+    );
+  }
+}

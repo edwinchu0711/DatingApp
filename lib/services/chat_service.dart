@@ -8,6 +8,114 @@ import 'package:http/http.dart' as http;
 import '../models/chat_media.dart';
 import 'appwrite_config.dart';
 
+/// 後端指令契約：sender / receiver intervention directive。
+///
+/// 由 risk_backend 的 `intervention_command` 產生，經 social server
+/// `public_projection()` 整包 passthrough。前端不做語意解讀，
+/// 只依旗標渲染。任何缺漏欄位都以「不顯示 / 0」為安全預設。
+class InterventionDirective {
+  final String action;
+  final String? title;
+  final String? body;
+  final String? primaryRiskType;
+  final String? mascot;
+  final int cooldownSeconds;
+  final bool requireAcknowledgment;
+  final bool showOptions;
+  final bool showFeedbackButtons;
+  final bool allowReportText;
+  final int displayThrottleSeconds;
+  final bool sanctionExempted;
+  final bool suppressed;
+  final Map<String, dynamic> throttled;
+
+  const InterventionDirective({
+    required this.action,
+    this.title,
+    this.body,
+    this.primaryRiskType,
+    this.mascot,
+    this.cooldownSeconds = 0,
+    this.requireAcknowledgment = false,
+    this.showOptions = false,
+    this.showFeedbackButtons = false,
+    this.allowReportText = false,
+    this.displayThrottleSeconds = 0,
+    this.sanctionExempted = false,
+    this.suppressed = false,
+    this.throttled = const <String, dynamic>{},
+  });
+
+  static InterventionDirective? tryParse(Object? raw) {
+    if (raw is! Map) return null;
+    final map = Map<String, dynamic>.from(raw);
+    final action = map['action']?.toString() ?? '';
+    if (action.isEmpty || action == 'none') return null;
+    final content = map['content'] is Map
+        ? Map<String, dynamic>.from(map['content'] as Map)
+        : const <String, dynamic>{};
+    int asInt(Object? v) {
+      if (v is num) return v.toInt();
+      return int.tryParse(v?.toString() ?? '') ?? 0;
+    }
+
+    bool asBool(Object? v) => v == true || v?.toString() == 'true';
+
+    return InterventionDirective(
+      action: action,
+      title: content['title']?.toString(),
+      body: content['body']?.toString(),
+      primaryRiskType: content['primary_risk_type']?.toString(),
+      mascot: map['mascot']?.toString(),
+      cooldownSeconds: asInt(map['cooldown_seconds']),
+      requireAcknowledgment: asBool(map['require_acknowledgment']),
+      showOptions: asBool(map['show_options']),
+      showFeedbackButtons: asBool(map['show_feedback_buttons']),
+      allowReportText: asBool(map['allow_report_text']),
+      displayThrottleSeconds: asInt(map['display_throttle_seconds']),
+      sanctionExempted: asBool(map['sanction_exempted']),
+      suppressed: action == 'suppressed',
+      throttled: map['throttled'] is Map
+          ? Map<String, dynamic>.from(map['throttled'] as Map)
+          : const <String, dynamic>{},
+    );
+  }
+}
+
+/// 傳訊回應中 `risk_assessment` 的完整視圖（寄件方才拿得到 sender 指令）。
+class SenderRiskReceipt {
+  final String level;
+  final String delivery;
+  final String triggeredByMsgId;
+  final InterventionDirective? senderDirective;
+  final bool sanctionExempted;
+
+  const SenderRiskReceipt({
+    required this.level,
+    required this.delivery,
+    required this.triggeredByMsgId,
+    this.senderDirective,
+    this.sanctionExempted = false,
+  });
+
+  factory SenderRiskReceipt.fromRiskMap(Map<String, dynamic> risk) {
+    return SenderRiskReceipt(
+      level: risk['level']?.toString() ?? 'safe',
+      delivery: risk['delivery']?.toString() ?? 'delivered',
+      triggeredByMsgId: risk['triggered_by_msg_id']?.toString() ?? '',
+      senderDirective: InterventionDirective.tryParse(risk['sender_directive']),
+      sanctionExempted: risk['sanction_exempted'] == true,
+    );
+  }
+}
+
+const SenderRiskReceipt kSafeRiskReceipt = SenderRiskReceipt(
+  level: 'safe',
+  delivery: 'delivered',
+  triggeredByMsgId: '',
+);
+
+
 class ChatMessage {
   final String id;
   final String senderId;
@@ -23,6 +131,8 @@ class ChatMessage {
   final Map<String, dynamic> metadata;
   final ChatMedia? media;
   final String triggeredByMsgId;
+  final InterventionDirective? receiverDirective;
+  final SenderRiskReceipt? senderReceipt;
 
   ChatMessage({
     required this.id,
@@ -39,6 +149,8 @@ class ChatMessage {
     this.metadata = const <String, dynamic>{},
     this.media,
     this.triggeredByMsgId = '',
+    this.receiverDirective,
+    this.senderReceipt,
   });
 
   ChatMessage copyWith({
@@ -49,6 +161,8 @@ class ChatMessage {
     String? riskLevel,
     String? riskDelivery,
     String? triggeredByMsgId,
+    InterventionDirective? receiverDirective,
+    SenderRiskReceipt? senderReceipt,
   }) {
     return ChatMessage(
       id: id ?? this.id,
@@ -65,6 +179,8 @@ class ChatMessage {
       metadata: metadata,
       media: media,
       triggeredByMsgId: triggeredByMsgId ?? this.triggeredByMsgId,
+      receiverDirective: receiverDirective ?? this.receiverDirective,
+      senderReceipt: senderReceipt ?? this.senderReceipt,
     );
   }
 
@@ -108,6 +224,7 @@ class ChatMessage {
         messageType: messageType,
         metadata: rawMetadata,
       ),
+      receiverDirective: _receiverDirectiveFrom(metadata, risk),
     );
   }
 
@@ -211,8 +328,19 @@ class ChatMessage {
         messageType: messageType,
         metadata: rawMetadata,
       ),
+      receiverDirective: _receiverDirectiveFrom(metadata, risk),
     );
   }
+}
+
+/// 收件方指令只出現在訊息 metadata 裡（blocked_notice 系統卡或
+/// 一般訊息的 risk.receiver_directive），寄件方指令永不入庫。
+InterventionDirective? _receiverDirectiveFrom(
+  Map<String, dynamic> metadata,
+  Map<String, dynamic> risk,
+) {
+  return InterventionDirective.tryParse(metadata['receiver_directive']) ??
+      InterventionDirective.tryParse(risk['receiver_directive']);
 }
 
 class ChatService {
@@ -322,9 +450,10 @@ class ChatService {
       final risk = rawRisk is Map
           ? Map<String, dynamic>.from(rawRisk)
           : const <String, dynamic>{};
-      final riskLevel = risk['level']?.toString() ?? 'safe';
-      final riskDelivery = risk['delivery']?.toString() ?? 'delivered';
-      final triggeredByMsgId = risk['triggered_by_msg_id']?.toString() ?? '';
+      final receipt = SenderRiskReceipt.fromRiskMap(risk);
+      final riskLevel = receipt.level;
+      final riskDelivery = receipt.delivery;
+      final triggeredByMsgId = receipt.triggeredByMsgId;
       if (body['is_blocked'] == true) {
         final blocked = fileId != null && fileId.isNotEmpty
             ? ChatMessage.image(
@@ -346,6 +475,7 @@ class ChatService {
           riskLevel: riskLevel,
           riskDelivery: riskDelivery,
           triggeredByMsgId: triggeredByMsgId,
+          senderReceipt: receipt,
         );
       }
       if (fileId != null && fileId.isNotEmpty) {
@@ -366,7 +496,7 @@ class ChatService {
         riskLevel: riskLevel,
         riskDelivery: riskDelivery,
         triggeredByMsgId: triggeredByMsgId,
-      );
+      ).copyWith(senderReceipt: receipt);
     } catch (e) {
       debugPrint('sendMessage Error: $e');
       rethrow;
