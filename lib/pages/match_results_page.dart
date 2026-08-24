@@ -75,7 +75,39 @@ class _MatchResultsPageState extends State<MatchResultsPage> {
     if (userId == null || _isMatching) return;
     setState(() => _isMatching = true);
     try {
-      final status = await _ayueV3Service.requestMatchSearch(userId: userId);
+      var status = await _ayueV3Service.requestMatchSearch(
+        userId: userId,
+        confirmed: false,
+      );
+      if (!mounted) return;
+      if (status == 'awaiting_confirmation') {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('開始配對搜尋？'),
+            content: const Text('確認後，阿月才會開始替你尋找新的配對對象。'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('先不要'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('開始搜尋'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted) return;
+        if (confirmed != true) {
+          await _ayueV3Service.cancelMatchSearch(userId);
+          return;
+        }
+        status = await _ayueV3Service.requestMatchSearch(
+          userId: userId,
+          confirmed: true,
+        );
+      }
       if (!mounted) return;
       if (status == 'already_active') {
         _showError('目前已有一段配對正在進行。');

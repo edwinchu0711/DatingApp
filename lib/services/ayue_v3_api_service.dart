@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 const _publicStreamEventTypes = <String>{
   'run_started',
+  'stage',
   'tool_started',
   'tool_finished',
   'token',
@@ -442,6 +443,7 @@ class AyueCalendarEvent {
   final String title;
   final DateTime? startAt;
   final DateTime? endAt;
+  final bool allDay;
   final String timezone;
   final String location;
   final String notes;
@@ -459,6 +461,7 @@ class AyueCalendarEvent {
     required this.title,
     required this.startAt,
     required this.endAt,
+    this.allDay = false,
     required this.timezone,
     required this.location,
     required this.notes,
@@ -478,6 +481,7 @@ class AyueCalendarEvent {
       title: json['title']?.toString() ?? '',
       startAt: DateTime.tryParse(json['start_at']?.toString() ?? ''),
       endAt: DateTime.tryParse(json['end_at']?.toString() ?? ''),
+      allDay: json['all_day'] == true,
       timezone: json['timezone']?.toString() ?? 'Asia/Taipei',
       location: json['location']?.toString() ?? '',
       notes: json['notes']?.toString() ?? '',
@@ -561,6 +565,17 @@ class AyueV3ApiService {
     return _mapList(json['messages']);
   }
 
+  Future<Map<String, dynamic>> getAiRoomMessages({
+    required String userId,
+    required String aiRoomId,
+  }) async {
+    final json = await _get(
+      '/api/messages/ai_assistant',
+      <String, String>{'user_id': userId, 'ai_room_id': aiRoomId},
+    );
+    return json;
+  }
+
   Future<AyuePublicConversationState> getPublicConversationState(
     String userId,
   ) async {
@@ -618,17 +633,20 @@ class AyueV3ApiService {
     required String message,
     List<String> mentionedOtherIds = const [],
     String? assessmentAction,
+    String? aiRoomId,
   }) async* {
     final request =
         http.Request('POST', Uri.parse('$baseUrl/api/direct_chat/stream'))
           ..headers['Content-Type'] = 'application/json'
+          ..headers['X-Ayue-Stream-Tokens'] = 'v1'
           ..body = jsonEncode(<String, dynamic>{
             'user_id': userId,
             'contact_id': 'ai_assistant',
             'message': message,
             'mentioned_other_ids': mentionedOtherIds,
             'mentions_inline': false,
-            'assessment_action': ?assessmentAction,
+            'assessment_action': assessmentAction,
+            if (aiRoomId != null && aiRoomId.isNotEmpty) 'ai_room_id': aiRoomId,
           });
     final response = await _client
         .send(request)
@@ -704,7 +722,7 @@ class AyueV3ApiService {
 
   Future<String> requestMatchSearch({
     required String userId,
-    bool confirmed = true,
+    bool confirmed = false,
     bool forceNew = true,
   }) async {
     final json = await _post('/api/match/request', <String, dynamic>{
@@ -985,6 +1003,35 @@ class AyueV3ApiService {
         )
         .timeout(const Duration(seconds: 45));
     return _decodeResponse(response);
+  }
+
+  // --- AI multi-room surface ---
+
+  Future<List<Map<String, dynamic>>> listAiRooms(String userId) async {
+    final json = await _get('/api/ai_rooms', <String, String>{'user_id': userId});
+    return _mapList(json['rooms']);
+  }
+
+  Future<Map<String, dynamic>> createAiRoom(String userId) async {
+    return _post('/api/ai_rooms', <String, dynamic>{'user_id': userId});
+  }
+
+  Future<Map<String, dynamic>> renameAiRoom({
+    required String roomId,
+    required String userId,
+    required String title,
+  }) async {
+    return _patch(
+      '/api/ai_rooms/${Uri.encodeComponent(roomId)}',
+      <String, dynamic>{'user_id': userId, 'title': title},
+    );
+  }
+
+  Future<void> deleteAiRoom({required String roomId, required String userId}) async {
+    final uri = Uri.parse('$baseUrl/api/ai_rooms/${Uri.encodeComponent(roomId)}')
+        .replace(queryParameters: <String, String>{'user_id': userId});
+    final response = await _client.delete(uri).timeout(const Duration(seconds: 45));
+    _decodeResponse(response);
   }
 
   Map<String, dynamic> _decodeResponse(http.Response response) {

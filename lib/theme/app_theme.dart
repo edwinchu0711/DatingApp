@@ -785,7 +785,7 @@ class ThemeProvider extends ChangeNotifier {
   static const String _otterDarkKey = 'otter_dark_mode';
 
   ThemeType _currentTheme = ThemeType.etherealDrift;
-  bool _enableLiquidGlass = true;
+  bool _enableLiquidGlass = false;
   // In-app dark-mode toggle for the Otter (Ethereal Drift) theme. Only
   // affects Otter; other themes keep their fixed brightness.
   bool _otterDarkMode = false;
@@ -807,7 +807,7 @@ class ThemeProvider extends ChangeNotifier {
   Future<void> _loadTheme() async {
     final prefs = await SharedPreferences.getInstance();
     _currentTheme = ThemeType.etherealDrift;
-    _enableLiquidGlass = prefs.getBool(_liquidGlassKey) ?? true;
+    _enableLiquidGlass = prefs.getBool(_liquidGlassKey) ?? false;
     _otterDarkMode = prefs.getBool(_otterDarkKey) ?? false;
     notifyListeners();
   }
