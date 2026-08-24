@@ -480,36 +480,60 @@ class ChatListPageState extends State<ChatListPage> {
           await _loadUsers();
         },
         onLongPress: () => _showProfileMenu(avatarCtx, contact),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 46,
-              height: 46,
-              padding: const EdgeInsets.all(2),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: DreamyColors.bubbleUser(context),
-                  width: 1.5,
+        child: SizedBox(
+          width: _matchTileWidth,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 46,
+                height: 46,
+                padding: const EdgeInsets.all(2),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: DreamyColors.bubbleUser(context),
+                    width: 1.5,
+                  ),
+                ),
+                child: ClipOval(child: _driftAvatarImage(contact.photoId, 46)),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                contact.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: DreamyColors.textPrimaryColor(context),
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.05,
                 ),
               ),
-              child: ClipOval(child: _driftAvatarImage(contact.photoId, 46)),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              contact.name,
-              style: TextStyle(
-                color: DreamyColors.textPrimaryColor(context),
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.05,
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
+  }
+
+  /// Uniform tile width for the recent-matches strip: every entry shares the
+  /// widest name's width, clamped to [56, 80]. Over-long names ellipsize.
+  double get _matchTileWidth {
+    const nameStyle = TextStyle(
+      fontSize: 11,
+      fontWeight: FontWeight.w700,
+      letterSpacing: 0.05,
+    );
+    var widest = 0.0;
+    for (final contact in _contacts) {
+      final painter = TextPainter(
+        text: TextSpan(text: contact.name, style: nameStyle),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      if (painter.width > widest) widest = painter.width;
+    }
+    return widest.clamp(56.0, 80.0);
   }
 
   Widget _buildDriftMessageRow(_ChatListContact contact) {
