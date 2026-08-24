@@ -203,92 +203,88 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
       body: ListView(
         physics: const ClampingScrollPhysics(),
         padding: EdgeInsets.fromLTRB(14, topInset, 14, 12),
-          children: [
-            GlassCard(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-              radius: 14,
-              child: SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                visualDensity: VisualDensity.compact,
-                title: Text(
-                  '允許阿月查看行事曆',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: DreamyColors.textPrimaryColor(context),
-                  ),
+        children: [
+          GlassCard(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+            radius: 14,
+            child: SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              visualDensity: VisualDensity.compact,
+              title: Text(
+                '允許阿月查看行事曆',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: DreamyColors.textPrimaryColor(context),
                 ),
-                subtitle: Text(
-                  '只由後端依權限提供必要的忙碌狀態。',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: DreamyColors.textSubColor(context),
-                  ),
-                ),
-                value: _mediatorAccess,
-                onChanged: _toggleMediatorAccess,
               ),
-            ),
-            const SizedBox(height: 12),
-            if (_loading)
-              const Padding(
-                padding: EdgeInsets.all(32),
-                child: Center(child: CircularProgressIndicator()),
-              )
-            else if (_events.isEmpty)
-              GlassCard(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 24,
+              subtitle: Text(
+                '只由後端依權限提供必要的忙碌狀態。',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: DreamyColors.textSubColor(context),
                 ),
-                radius: 14,
-                child: Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.event_note_outlined,
-                        size: 28,
+              ),
+              value: _mediatorAccess,
+              onChanged: _toggleMediatorAccess,
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (_loading)
+            const Padding(
+              padding: EdgeInsets.all(32),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (_events.isEmpty)
+            GlassCard(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+              radius: 14,
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.event_note_outlined,
+                      size: 28,
+                      color: DreamyColors.textSubColor(context),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '接下來 90 天還沒有行程。',
+                      style: TextStyle(
+                        fontSize: 12.5,
                         color: DreamyColors.textSubColor(context),
                       ),
-                      const SizedBox(height: 8),
-                      Text(
-                        '接下來 90 天還沒有行程。',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: DreamyColors.textSubColor(context),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              )
-            else
-              ..._events.map(
-                (event) => Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: _CalendarEventCard(
-                    event: event,
-                    onReschedule:
-                        event.sourceType == 'date' &&
-                            event.status == 'confirmed'
-                        ? () => _rescheduleEvent(event)
-                        : null,
-                    onWithdraw:
-                        event.sourceType == 'date' &&
-                            event.status == 'pending_reconfirmation'
-                        ? () => _withdrawReschedule(event)
-                        : null,
-                    onCancel: event.status == 'cancelled'
-                        ? null
-                        : () => _cancelEvent(event),
-                  ),
+                    ),
+                  ],
                 ),
               ),
-            const SizedBox(height: 80),
-          ],
-        ),
+            )
+          else
+            ..._events.map(
+              (event) => Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: _CalendarEventCard(
+                  event: event,
+                  onReschedule:
+                      event.sourceType == 'date' && event.status == 'confirmed'
+                      ? () => _rescheduleEvent(event)
+                      : null,
+                  onWithdraw:
+                      event.sourceType == 'date' &&
+                          event.status == 'pending_reconfirmation'
+                      ? () => _withdrawReschedule(event)
+                      : null,
+                  onCancel: event.status == 'cancelled'
+                      ? null
+                      : () => _cancelEvent(event),
+                ),
+              ),
+            ),
+          const SizedBox(height: 80),
+        ],
+      ),
     );
   }
 
@@ -363,8 +359,8 @@ class _CalendarEventCard extends StatelessWidget {
                     fontWeight: FontWeight.w600,
                     color: isDate
                         ? (isLight
-                            ? const Color(0xFF8A5800)
-                            : DreamyColors.brand(context))
+                              ? const Color(0xFF8A5800)
+                              : DreamyColors.brand(context))
                         : DreamyColors.textSubColor(context),
                   ),
                 ),
@@ -376,13 +372,19 @@ class _CalendarEventCard extends StatelessWidget {
             Row(
               children: [
                 Icon(
-                  Icons.access_time_rounded,
+                  event.allDay
+                      ? Icons.calendar_today_outlined
+                      : Icons.access_time_rounded,
                   size: 13.5,
                   color: DreamyColors.textSubColor(context),
                 ),
                 const SizedBox(width: 5),
                 Text(
-                  '${_dateLabel(start)} ${_timeLabel(start)}${end == null ? '' : '–${_timeLabel(end)}'}',
+                  calendarEventScheduleLabel(
+                    start: start,
+                    end: end,
+                    allDay: event.allDay,
+                  ),
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w500,
@@ -587,10 +589,7 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (!_isReschedule) ...[
-              SystemInputField(
-                controller: _title,
-                label: '標題',
-              ),
+              SystemInputField(controller: _title, label: '標題'),
               const SizedBox(height: 10),
             ],
             Material(
@@ -654,15 +653,9 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
               ],
             ),
             const SizedBox(height: 10),
-            SystemInputField(
-              controller: _location,
-              label: '地點',
-            ),
+            SystemInputField(controller: _location, label: '地點'),
             const SizedBox(height: 10),
-            SystemInputField(
-              controller: _notes,
-              label: '備註',
-            ),
+            SystemInputField(controller: _notes, label: '備註'),
           ],
         ),
       ),
@@ -765,6 +758,36 @@ String _dateLabel(DateTime value) => '${value.month}/${value.day}';
 
 String _timeLabel(DateTime value) {
   return '${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
+}
+
+String calendarEventScheduleLabel({
+  required DateTime start,
+  DateTime? end,
+  required bool allDay,
+}) {
+  if (allDay) {
+    final inclusiveEnd = end != null && end.isAfter(start)
+        ? end.subtract(const Duration(microseconds: 1))
+        : start;
+    final dateRange = _isSameCalendarDate(start, inclusiveEnd)
+        ? _dateLabel(start)
+        : '${_dateLabel(start)}–${_dateLabel(inclusiveEnd)}';
+    return '$dateRange 全天';
+  }
+
+  if (end == null) {
+    return '${_dateLabel(start)} ${_timeLabel(start)}';
+  }
+  if (_isSameCalendarDate(start, end)) {
+    return '${_dateLabel(start)} ${_timeLabel(start)}–${_timeLabel(end)}';
+  }
+  return '${_dateLabel(start)} ${_timeLabel(start)}–${_dateLabel(end)} ${_timeLabel(end)}';
+}
+
+bool _isSameCalendarDate(DateTime first, DateTime second) {
+  return first.year == second.year &&
+      first.month == second.month &&
+      first.day == second.day;
 }
 
 String _pendingChangeLabel(Map<String, dynamic> change) {

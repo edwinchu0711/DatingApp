@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 const _publicStreamEventTypes = <String>{
   'run_started',
+  'stage',
   'tool_started',
   'tool_finished',
   'token',
@@ -442,6 +443,7 @@ class AyueCalendarEvent {
   final String title;
   final DateTime? startAt;
   final DateTime? endAt;
+  final bool allDay;
   final String timezone;
   final String location;
   final String notes;
@@ -459,6 +461,7 @@ class AyueCalendarEvent {
     required this.title,
     required this.startAt,
     required this.endAt,
+    this.allDay = false,
     required this.timezone,
     required this.location,
     required this.notes,
@@ -478,6 +481,7 @@ class AyueCalendarEvent {
       title: json['title']?.toString() ?? '',
       startAt: DateTime.tryParse(json['start_at']?.toString() ?? ''),
       endAt: DateTime.tryParse(json['end_at']?.toString() ?? ''),
+      allDay: json['all_day'] == true,
       timezone: json['timezone']?.toString() ?? 'Asia/Taipei',
       location: json['location']?.toString() ?? '',
       notes: json['notes']?.toString() ?? '',
@@ -622,6 +626,7 @@ class AyueV3ApiService {
     final request =
         http.Request('POST', Uri.parse('$baseUrl/api/direct_chat/stream'))
           ..headers['Content-Type'] = 'application/json'
+          ..headers['X-Ayue-Stream-Tokens'] = 'v1'
           ..body = jsonEncode(<String, dynamic>{
             'user_id': userId,
             'contact_id': 'ai_assistant',
@@ -704,7 +709,7 @@ class AyueV3ApiService {
 
   Future<String> requestMatchSearch({
     required String userId,
-    bool confirmed = true,
+    bool confirmed = false,
     bool forceNew = true,
   }) async {
     final json = await _post('/api/match/request', <String, dynamic>{

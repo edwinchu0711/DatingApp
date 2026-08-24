@@ -10,6 +10,7 @@ void main() {
     test('reconstructs UTF-8 NDJSON split at every byte boundary', () {
       final bytes = utf8.encode(
         '${jsonEncode({'type': 'run_started', 'agent_run_id': 'opaque'})}\n'
+        '${jsonEncode({'type': 'stage', 'text': '阿月正在確認你的行事曆…'})}\n'
         '${jsonEncode({'type': 'tool_started', 'text': '阿月確認中…'})}\n'
         '${jsonEncode({'type': 'token', 'text': '哈'})}\n'
         '${jsonEncode({'type': 'token', 'text': '囉'})}\n'
@@ -28,14 +29,16 @@ void main() {
         ];
         expect(events.map((event) => event.type), [
           'run_started',
+          'stage',
           'tool_started',
           'token',
           'token',
           'final',
         ]);
-        expect(events[1].text, '阿月確認中…');
-        expect(events[2].text, '哈');
-        expect(events[3].text, '囉');
+        expect(events[1].text, '阿月正在確認你的行事曆…');
+        expect(events[2].text, '阿月確認中…');
+        expect(events[3].text, '哈');
+        expect(events[4].text, '囉');
         expect(events.last.response?.messages, ['好了']);
       }
     });
@@ -127,7 +130,7 @@ void main() {
     },
   );
 
-  test('match search uses the confirmed durable request endpoint', () async {
+  test('match search requires confirmation by default', () async {
     late http.Request captured;
     final client = MockClient((request) async {
       captured = request;
@@ -143,10 +146,37 @@ void main() {
 
     expect(captured.url.path, '/api/match/request');
     expect(status, 'queued');
-    expect(sent['confirmed'], isTrue);
+    expect(sent['confirmed'], isFalse);
     expect(sent['force_new'], isTrue);
     expect(sent['source'], 'explicit_next');
   });
+
+  test(
+    'match search sends confirmation only when explicitly requested',
+    () async {
+      late http.Request captured;
+      final client = MockClient((request) async {
+        captured = request;
+        return http.Response(jsonEncode({'status': 'queued'}), 200);
+      });
+      final service = AyueV3ApiService(
+        baseUrl: 'http://example.test',
+        client: client,
+      );
+
+      final status = await service.requestMatchSearch(
+        userId: 'user-1',
+        confirmed: true,
+      );
+      final sent = jsonDecode(captured.body) as Map<String, dynamic>;
+
+      expect(captured.url.path, '/api/match/request');
+      expect(status, 'queued');
+      expect(sent['confirmed'], isTrue);
+      expect(sent['force_new'], isTrue);
+      expect(sent['source'], 'explicit_next');
+    },
+  );
 
   test('private Ayue keeps an isolated V2 streaming endpoint', () async {
     late http.Request captured;
@@ -496,6 +526,7 @@ void main() {
       final sent = jsonDecode(captured.body) as Map<String, dynamic>;
 
       expect(captured.url.path, '/api/direct_chat/stream');
+      expect(captured.headers['X-Ayue-Stream-Tokens'], 'v1');
       expect(sent['mentioned_other_ids'], ['accepted-contact']);
       expect(sent['mentions_inline'], isFalse);
       expect(sent['assessment_action'], 'cancel');

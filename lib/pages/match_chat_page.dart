@@ -12,7 +12,6 @@ import '../widgets/custom_widgets.dart';
 import '../widgets/decline_reason_dialog.dart';
 import 'ayue_calendar_page.dart';
 import 'chat_room_page.dart';
-import 'match_results_page.dart';
 
 class MatchChatPage extends StatefulWidget {
   const MatchChatPage({super.key});
@@ -36,7 +35,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
   bool _isInitializing = true;
   bool _isSending = false;
   bool _showProgress = false;
-  String _progressText = '阿月正在想一下…';
+  String _progressText = '阿月正在理解你的需求…';
   AyueMatchSearchState? _matchSearch;
   bool _matchStatusRefreshInFlight = false;
   int _matchStatusFailures = 0;
@@ -52,8 +51,6 @@ class _MatchChatPageState extends State<MatchChatPage> {
   String _recentContext = '';
   int _recentContextRevision = 0;
   int _contextPollGeneration = 0;
-  int _sessionUserMessageCount = 0;
-  bool _hasOpenedMatchResults = false;
   int? _streamingEntryIndex;
   final StringBuffer _streamingBuffer = StringBuffer();
 
@@ -140,8 +137,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
       _selectedMentionIds.clear();
       _isSending = true;
       _showProgress = false;
-      _progressText = '阿月正在想一下…';
-      _sessionUserMessageCount += 1;
+      _progressText = '阿月正在理解你的需求…';
     });
     _progressTimer?.cancel();
     _progressTimer = Timer(const Duration(milliseconds: 250), () {
@@ -163,7 +159,13 @@ class _MatchChatPageState extends State<MatchChatPage> {
       )) {
         if (!mounted) return;
         if (event.type == 'run_started') {
-          _updateProgress('阿月正在想一下…');
+          _updateProgress('阿月正在理解你的需求…');
+        } else if (event.type == 'stage') {
+          _updateProgress(
+            event.text?.trim().isNotEmpty == true
+                ? event.text!.trim()
+                : '阿月正在處理…',
+          );
         } else if (event.type == 'tool_started') {
           _updateProgress(
             event.text?.trim().isNotEmpty == true
@@ -251,7 +253,6 @@ class _MatchChatPageState extends State<MatchChatPage> {
         });
       }
       _scrollToEnd();
-      await _openResultsAfterThirdMessageIfNeeded();
     } catch (e) {
       if (mounted) _showError(e.toString());
     } finally {
@@ -786,39 +787,6 @@ class _MatchChatPageState extends State<MatchChatPage> {
       _scrollToEnd();
       await Future<void>.delayed(const Duration(milliseconds: 18));
     }
-  }
-
-  Future<void> _openResultsAfterThirdMessageIfNeeded() async {
-    if (_sessionUserMessageCount < 3 || _hasOpenedMatchResults || !mounted) {
-      return;
-    }
-    _hasOpenedMatchResults = true;
-    final started = MatchResultsPage.requestSharedMatch();
-    if (!mounted) return;
-    if (!started) {
-      _showError('配對服務尚未準備好，請回到配對頁再試一次。');
-      return;
-    }
-    await _showAutoMatchStartedDialog();
-    if (!mounted) return;
-    Navigator.pop(context);
-  }
-
-  Future<void> _showAutoMatchStartedDialog() {
-    return showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('已開始配對'),
-        content: const Text('AI 正在替你整理推薦。你可以先切換到其他畫面，完成後會直接顯示結果。'),
-        actions: [
-          ElevatedButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('知道了'),
-          ),
-        ],
-      ),
-    );
   }
 
   String _softenAiCopy(String text) {
