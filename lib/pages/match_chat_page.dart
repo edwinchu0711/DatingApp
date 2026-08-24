@@ -3,6 +3,7 @@ import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
@@ -14,7 +15,13 @@ import 'ayue_calendar_page.dart';
 import 'chat_room_page.dart';
 
 class MatchChatPage extends StatefulWidget {
-  const MatchChatPage({super.key});
+  /// Optional AI room id for the multi-room surface. When null the page opens
+  /// the permanent legacy room (`找阿月配對`) with the full matchmaking /
+  /// assessment / proactive experience. When set, the page renders the same
+  /// UI but scoped to one user-created conversation room.
+  final String? aiRoomId;
+
+  const MatchChatPage({super.key, this.aiRoomId});
 
   @override
   State<MatchChatPage> createState() => _MatchChatPageState();
@@ -54,6 +61,12 @@ class _MatchChatPageState extends State<MatchChatPage> {
   int? _streamingEntryIndex;
   final StringBuffer _streamingBuffer = StringBuffer();
 
+  // Multi-room surface: the title of the current room and the cached room list
+  // shown in the header dropdown. Only used when widget.aiRoomId is set.
+  String _currentRoomTitle = '新對話';
+  List<Map<String, dynamic>> _aiRooms = const [];
+  bool _isRoomMenuOpen = false;
+
   @override
   void initState() {
     super.initState();
@@ -71,54 +84,116 @@ class _MatchChatPageState extends State<MatchChatPage> {
 
     setState(() => _userId = user.$id);
     try {
-      final conversation = await _ayueV3Service.getPublicConversationState(
-        user.$id,
-      );
-      final contextState = await _ayueV3Service.getRecentContextStatus(
-        userId: user.$id,
-      );
-      if (!mounted) return;
-      setState(() {
-        _messages
-          ..clear()
-          ..addAll(
-            conversation.messages.map(
-              (message) => _ChatEntry(
-                text: _softenAiCopy(message['content']?.toString() ?? ''),
-                isMe: message['sender_id']?.toString() == user.$id,
-                isMediatorCard:
-                    message['message_type']?.toString() == 'mediator_card',
-                metadata: message['metadata'] is Map
-                    ? Map<String, dynamic>.from(message['metadata'] as Map)
-                    : const {},
-              ),
-            ),
-          );
-        if (_messages.isEmpty) {
-          _messages.add(
-            const _ChatEntry(
-              text: '今晚想聊聊哪種心動？不用整理好再說，丟一點最近的感覺給我就好。',
-              isMe: false,
-            ),
-          );
-        }
-        _assessmentState = conversation.assessmentState;
-        _assessmentKind = conversation.assessmentKind;
-        _assessmentRevision = conversation.assessmentRevision;
-        _recentContext = contextState.currentContext;
-        _recentContextRevision = contextState.revision;
-        _isInitializing = false;
-      });
-      unawaited(_loadMentionContacts(user.$id));
-      _scrollToEnd();
-      await _hydrateProposalCards();
-      if (!mounted) return;
-      _startProactivePolling();
-      _refreshMatchStatus();
+      if (widget.aiRoomId != null && widget.aiRoomId!.isNotEmpty) {
+        await _initializeAiRoom(user.$id);
+      } else {
+        await _initializeLegacyRoom(user.$id);
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() => _isInitializing = false);
       _showError(e.toString());
+    }
+  }
+
+  Future<void> _initializeLegacyRoom(String userId) async {
+    final conversation = await _ayueV3Service.getPublicConversationState(
+      userId,
+    );
+    final contextState = await _ayueV3Service.getRecentContextStatus(
+      userId: userId,
+    );
+    if (!mounted) return;
+    setState(() {
+      _messages
+        ..clear()
+        ..addAll(
+          conversation.messages.map(
+            (message) => _ChatEntry(
+              text: _softenAiCopy(message['content']?.toString() ?? ''),
+              isMe: message['sender_id']?.toString() == userId,
+              isMediatorCard:
+                  message['message_type']?.toString() == 'mediator_card',
+              metadata: message['metadata'] is Map
+                  ? Map<String, dynamic>.from(message['metadata'] as Map)
+                  : const {},
+            ),
+          ),
+        );
+      if (_messages.isEmpty) {
+        _messages.add(
+          const _ChatEntry(
+            text: '今晚想聊聊哪種心動？不用整理好再說，丟一點最近的感覺給我就好。',
+            isMe: false,
+          ),
+        );
+      }
+      _assessmentState = conversation.assessmentState;
+      _assessmentKind = conversation.assessmentKind;
+      _assessmentRevision = conversation.assessmentRevision;
+      _recentContext = contextState.currentContext;
+      _recentContextRevision = contextState.revision;
+      _isInitializing = false;
+    });
+    unawaited(_loadMentionContacts(userId));
+    _scrollToEnd();
+    await _hydrateProposalCards();
+    if (!mounted) return;
+    _startProactivePolling();
+    _refreshMatchStatus();
+    unawaited(_loadAiRooms());
+  }
+
+  Future<void> _initializeAiRoom(String userId) async {
+    final json = await _ayueV3Service.getAiRoomMessages(
+      userId: userId,
+      aiRoomId: widget.aiRoomId!,
+    );
+    final room = json['ai_room'] is Map
+        ? Map<String, dynamic>.from(json['ai_room'] as Map)
+        : const <String, dynamic>{};
+    final rawMessages = json['messages'];
+    if (!mounted) return;
+    setState(() {
+      _currentRoomTitle =
+          (room['title']?.toString().trim().isNotEmpty == true)
+          ? room['title']!.toString()
+          : '新對話';
+      _messages
+        ..clear()
+        ..addAll(
+          (rawMessages is List ? rawMessages : const [])
+              .whereType<Map<String, dynamic>>()
+              .map(
+                (message) => _ChatEntry(
+                  text: _softenAiCopy(message['content']?.toString() ?? ''),
+                  isMe: message['sender_id']?.toString() == userId,
+                  isMediatorCard:
+                      message['message_type']?.toString() == 'mediator_card',
+                  metadata: message['metadata'] is Map
+                      ? Map<String, dynamic>.from(message['metadata'] as Map)
+                      : const {},
+                ),
+              ),
+        );
+      _isInitializing = false;
+    });
+    unawaited(_loadMentionContacts(userId));
+    await _loadAiRooms();
+    _scrollToEnd();
+    // New rooms share the user-global context but do not run the matchmaking
+    // proposal / assessment / proactive flows, which stay in the legacy room.
+  }
+
+  Future<void> _loadAiRooms() async {
+    final userId = _userId;
+    if (userId == null) return;
+    try {
+      final rooms = await _ayueV3Service.listAiRooms(userId);
+      if (!mounted) return;
+      setState(() => _aiRooms = rooms);
+    } catch (_) {
+      // The room list is best-effort; never block the chat on it.
     }
   }
 
@@ -156,6 +231,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
         message: text,
         mentionedOtherIds: mentionedOtherIds,
         assessmentAction: assessmentAction,
+        aiRoomId: widget.aiRoomId,
       )) {
         if (!mounted) return;
         if (event.type == 'run_started') {
@@ -260,6 +336,42 @@ class _MatchChatPageState extends State<MatchChatPage> {
       _streamingEntryIndex = null;
       _streamingBuffer.clear();
       if (mounted) setState(() => _isSending = false);
+      // The backend generates the room title from the first message
+      // The backend generates the room title from the first message in the
+      // background; poll until it lands so the header reflects it.
+      if (mounted && widget.aiRoomId != null) {
+        _refreshCurrentRoomTitle();
+      }
+    }
+  }
+
+  Future<void> _refreshCurrentRoomTitle() async {
+    final userId = _userId;
+    final roomId = widget.aiRoomId;
+    if (userId == null || roomId == null) return;
+    try {
+      await _loadAiRooms();
+      final room = _aiRooms.firstWhere(
+        (r) => r['room_id']?.toString() == roomId,
+        orElse: () => const <String, dynamic>{},
+      );
+      final title = (room['title']?.toString().trim().isNotEmpty == true)
+          ? room['title']!.toString()
+          : '新對話';
+      if (mounted && title != _currentRoomTitle) {
+        setState(() => _currentRoomTitle = title);
+      }
+      // Title generation runs in a background thread with retries; keep
+      // polling until it lands (a few seconds max).
+      if (room['title'] == null &&
+          room['needs_title'] == true &&
+          mounted) {
+        await Future<void>.delayed(const Duration(seconds: 3));
+        if (!mounted) return;
+        await _refreshCurrentRoomTitle();
+      }
+    } catch (_) {
+      // Title refresh is best-effort.
     }
   }
 
@@ -774,6 +886,310 @@ class _MatchChatPageState extends State<MatchChatPage> {
     );
   }
 
+  // --- Multi-room AI surface: header dropdown ---
+
+  String get _currentHeaderTitle =>
+      (widget.aiRoomId == null) ? '找阿月配對' : _currentRoomTitle;
+
+  void _openRoomMenu() {
+    final userId = _userId;
+    if (userId == null) return;
+    setState(() => _isRoomMenuOpen = true);
+    _loadAiRooms().then((_) {
+      if (!mounted) return;
+      _showRoomSheet();
+    });
+  }
+
+  void _showRoomSheet() {
+    showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: '聊天室選單',
+      barrierColor: Colors.black54,
+      transitionDuration: const Duration(milliseconds: 220),
+      pageBuilder: (context, animation, secondaryAnimation) {
+        return SafeArea(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: SizedBox(
+              width: MediaQuery.of(context).size.width * 0.82,
+              height: MediaQuery.of(context).size.height,
+              child: Material(
+                elevation: 8,
+                borderRadius: const BorderRadius.horizontal(
+                  right: Radius.circular(24),
+                ),
+                color: DreamyColors.chatHeaderBackground(context),
+                child: _buildRoomPanel(context),
+              ),
+            ),
+          ),
+        );
+      },
+      transitionBuilder: (context, animation, secondaryAnimation, child) {
+        final offset = Tween<Offset>(
+          begin: const Offset(-1, 0),
+          end: Offset.zero,
+        ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation);
+        return SlideTransition(position: offset, child: child);
+      },
+    ).whenComplete(() {
+      if (mounted) setState(() => _isRoomMenuOpen = false);
+    });
+  }
+
+  Widget _buildRoomPanel(BuildContext panelContext) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 12, 8),
+          child: Row(
+            children: [
+              Text(
+                '聊天室',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const Spacer(),
+              IconButton(
+                tooltip: '關閉',
+                icon: const Icon(Icons.close, size: 20),
+                onPressed: () => Navigator.maybePop(panelContext),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+          child: FilledButton.icon(
+            onPressed: () {
+              Navigator.pop(panelContext);
+              _createAndOpenRoom();
+            },
+            icon: const Icon(Icons.add, size: 18),
+            label: const Text('新增對話'),
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            children: _aiRooms.map(_buildRoomSheetTile).toList(),
+          ),
+        ),
+        Container(
+          height: 130,
+          alignment: Alignment.bottomCenter,
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Image.asset(
+            'assets/images/NavBar 訊息-1.webp',
+            fit: BoxFit.contain,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRoomSheetTile(Map<String, dynamic> room) {
+    final roomId = room['room_id']?.toString() ?? '';
+    final isLegacy = room['is_legacy'] == true;
+    final title = (room['title']?.toString().trim().isNotEmpty == true)
+        ? room['title']!.toString()
+        : (isLegacy ? '找阿月配對' : '新對話');
+    final isActive = isLegacy
+        ? widget.aiRoomId == null
+        : roomId == widget.aiRoomId;
+    return ListTile(
+      dense: true,
+      leading: Icon(
+        isActive ? Icons.circle : Icons.circle_outlined,
+        size: 10,
+        color: isActive
+            ? DreamyColors.brand(context)
+            : DreamyColors.textSubColor(context),
+      ),
+      title: Text(
+        title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: isActive
+            ? TextStyle(
+                color: DreamyColors.brand(context),
+                fontWeight: FontWeight.w600,
+              )
+            : null,
+      ),
+      subtitle: isLegacy
+          ? const Text('預設聊天室', style: TextStyle(fontSize: 12))
+          : (room['needs_title'] == true
+              ? const Text('標題產生中…', style: TextStyle(fontSize: 12))
+              : null),
+      trailing: isLegacy
+          ? null
+          : OtterActionMenu(
+              tooltip: '更多選項',
+              iconColor: DreamyColors.textSubColor(context),
+              actions: [
+                OtterActionMenuAction(
+                  value: 'rename',
+                  label: '重新命名',
+                  icon: Icons.edit_outlined,
+                  onTap: () => _renameRoom(room),
+                ),
+                OtterActionMenuAction(
+                  value: 'delete',
+                  label: '刪除',
+                  icon: Icons.delete_outline,
+                  destructive: true,
+                  onTap: () => _deleteRoom(room),
+                ),
+              ],
+            ),
+      onTap: () {
+        Navigator.pop(context);
+        _switchToRoom(roomId, isLegacy: isLegacy);
+      },
+    );
+  }
+
+  Future<void> _createAndOpenRoom() async {
+    final userId = _userId;
+    if (userId == null) return;
+    try {
+      final result = await _ayueV3Service.createAiRoom(userId);
+      final room = result['room'] is Map
+          ? Map<String, dynamic>.from(result['room'] as Map)
+          : null;
+      if (room == null) return;
+      if (!mounted) return;
+      _replaceWithRoom(room['room_id']?.toString() ?? '');
+    } catch (e) {
+      _showError('無法建立新聊天室：$e');
+    }
+  }
+
+  Future<void> _renameRoom(Map<String, dynamic> room) async {
+    final userId = _userId;
+    final roomId = room['room_id']?.toString();
+    if (userId == null || roomId == null) return;
+    final title = await _showTextDialog(
+      title: '重新命名聊天室',
+      initial: room['title']?.toString() ?? '',
+      hint: '輸入新標題',
+    );
+    if (title == null || title.trim().isEmpty) return;
+    try {
+      await _ayueV3Service.renameAiRoom(
+        roomId: roomId,
+        userId: userId,
+        title: title.trim(),
+      );
+      await _loadAiRooms();
+      if (roomId == widget.aiRoomId) {
+        setState(() => _currentRoomTitle = title.trim());
+      }
+    } catch (e) {
+      _showError('無法重新命名：$e');
+    }
+  }
+
+  Future<void> _deleteRoom(Map<String, dynamic> room) async {
+    final userId = _userId;
+    final roomId = room['room_id']?.toString();
+    if (userId == null || roomId == null) return;
+    final confirmed = await _showConfirmDialog(
+      title: '刪除聊天室',
+      message: '確定要刪除「${room['title']?.toString().trim().isNotEmpty == true ? room['title'] : '此聊天室'}」嗎？',
+    );
+    if (confirmed != true) return;
+    try {
+      await _ayueV3Service.deleteAiRoom(roomId: roomId, userId: userId);
+      await _loadAiRooms();
+      // If the deleted room was the active one, fall back to the legacy room.
+      if (roomId == widget.aiRoomId && mounted) {
+        _replaceWithRoom(null);
+      }
+    } catch (e) {
+      _showError('無法刪除：$e');
+    }
+  }
+
+  void _switchToRoom(String roomId, {required bool isLegacy}) {
+    if (isLegacy) {
+      _replaceWithRoom(null);
+      return;
+    }
+    _replaceWithRoom(roomId);
+  }
+
+  void _replaceWithRoom(String? roomId) {
+    if (!mounted) return;
+    final userId = _userId;
+    if (userId != null) {
+      SharedPreferences.getInstance().then((prefs) {
+        prefs.setString('last_ai_room_$userId', roomId ?? '');
+      });
+    }
+    Navigator.pushReplacement<void, void>(
+      context,
+      _dreamRoute<void>(MatchChatPage(aiRoomId: roomId)),
+    );
+  }
+
+  Future<String?> _showTextDialog({
+    required String title,
+    required String initial,
+    required String hint,
+  }) {
+    final controller = TextEditingController(text: initial);
+    return showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: controller,
+          decoration: InputDecoration(hintText: hint),
+          autofocus: true,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () =>
+                Navigator.pop(dialogContext, controller.text.trim()),
+            child: const Text('確定'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<bool?> _showConfirmDialog({
+    required String title,
+    required String message,
+  }) {
+    return showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('刪除'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _appendAiReplyTyping(String text) async {
     setState(() => _messages.add(const _ChatEntry(text: '', isMe: false)));
     final index = _messages.length - 1;
@@ -837,22 +1253,44 @@ class _MatchChatPageState extends State<MatchChatPage> {
                 ),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '找阿月配對',
-                        style: Theme.of(context).textTheme.titleMedium,
+                  child: InkWell(
+                    onTap: _openRoomMenu,
+                    borderRadius: BorderRadius.circular(18),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
                       ),
-                      Text(
-                        '深夜 AI 顧問',
-                        style: TextStyle(
-                          color: DreamyColors.textSubColor(context),
-                          fontSize: 12,
+                      decoration: BoxDecoration(
+                        color: DreamyColors.brand(context).withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(
+                          color: DreamyColors.brand(context).withValues(alpha: 0.4),
+                          width: 1,
                         ),
                       ),
-                    ],
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              _currentHeaderTitle,
+                              style: Theme.of(context).textTheme.titleMedium,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Icon(
+                            _isRoomMenuOpen
+                                ? Icons.expand_less
+                                : Icons.expand_more,
+                            size: 20,
+                            color: DreamyColors.brand(context),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
                 IconButton(
