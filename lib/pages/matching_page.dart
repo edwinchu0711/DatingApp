@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -17,7 +19,9 @@ class MatchingPage extends StatefulWidget {
   State<MatchingPage> createState() => _MatchingPageState();
 }
 
-class _MatchingPageState extends State<MatchingPage> {
+class _MatchingPageState extends State<MatchingPage>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _radarController;
   final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
   final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
@@ -35,11 +39,33 @@ class _MatchingPageState extends State<MatchingPage> {
   Map<String, String> _invitationDisplayNames = {};
   final Set<String> _pendingInvitationActions = {};
   bool _isLoadingAnalysis = true;
+  bool _reduceMotion = false;
 
   @override
   void initState() {
     super.initState();
+    _radarController = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 5),
+    )..repeat();
     _loadAnalysis();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduceMotion =
+        MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    if (reduceMotion == _reduceMotion) return;
+
+    _reduceMotion = reduceMotion;
+    if (reduceMotion) {
+      _radarController
+        ..stop()
+        ..value = 0.16;
+    } else if (!_radarController.isAnimating) {
+      _radarController.repeat();
+    }
   }
 
   Future<void> _loadAnalysis() async {
@@ -171,10 +197,17 @@ class _MatchingPageState extends State<MatchingPage> {
     );
   }
 
-  // Ethereal Drift 1:1 layout (Discover mockup): full-bleed background with
-  // floating glass header, bottom gradient overlay, two entrance cards stacked
-  // as glass chips, and profile summary card.
+  // 夜航圓月版面：移除「心動對頻」標題，上方內容置中，中央以大圓盤包住
+  // 阿月圖，圓緣下方貼「找阿月」標籤，再以「找阿月配對」按鈕進入 AI 聊天。
+  // 背景疊一層以圖為中心的動態雷達環，呼應「對頻」意象。
   Widget _buildDrift(BuildContext context) {
+    final tokens = OtterTokens.of(context);
+    final isDark = tokens.isDark;
+    final tertiary = DreamyColors.tertiary(context);
+    final radarSignal = isDark
+        ? DreamyColors.tertiaryFixedDim(context)
+        : tertiary;
+
     return Scaffold(
       backgroundColor: Colors.transparent,
       extendBodyBehindAppBar: true,
@@ -185,47 +218,19 @@ class _MatchingPageState extends State<MatchingPage> {
             physics: const ClampingScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(
               kDriftContainerPaddingMobile,
-              16,
+              48,
               kDriftContainerPaddingMobile,
-              108,
+              120,
             ),
             children: [
-              // Floating glass header (centered without bell button).
-              Center(
-                child: ShaderMask(
-                  shaderCallback: (bounds) => LinearGradient(
-                    colors: [
-                      DreamyColors.brand(context),
-                      DreamyColors.tertiary(context),
-                    ],
-                  ).createShader(bounds),
-                  child: const Text(
-                    '心動對頻',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.5,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              _buildOtterHeroBanner(),
-              const SizedBox(height: 14),
-              _buildDriftEntrance(
-                title: '找阿月配對',
-                subtitle: '聊聊你的此刻',
-                tagText: '即刻對頻',
-                onTap: _openAiChat,
-              ),
+              _buildAyueHero(context, tokens, isDark, tertiary, radarSignal),
               if (!_isLoadingAnalysis && _invitations.isNotEmpty) ...[
-                const SizedBox(height: 14),
+                const SizedBox(height: 26),
                 _buildDriftInvitations(),
               ],
               if (!_isLoadingAnalysis &&
                   _analysis.optimizationItems.isNotEmpty) ...[
-                const SizedBox(height: 16),
+                const SizedBox(height: 18),
                 _buildDriftOptimization(),
               ],
             ],
@@ -235,148 +240,170 @@ class _MatchingPageState extends State<MatchingPage> {
     );
   }
 
-  Widget _buildOtterHeroBanner() {
-    final tokens = OtterTokens.of(context);
-    return DriftCard(
-      radius: kDriftRadiusLg,
-      padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: tokens.tertiaryContainer.withValues(alpha: 0.8),
-                    borderRadius: BorderRadius.circular(kDriftRadiusFull),
-                  ),
-                  child: Text(
-                    '🦦 阿月 AI 陪伴中',
-                    style: TextStyle(
-                      color: tokens.onTertiaryContainer,
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.3,
+  // 上方置中內容 + 中央大圓盤（阿月圖）+ 背景動態雷達環。
+  Widget _buildAyueHero(
+    BuildContext context,
+    OtterTokens tokens,
+    bool isDark,
+    Color tertiary,
+    Color radarSignal,
+  ) {
+    return Column(
+      children: [
+        // 阿月 AI 陪伴中 徽章
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+          decoration: BoxDecoration(
+            color: tokens.tertiaryContainer.withValues(alpha: 0.8),
+            borderRadius: BorderRadius.circular(kDriftRadiusFull),
+          ),
+          child: Text(
+            '🦦 阿月 AI 陪伴中',
+            style: TextStyle(
+              color: tokens.onTertiaryContainer,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.3,
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Text(
+          '探索專屬於你的心動脈絡',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: DreamyColors.textPrimaryColor(context),
+            fontSize: 20,
+            fontWeight: FontWeight.w800,
+            height: 1.3,
+            letterSpacing: 0.4,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          '暢聊近況或深度解構，阿月隨時為你尋找靈魂對頻對象。',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: DreamyColors.textSubColor(context),
+            fontSize: 12.5,
+            fontWeight: FontWeight.w400,
+            height: 1.5,
+          ),
+        ),
+        const SizedBox(height: 36),
+        // 中央大圓盤：背景動態雷達 + 圓盤包阿月圖 + 標籤
+        SizedBox(
+          key: const Key('matching_radar'),
+          width: 268,
+          height: 288,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              // 雷達掃描：以圓盤為中心持續繞圈
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: RepaintBoundary(
+                    child: CustomPaint(
+                      painter: _RadarSweepPainter(
+                        progress: _radarController,
+                        ringColor: tertiary.withValues(
+                          alpha: isDark ? 0.3 : 0.34,
+                        ),
+                        sweepColor: tertiary.withValues(
+                          alpha: isDark ? 0.3 : 0.25,
+                        ),
+                        signalColor: radarSignal.withValues(
+                          alpha: isDark ? 0.95 : 0.9,
+                        ),
+                      ),
                     ),
                   ),
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  '探索專屬於你的心動脈絡',
-                  style: TextStyle(
-                    color: DreamyColors.textPrimaryColor(context),
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                    height: 1.25,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  '暢聊近況或深度解構，阿月隨時為你尋找靈魂對頻對象。',
-                  style: TextStyle(
-                    color: DreamyColors.textSubColor(context),
-                    fontSize: 12,
-                    fontWeight: FontWeight.w400,
-                    height: 1.3,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          SizedBox(
-            height: 82,
-            child: Image.asset(kOtterMascot2Asset, fit: BoxFit.contain),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildDriftEntrance({
-    required String title,
-    required String subtitle,
-    required String tagText,
-    required VoidCallback onTap,
-  }) {
-    return PressableScale(
-      onTap: onTap,
-      pressedScale: 0.97,
-      child: DriftCard(
-        radius: kDriftRadiusLg,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 38,
-              height: 38,
-              child: Image.asset(kOtterMascot1Asset, fit: BoxFit.contain),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Text(
-                        title,
-                        style: TextStyle(
-                          color: DreamyColors.textPrimaryColor(context),
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          height: 1.2,
-                        ),
+              ),
+              // 圓盤本體（點擊進入找阿月配對聊天室）
+              Semantics(
+                button: true,
+                label: '找阿月配對',
+                hint: '開啟阿月聊天室，探索同頻對象',
+                child: PressableScale(
+                  onTap: _openAiChat,
+                  pressedScale: 0.95,
+                  child: Container(
+                    width: 176,
+                    height: 176,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: RadialGradient(
+                        center: const Alignment(-0.36, -0.32),
+                        colors: isDark
+                            ? [const Color(0xFF3A4256), const Color(0xFF10141F)]
+                            : [
+                                const Color(0xFFFFFDFA),
+                                const Color(0xFFFFF1E4),
+                              ],
                       ),
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 2,
+                      border: Border.all(
+                        color: tertiary.withValues(alpha: 0.5),
+                        width: 2,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: tertiary.withValues(alpha: 0.32),
+                          blurRadius: 34,
+                          offset: const Offset(0, 14),
                         ),
-                        decoration: BoxDecoration(
-                          color: DreamyColors.brand(
-                            context,
-                          ).withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          tagText,
-                          style: TextStyle(
-                            color: DreamyColors.brand(context),
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
+                      ],
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Image.asset(
+                        kOtterMascot2Asset,
+                        fit: BoxFit.contain,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              // 找阿月 標籤（貼在圓緣下方，淡色玻璃感）
+              Positioned(
+                bottom: 4,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(kDriftRadiusFull),
+                    color: tokens.surfaceContainerHighest.withValues(
+                      alpha: isDark ? 0.55 : 0.7,
+                    ),
+                    border: Border.all(
+                      color: tertiary.withValues(alpha: 0.35),
+                      width: 1,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: tertiary.withValues(alpha: 0.2),
+                        blurRadius: 14,
+                        offset: const Offset(0, 6),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
+                  child: Text(
+                    '找 阿 月',
                     style: TextStyle(
-                      color: DreamyColors.textSubColor(context),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w400,
-                      height: 1.25,
+                      color: DreamyColors.textPrimaryColor(context),
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 3,
                     ),
                   ),
-                ],
+                ),
               ),
-            ),
-            Icon(
-              Icons.arrow_forward_rounded,
-              color: DreamyColors.brand(context),
-              size: 18,
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
+      ],
     );
   }
 
@@ -924,8 +951,175 @@ class _MatchingPageState extends State<MatchingPage> {
 
   @override
   void dispose() {
+    _radarController.dispose();
     _matchmakingService.dispose();
     _ayueV3Service.dispose();
     super.dispose();
   }
+}
+
+/// 以畫布中心為圓心、持續旋轉的雷達掃描背景。
+///
+/// 畫三圈同心環 + 一道從圓心向外的掃描扇面，扇面隨 [progress] 動畫旋轉，
+/// 疊在阿月圓盤後方，呼應「對頻」意象。中心留空讓圓盤蓋住。
+class _RadarSweepPainter extends CustomPainter {
+  final Animation<double> progress;
+  final Color ringColor;
+  final Color sweepColor;
+  final Color signalColor;
+
+  _RadarSweepPainter({
+    required this.progress,
+    required this.ringColor,
+    required this.sweepColor,
+    required this.signalColor,
+  }) : super(repaint: progress);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final maxRadius = math.min(size.width, size.height) / 2 - 4;
+    final innerRadius = maxRadius * 0.68;
+    final phase = progress.value * 2 * math.pi;
+
+    // 三圈同心環會以錯開的節奏微微呼吸，避免畫面顯得機械。
+    final ringPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    final radii = [maxRadius, maxRadius * 0.82, maxRadius * 0.68];
+    for (var index = 0; index < radii.length; index++) {
+      final pulse = 0.72 + 0.28 * math.sin(phase - index * 0.85).abs();
+      ringPaint.color = ringColor.withValues(alpha: ringColor.a * pulse);
+      final r = radii[index];
+      canvas.drawCircle(center, r, ringPaint);
+    }
+
+    // 十字基準線限制在雷達圓內，中心區域由阿月圓盤遮住。
+    final crossPaint = Paint()
+      ..color = ringColor.withValues(alpha: ringColor.a * 0.52)
+      ..strokeWidth = 0.8;
+    canvas.save();
+    canvas.clipPath(
+      Path()..addOval(Rect.fromCircle(center: center, radius: maxRadius)),
+    );
+    canvas.drawLine(
+      Offset(center.dx - maxRadius, center.dy),
+      Offset(center.dx + maxRadius, center.dy),
+      crossPaint,
+    );
+    canvas.drawLine(
+      Offset(center.dx, center.dy - maxRadius),
+      Offset(center.dx, center.dy + maxRadius),
+      crossPaint,
+    );
+    canvas.restore();
+
+    // 掃描扇面：透明尾跡跟著亮色掃描線，以動畫角度持續旋轉。
+    const sweepSpan = math.pi * 0.42;
+    final sweepPaint = Paint()
+      ..shader = SweepGradient(
+        center: Alignment.center,
+        startAngle: -sweepSpan,
+        endAngle: 0,
+        colors: [sweepColor.withValues(alpha: 0), sweepColor],
+      ).createShader(Rect.fromCircle(center: center, radius: maxRadius));
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(phase);
+    final sweepPath = Path()
+      ..moveTo(
+        innerRadius * math.cos(-sweepSpan),
+        innerRadius * math.sin(-sweepSpan),
+      )
+      ..arcTo(
+        Rect.fromCircle(center: Offset.zero, radius: maxRadius),
+        -sweepSpan,
+        sweepSpan,
+        false,
+      )
+      ..lineTo(innerRadius, 0)
+      ..arcTo(
+        Rect.fromCircle(center: Offset.zero, radius: innerRadius),
+        0,
+        -sweepSpan,
+        false,
+      )
+      ..close();
+    canvas.drawPath(sweepPath, sweepPaint);
+    final beamPaint = Paint()
+      ..color = signalColor.withValues(alpha: signalColor.a * 0.7)
+      ..strokeWidth = 1.5
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(Offset(innerRadius, 0), Offset(maxRadius, 0), beamPaint);
+    canvas.restore();
+
+    // 三個固定心動訊號在掃描經過時依序亮起。
+    const signals = [
+      (angle: -0.72, radius: 0.9, delay: 0.0, size: 8.0),
+      (angle: 2.52, radius: 0.88, delay: 0.38, size: 7.0),
+      (angle: -2.72, radius: 0.74, delay: 0.7, size: 6.0),
+    ];
+    for (final signal in signals) {
+      final signalCenter =
+          center +
+          Offset(
+            math.cos(signal.angle) * maxRadius * signal.radius,
+            math.sin(signal.angle) * maxRadius * signal.radius,
+          );
+      final pulse =
+          0.5 + 0.5 * math.sin(phase * 2 - signal.delay * 2 * math.pi).abs();
+      _drawHeartSignal(
+        canvas,
+        signalCenter,
+        signal.size * (0.88 + pulse * 0.22),
+        pulse,
+      );
+    }
+  }
+
+  void _drawHeartSignal(
+    Canvas canvas,
+    Offset center,
+    double size,
+    double pulse,
+  ) {
+    final glowPaint = Paint()
+      ..color = signalColor.withValues(alpha: signalColor.a * 0.18 * pulse)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7);
+    canvas.drawCircle(center, size * 1.35, glowPaint);
+
+    final heart = Path()
+      ..moveTo(center.dx, center.dy + size * 0.72)
+      ..cubicTo(
+        center.dx - size * 1.25,
+        center.dy,
+        center.dx - size * 0.72,
+        center.dy - size * 0.88,
+        center.dx,
+        center.dy - size * 0.28,
+      )
+      ..cubicTo(
+        center.dx + size * 0.72,
+        center.dy - size * 0.88,
+        center.dx + size * 1.25,
+        center.dy,
+        center.dx,
+        center.dy + size * 0.72,
+      )
+      ..close();
+    canvas.drawPath(
+      heart,
+      Paint()
+        ..color = signalColor.withValues(
+          alpha: signalColor.a * (0.56 + pulse * 0.44),
+        ),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_RadarSweepPainter old) =>
+      old.progress != progress ||
+      old.ringColor != ringColor ||
+      old.sweepColor != sweepColor ||
+      old.signalColor != signalColor;
 }
