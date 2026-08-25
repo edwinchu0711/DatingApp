@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
@@ -94,6 +95,26 @@ class _MatchingPageState extends State<MatchingPage> {
     await _loadAnalysis();
   }
 
+  /// Open 找阿月配對, defaulting to the AI room the user last chatted in
+  /// (legacy room when they never opened another room or it was deleted).
+  Future<void> _openAiChat() async {
+    String? roomId;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString('last_ai_room_${_userId ?? ''}');
+      if (saved != null && saved.isNotEmpty && _userId != null) {
+        final rooms = await _ayueV3Service.listAiRooms(_userId!);
+        final stillExists = rooms.any(
+          (room) => room['room_id']?.toString() == saved,
+        );
+        if (stillExists) roomId = saved;
+      }
+    } catch (_) {
+      roomId = null;
+    }
+    await _openPage(MatchChatPage(aiRoomId: roomId));
+  }
+
   Route<T> _dreamRoute<T>(Widget page) {
     return PageRouteBuilder<T>(
       pageBuilder: (context, animation, secondaryAnimation) => page,
@@ -132,7 +153,7 @@ class _MatchingPageState extends State<MatchingPage> {
                 icon: Icons.auto_awesome,
                 title: '找阿月配對',
                 subtitle: '聊聊你的此刻',
-                onTap: () => _openPage(const MatchChatPage()),
+                onTap: _openAiChat,
               ),
               const SizedBox(height: 14),
               _buildEntranceCard(
@@ -205,7 +226,7 @@ class _MatchingPageState extends State<MatchingPage> {
                 title: '找阿月配對',
                 subtitle: '聊聊你的此刻',
                 tagText: '即刻對頻',
-                onTap: () => _openPage(const MatchChatPage()),
+                onTap: _openAiChat,
               ),
               const SizedBox(height: 10),
               _buildDriftEntrance(

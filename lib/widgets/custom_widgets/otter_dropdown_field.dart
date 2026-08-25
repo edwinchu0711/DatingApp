@@ -277,6 +277,272 @@ class _OtterDropdownFieldState<T> extends State<OtterDropdownField<T>> {
   }
 }
 
+/// A popup action menu styled for the Otter (Ethereal Drift) design system.
+///
+/// Same visual language as [OtterDropdownField]'s floating card: a rounded
+/// lighter surface, theme outline, clear separators and a check on the active
+/// item. Drop-in replacement for `PopupMenuButton` call sites.
+class OtterActionMenu extends StatefulWidget {
+  final List<OtterActionMenuAction> actions;
+  final String? selectedValue;
+  final IconData icon;
+  final Color? iconColor;
+  final double iconSize;
+  final String? tooltip;
+
+  const OtterActionMenu({
+    super.key,
+    required this.actions,
+    this.selectedValue,
+    this.icon = Icons.more_vert,
+    this.iconColor,
+    this.iconSize = 20,
+    this.tooltip,
+  });
+
+  @override
+  State<OtterActionMenu> createState() => _OtterActionMenuState();
+}
+
+class _OtterActionMenuState extends State<OtterActionMenu> {
+  final GlobalKey _triggerKey = GlobalKey();
+  OverlayEntry? _overlayEntry;
+  bool _isOpen = false;
+
+  void _toggle() {
+    if (_isOpen) {
+      _close();
+    } else {
+      _open();
+    }
+  }
+
+  void _open() {
+    final overlay = Overlay.of(context, rootOverlay: true);
+    final renderBox =
+        _triggerKey.currentContext?.findRenderObject() as RenderBox?;
+    if (renderBox == null) return;
+
+    final triggerOrigin = renderBox.localToGlobal(Offset.zero);
+    final triggerSize = renderBox.size;
+    final triggerBottom = triggerOrigin.dy + triggerSize.height;
+    final tokens = OtterTokens.of(context);
+    final screenPadding = MediaQuery.of(context).padding;
+
+    _overlayEntry = OverlayEntry(
+      builder: (overlayContext) {
+        final mq = MediaQuery.of(overlayContext);
+        final screenWidth = mq.size.width;
+        final screenHeight = mq.size.height;
+
+        final menuWidth = 180.0;
+        // Prefer anchoring to the trigger's right edge, keep it on-screen.
+        var menuLeft = triggerOrigin.dx + triggerSize.width - menuWidth;
+        menuLeft = menuLeft.clamp(16.0, screenWidth - menuWidth - 16.0);
+
+        final gap = 6.0;
+        final spaceBelow = screenHeight - triggerBottom - gap - screenPadding.bottom;
+        final menuMaxHeight = spaceBelow.clamp(80.0, 240.0);
+        final menuTop = triggerBottom + gap;
+
+        return Stack(
+          children: [
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _close,
+              child: const SizedBox.expand(),
+            ),
+            Positioned(
+              left: menuLeft,
+              top: menuTop,
+              width: menuWidth,
+              child: Material(
+                type: MaterialType.transparency,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: menuMaxHeight),
+                  child: _OtterMenuActionCard(
+                    actions: widget.actions,
+                    selectedValue: widget.selectedValue,
+                    tokens: tokens,
+                    onSelect: (value) {
+                      _close();
+                      for (final action in widget.actions) {
+                        if (action.value == value) {
+                          action.onTap?.call();
+                          break;
+                        }
+                      }
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    overlay.insert(_overlayEntry!);
+    setState(() => _isOpen = true);
+  }
+
+  void _close() {
+    _overlayEntry?.remove();
+    _overlayEntry = null;
+    if (mounted) setState(() => _isOpen = false);
+  }
+
+  @override
+  void dispose() {
+    _overlayEntry?.remove();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = OtterTokens.of(context);
+    return IconButton(
+      key: _triggerKey,
+      tooltip: widget.tooltip,
+      onPressed: _toggle,
+      icon: Icon(
+        widget.icon,
+        size: widget.iconSize,
+        color: widget.iconColor ?? tokens.onSurfaceVariant,
+      ),
+    );
+  }
+}
+
+/// One selectable action inside [OtterActionMenu].
+class OtterActionMenuAction {
+  final String value;
+  final String label;
+  final IconData? icon;
+  final bool destructive;
+  final VoidCallback? onTap;
+
+  const OtterActionMenuAction({
+    required this.value,
+    required this.label,
+    this.icon,
+    this.destructive = false,
+    this.onTap,
+  });
+}
+
+class _OtterMenuActionCard extends StatefulWidget {
+  final List<OtterActionMenuAction> actions;
+  final String? selectedValue;
+  final OtterTokens tokens;
+  final ValueChanged<String> onSelect;
+
+  const _OtterMenuActionCard({
+    required this.actions,
+    required this.selectedValue,
+    required this.tokens,
+    required this.onSelect,
+  });
+
+  @override
+  State<_OtterMenuActionCard> createState() => _OtterMenuActionCardState();
+}
+
+class _OtterMenuActionCardState extends State<_OtterMenuActionCard>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+    )..forward();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = widget.tokens;
+    final menuSurface = Color.alphaBlend(
+      t.primary.withValues(alpha: 0.10),
+      t.surfaceContainerHighest,
+    );
+    return FadeTransition(
+      opacity: _controller,
+      child: ScaleTransition(
+        scale: Tween<double>(begin: 0.95, end: 1).animate(
+          CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic),
+        ),
+        alignment: Alignment.topRight,
+        child: Container(
+          decoration: BoxDecoration(
+            color: menuSurface,
+            borderRadius: BorderRadius.circular(kDriftRadiusLg),
+            border: Border.all(color: t.outline, width: 1),
+            boxShadow: [
+              BoxShadow(
+                color: t.warmShadowStrong,
+                blurRadius: 30,
+                offset: const Offset(0, 10),
+              ),
+            ],
+          ),
+          child: ListView.separated(
+            shrinkWrap: true,
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            itemCount: widget.actions.length,
+            separatorBuilder: (context, index) => Divider(
+              height: 1,
+              thickness: 1,
+              color: t.primary.withValues(alpha: 0.45),
+            ),
+            itemBuilder: (context, index) {
+              final action = widget.actions[index];
+              final isSelected = action.value == widget.selectedValue;
+              final color = action.destructive ? t.error : t.onSurface;
+              return PressableScale(
+                onTap: () => widget.onSelect(action.value),
+                pressedScale: 0.98,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  child: Row(
+                    children: [
+                      if (action.icon != null) ...[
+                        Icon(action.icon, size: 16, color: color),
+                        const SizedBox(width: 10),
+                      ],
+                      Expanded(
+                        child: Text(
+                          action.label,
+                          style: TextStyle(
+                            color: color,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (isSelected) ...[
+                        const SizedBox(width: 8),
+                        Icon(Icons.check_rounded, color: t.primary, size: 16),
+                      ],
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// The floating menu card that appears below the field.
 class _OtterDropdownMenu<T> extends StatefulWidget {
   final List<DropdownMenuItem<T>> items;
@@ -321,6 +587,10 @@ class _OtterDropdownMenuState<T> extends State<_OtterDropdownMenu<T>>
   @override
   Widget build(BuildContext context) {
     final t = widget.tokens;
+    final menuSurface = Color.alphaBlend(
+      t.primary.withValues(alpha: 0.10),
+      t.surfaceContainerHighest,
+    );
     return FadeTransition(
       opacity: _controller,
       child: ScaleTransition(
@@ -330,7 +600,7 @@ class _OtterDropdownMenuState<T> extends State<_OtterDropdownMenu<T>>
         alignment: Alignment.topLeft,
         child: Container(
           decoration: BoxDecoration(
-            color: t.surfaceContainerHigh,
+            color: menuSurface,
             borderRadius: BorderRadius.circular(kDriftRadiusLg),
             border: Border.all(color: t.outline, width: 1),
             boxShadow: [
@@ -347,8 +617,8 @@ class _OtterDropdownMenuState<T> extends State<_OtterDropdownMenu<T>>
             itemCount: widget.items.length,
             separatorBuilder: (context, index) => Divider(
               height: 1,
-              thickness: 0.5,
-              color: t.outlineVariant.withValues(alpha: 0.4),
+              thickness: 1,
+              color: t.primary.withValues(alpha: 0.45),
             ),
             itemBuilder: (context, index) {
               final item = widget.items[index];
