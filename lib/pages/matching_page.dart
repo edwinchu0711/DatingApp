@@ -1,6 +1,9 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../services/ai_room_cache.dart';
 import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/matchmaking_api_service.dart';
@@ -9,7 +12,6 @@ import '../widgets/custom_widgets.dart';
 import '../widgets/decline_reason_dialog.dart';
 import 'chat_room_page.dart';
 import 'match_chat_page.dart';
-import 'personality_chat_page.dart';
 
 class MatchingPage extends StatefulWidget {
   const MatchingPage({super.key});
@@ -18,7 +20,9 @@ class MatchingPage extends StatefulWidget {
   State<MatchingPage> createState() => _MatchingPageState();
 }
 
-class _MatchingPageState extends State<MatchingPage> {
+class _MatchingPageState extends State<MatchingPage>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _radarController;
   final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
   final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
@@ -36,11 +40,110 @@ class _MatchingPageState extends State<MatchingPage> {
   Map<String, String> _invitationDisplayNames = {};
   final Set<String> _pendingInvitationActions = {};
   bool _isLoadingAnalysis = true;
+  bool _reduceMotion = false;
+
+  // 「最近消息」：尚未確認的約會訊息（pending_partner 待回覆 / active 待確認）。
+  List<AyuePendingDate> _pendingDates = const [];
+  bool _isLoadingPendingDates = true;
+
+  // 雷達常速/加速持續時間；長按圓盤時切到加速檔。
+  static const Duration _radarDurationNormal = Duration(seconds: 5);
+  static const Duration _radarDurationBoost = Duration(milliseconds: 1200);
+  bool _isRadarBoosted = false;
+
+  // 阿月圓盤按壓視覺狀態；長按放開時以這兩個 key 判斷手指是否仍在按鈕上。
+  final GlobalKey _ayueCircleKey = GlobalKey();
+  final GlobalKey _ayueLabelKey = GlobalKey();
+  bool _ayuePressed = false;
+
+  /// 判斷放開位置是否仍在「找阿月」按鈕（圓盤 + 標籤）範圍內。
+  bool _isInsideAyueButton(Offset globalPosition) {
+    final keys = [_ayueCircleKey, _ayueLabelKey];
+    for (final key in keys) {
+      final box = key.currentContext?.findRenderObject() as RenderBox?;
+      if (box == null) continue;
+      final topLeft = box.localToGlobal(Offset.zero);
+      final bottomRight = box.localToGlobal(
+        Offset(box.size.width, box.size.height),
+      );
+      if (Rect.fromPoints(topLeft, bottomRight)
+          .inflate(10)
+          .contains(globalPosition)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _onAyueTapUp() {
+    // 先觸發縮小→放大的復原動畫，待動畫播完再導航，避免點擊無視覺回饋。
+    if (mounted) setState(() => _ayuePressed = false);
+    Future<void>.delayed(const Duration(milliseconds: 160), () {
+      if (mounted) _openAiChat();
+    });
+  }
+
+  void _onAyueTapCancel() {
+    // 長按接管時不要解除按壓樣貌（避免按鈕在加速瞬間彈回）。
+    if (_isRadarBoosted) return;
+    if (mounted) setState(() => _ayuePressed = false);
+  }
+
+  void _onAyueLongPressEnd(LongPressEndDetails details) {
+    _setRadarBoost(false);
+    final inside = _isInsideAyueButton(details.globalPosition);
+    if (mounted) setState(() => _ayuePressed = false);
+    if (inside) _openAiChat();
+  }
+
+  void _onAyueLongPressCancel() {
+    _setRadarBoost(false);
+    if (mounted) setState(() => _ayuePressed = false);
+  }
 
   @override
   void initState() {
     super.initState();
+    _radarController = AnimationController(
+      vsync: this,
+      duration: _radarDurationNormal,
+    )..repeat();
     _loadAnalysis();
+  }
+
+  /// 切換雷達速度。長按開始時加速，放開時恢復常速。
+  void _setRadarBoost(bool boosted) {
+    if (_reduceMotion) return;
+    final changing = _isRadarBoosted != boosted;
+    _isRadarBoosted = boosted;
+    if (changing) {
+      // 以當前進度為基準無縫切換 duration，避免動畫跳幀。
+      final value = _radarController.value;
+      _radarController
+        ..stop()
+        ..duration = boosted ? _radarDurationBoost : _radarDurationNormal;
+      _radarController.value = value;
+      _radarController.repeat();
+    }
+    // 加速期間保持按壓樣貌，避免按鈕在加速瞬間彈回；解除加速由呼叫端放開。
+    if (boosted && mounted) setState(() => _ayuePressed = true);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduceMotion =
+        MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    if (reduceMotion == _reduceMotion) return;
+
+    _reduceMotion = reduceMotion;
+    if (reduceMotion) {
+      _radarController
+        ..stop()
+        ..value = 0.16;
+    } else if (!_radarController.isAnimating) {
+      _radarController.repeat();
+    }
   }
 
   Future<void> _loadAnalysis() async {
@@ -60,6 +163,13 @@ class _MatchingPageState extends State<MatchingPage> {
           invitation.fromUserName,
         );
       }
+      // 「最近消息」的未確認約會訊息；載入失敗不影響邀請與分析區塊。
+      List<AyuePendingDate> pendingDates = const [];
+      try {
+        pendingDates = await _ayueV3Service.getPendingDates(userId: user.$id);
+      } catch (e) {
+        debugPrint('Failed to load pending dates: $e');
+      }
       if (!mounted) return;
       setState(() {
         _userId = user.$id;
@@ -67,10 +177,15 @@ class _MatchingPageState extends State<MatchingPage> {
         _invitations = invitations;
         _invitationDisplayNames = displayNames;
         _isLoadingAnalysis = false;
+        _pendingDates = pendingDates;
+        _isLoadingPendingDates = false;
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _isLoadingAnalysis = false);
+      setState(() {
+        _isLoadingAnalysis = false;
+        _isLoadingPendingDates = false;
+      });
       _showError(e.toString());
     }
   }
@@ -95,23 +210,35 @@ class _MatchingPageState extends State<MatchingPage> {
     await _loadAnalysis();
   }
 
-  /// Open 找阿月配對, defaulting to the AI room the user last chatted in
-  /// (legacy room when they never opened another room or it was deleted).
+  /// 「找阿月配對」是完整配對與性格探索的固定入口；其他 AI 房仍可在
+  /// 聊天室內切換，但不應取代這個永久 legacy 房。
+  ///
+  /// 進入時優先重開上一次拜訪的聊天室：切換房時 `MatchChatPage` 已把房號
+  /// 寫進 `last_ai_room_<userId>` 快取；先用本地房間快取驗證該房仍然存在
+  /// （避免跳到已刪除的房），再決定要開哪一個。
   Future<void> _openAiChat() async {
-    String? roomId;
+    String? lastRoomId;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final saved = prefs.getString('last_ai_room_${_userId ?? ''}');
-      if (saved != null && saved.isNotEmpty && _userId != null) {
-        final rooms = await _ayueV3Service.listAiRooms(_userId!);
-        final stillExists = rooms.any(
-          (room) => room['room_id']?.toString() == saved,
-        );
-        if (stillExists) roomId = saved;
+      final user = await _authService.getCurrentUser();
+      if (user != null) {
+        final prefs = await SharedPreferences.getInstance();
+        lastRoomId = prefs.getString('last_ai_room_${user.$id}');
+        if (lastRoomId != null && lastRoomId.isNotEmpty) {
+          final cached = await AiRoomCacheService().load(user.$id);
+          final stillExists = (cached ?? const <CachedAiRoom>[]).any(
+            (room) => room.roomId == lastRoomId && !room.isLegacy,
+          );
+          if (!stillExists) lastRoomId = null;
+        }
       }
     } catch (_) {
-      roomId = null;
+      // Best-effort resume; any failure falls back to the legacy room.
+      lastRoomId = null;
     }
+    if (!mounted) return;
+    final roomId = (lastRoomId == null || lastRoomId.isEmpty)
+        ? null
+        : lastRoomId;
     await _openPage(MatchChatPage(aiRoomId: roomId));
   }
 
@@ -155,19 +282,11 @@ class _MatchingPageState extends State<MatchingPage> {
                 subtitle: '聊聊你的此刻',
                 onTap: _openAiChat,
               ),
-              const SizedBox(height: 14),
-              _buildEntranceCard(
-                icon: Icons.psychology_alt_outlined,
-                title: '讓阿月更懂你',
-                subtitle: '慢慢認識你',
-                onTap: () => _openPage(const PersonalityChatPage()),
-              ),
               if (!_isLoadingAnalysis && _invitations.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 _buildInvitationSection(),
               ],
               const SizedBox(height: 28),
-              _buildProfileSummary(),
               if (!_isLoadingAnalysis &&
                   _analysis.optimizationItems.isNotEmpty) ...[
                 const SizedBox(height: 18),
@@ -180,220 +299,563 @@ class _MatchingPageState extends State<MatchingPage> {
     );
   }
 
-  // Ethereal Drift 1:1 layout (Discover mockup): full-bleed background with
-  // floating glass header, bottom gradient overlay, two entrance cards stacked
-  // as glass chips, and profile summary card.
+  // 夜航圓月版面：移除「心動對頻」標題，上方內容置中，中央以大圓盤包住
+  // 阿月圖，圓緣下方貼「找阿月」標籤，再以「找阿月配對」按鈕進入 AI 聊天。
+  // 背景疊一層以圖為中心的動態雷達環，呼應「對頻」意象。
   Widget _buildDrift(BuildContext context) {
+    final tokens = OtterTokens.of(context);
+    final isDark = tokens.isDark;
+    final tertiary = DreamyColors.tertiary(context);
+    final radarSignal = isDark
+        ? DreamyColors.tertiaryFixedDim(context)
+        : tertiary;
+
     return Scaffold(
       backgroundColor: Colors.transparent,
       extendBodyBehindAppBar: true,
       body: DreamyBackground(
         child: SafeArea(
           bottom: false,
-          child: ListView(
-            physics: const ClampingScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(
-              kDriftContainerPaddingMobile,
-              16,
-              kDriftContainerPaddingMobile,
-              108,
-            ),
-            children: [
-              // Floating glass header (centered without bell button).
-              Center(
-                child: ShaderMask(
-                  shaderCallback: (bounds) => LinearGradient(
-                    colors: [
-                      DreamyColors.brand(context),
-                      DreamyColors.tertiary(context),
-                    ],
-                  ).createShader(bounds),
-                  child: const Text(
-                    '心動對頻',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.5,
-                    ),
-                  ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // 以可用高度對基準高度的比例縮放間距與最近消息高度，
+              // 讓大小螢幕的節奏與比例一致。基準 800（典型手機可視高度）。
+              final scale = (constraints.maxHeight / 800).clamp(0.8, 1.4);
+              // 間距隨螢幕線性成長，但封頂避免極大螢幕過寬。
+              final topPad = 36 * scale;
+              final heroGap = 54 * scale;
+              final sectionGap = (42 * scale).clamp(42.0, 70.0);
+              final optimGap = (30 * scale).clamp(30.0, 47.0);
+              // 最近消息固定貼底，與導覽列保留一段空隙（不碰導覽列）。
+              final navBarClear = 60.0 + 10.0 +
+                  MediaQuery.of(context).padding.bottom + 18 * scale;
+
+              return Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: kDriftContainerPaddingMobile,
                 ),
-              ),
-              const SizedBox(height: 16),
-              _buildOtterHeroBanner(),
-              const SizedBox(height: 14),
-              _buildDriftEntrance(
-                title: '找阿月配對',
-                subtitle: '聊聊你的此刻',
-                tagText: '即刻對頻',
-                onTap: _openAiChat,
-              ),
-              const SizedBox(height: 10),
-              _buildDriftEntrance(
-                title: '讓阿月更懂你',
-                subtitle: '慢慢認識你的特質',
-                tagText: '深度剖析',
-                onTap: () => _openPage(const PersonalityChatPage()),
-              ),
-              if (!_isLoadingAnalysis && _invitations.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                _buildDriftInvitations(),
-              ],
-              const SizedBox(height: 16),
-              _buildDriftProfileSummary(),
-              if (!_isLoadingAnalysis &&
-                  _analysis.optimizationItems.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                _buildDriftOptimization(),
-              ],
-            ],
+                child: Column(
+                  children: [
+                    // 上方內容（hero + 邀請 + 優化）：內容自然排列，
+                    // 多餘空間由 Spacer 吸收（集中於此處與最近消息之間），
+                    // 內容過長時可捲動，避免撐破版面。
+                    Expanded(
+                      child: ListView(
+                        physics: const ClampingScrollPhysics(),
+                        padding: EdgeInsets.only(top: topPad),
+                        shrinkWrap: true,
+                        children: [
+                          _buildAyueHero(
+                            context,
+                            tokens,
+                            isDark,
+                            tertiary,
+                            radarSignal,
+                            heroGap: heroGap,
+                            titleGap: 8 * scale,
+                          ),
+                          if (!_isLoadingAnalysis &&
+                              _invitations.isNotEmpty) ...[
+                            SizedBox(height: sectionGap),
+                            _buildDriftInvitations(),
+                          ],
+                          if (!_isLoadingAnalysis &&
+                              _analysis.optimizationItems.isNotEmpty) ...[
+                            SizedBox(height: optimGap),
+                            _buildDriftOptimization(),
+                          ],
+                        ],
+                      ),
+                    ),
+                    // 最近消息固定貼底（導覽列上方），高度隨內容與螢幕縮放。
+                    _buildDriftRecentMessages(
+                      scale: scale,
+                      navBarClear: navBarClear,
+                      totalHeight: constraints.maxHeight,
+                    ),
+                    SizedBox(height: navBarClear),
+                  ],
+                ),
+              );
+            },
           ),
         ),
       ),
     );
   }
 
-  Widget _buildOtterHeroBanner() {
-    final tokens = OtterTokens.of(context);
-    return DriftCard(
-      radius: kDriftRadiusLg,
-      padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: tokens.tertiaryContainer.withValues(alpha: 0.8),
-                    borderRadius: BorderRadius.circular(kDriftRadiusFull),
-                  ),
-                  child: Text(
-                    '🦦 阿月 AI 陪伴中',
-                    style: TextStyle(
-                      color: tokens.onTertiaryContainer,
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.3,
+  // 上方置中內容 + 中央大圓盤（阿月圖）+ 背景動態雷達環。
+  Widget _buildAyueHero(
+    BuildContext context,
+    OtterTokens tokens,
+    bool isDark,
+    Color tertiary,
+    Color radarSignal, {
+    required double heroGap,
+    required double titleGap,
+  }) {
+    return Column(
+      children: [
+        Text(
+          '探索專屬於你的心動脈絡',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: DreamyColors.textPrimaryColor(context),
+            fontSize: 20,
+            fontWeight: FontWeight.w800,
+            height: 1.3,
+            letterSpacing: 0.4,
+          ),
+        ),
+        SizedBox(height: titleGap),
+        Text(
+          '暢聊近況或深度解構，阿月隨時為你尋找靈魂對頻對象。',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: DreamyColors.textSubColor(context),
+            fontSize: 12.5,
+            fontWeight: FontWeight.w400,
+            height: 1.5,
+          ),
+        ),
+        SizedBox(height: heroGap),
+        // 中央大圓盤：背景動態雷達 + 圓盤包阿月圖與「找阿月」標籤一體點擊。
+        // 長按圓盤時雷達加速掃描；放開時若手指仍在按鈕上則進入配對聊天室，
+        // 若滑出範圍則僅恢復動畫。
+        SizedBox(
+          key: const Key('matching_radar'),
+          width: 268,
+          height: 288,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              // 雷達掃描：以圓盤為中心持續繞圈
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: RepaintBoundary(
+                    child: CustomPaint(
+                      painter: _RadarSweepPainter(
+                        progress: _radarController,
+                        ringColor: tertiary.withValues(
+                          alpha: isDark ? 0.3 : 0.34,
+                        ),
+                        sweepColor: tertiary.withValues(
+                          alpha: isDark ? 0.3 : 0.25,
+                        ),
+                        signalColor: radarSignal.withValues(
+                          alpha: isDark ? 0.95 : 0.9,
+                        ),
+                      ),
                     ),
                   ),
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  '探索專屬於你的心動脈絡',
-                  style: TextStyle(
-                    color: DreamyColors.textPrimaryColor(context),
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                    height: 1.25,
+              ),
+              // 圓盤 + 找阿月標籤一體：點擊進入配對聊天室、長按加速雷達。
+              // 按壓縮放由本頁面直接管理，避免長按被 PressableScale 內部手勢解除。
+              Semantics(
+                button: true,
+                label: '找阿月配對',
+                hint: '開啟阿月聊天室，探索同頻對象；長按可加速雷達掃描',
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTapDown: (_) {
+                    if (mounted) setState(() => _ayuePressed = true);
+                  },
+                  onTapUp: (_) => _onAyueTapUp(),
+                  onTapCancel: _onAyueTapCancel,
+                  onLongPressStart: (_) => _setRadarBoost(true),
+                  onLongPressEnd: _onAyueLongPressEnd,
+                  onLongPressCancel: _onAyueLongPressCancel,
+                  child: AnimatedScale(
+                    scale: _ayuePressed ? 0.92 : 1,
+                    duration: const Duration(milliseconds: 150),
+                    curve: Curves.easeOut,
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        // 圓盤本體（阿月圖）
+                        Container(
+                          key: _ayueCircleKey,
+                          width: 176,
+                          height: 176,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: RadialGradient(
+                              center: const Alignment(-0.36, -0.32),
+                              colors: isDark
+                                  ? [
+                                      const Color(0xFF3A4256),
+                                      const Color(0xFF10141F),
+                                    ]
+                                  : [
+                                      const Color(0xFFFFFDFA),
+                                      const Color(0xFFFFF1E4),
+                                    ],
+                            ),
+                            border: Border.all(
+                              color: tertiary.withValues(alpha: 0.5),
+                              width: 2,
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: tertiary.withValues(alpha: 0.32),
+                                blurRadius: 34,
+                                offset: const Offset(0, 14),
+                              ),
+                            ],
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Image.asset(
+                              kOtterMascot2Asset,
+                              fit: BoxFit.contain,
+                            ),
+                          ),
+                        ),
+                        // 找阿月 標籤：貼在圓緣下方，與圓盤一體點擊，
+                        // 文字放大並強化玻璃感。
+                        Positioned(
+                          bottom: 4,
+                          child: Container(
+                            key: _ayueLabelKey,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 22,
+                              vertical: 9,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius:
+                                  BorderRadius.circular(kDriftRadiusFull),
+                              color: tokens.surfaceContainerHighest.withValues(
+                                alpha: isDark ? 0.55 : 0.7,
+                              ),
+                              border: Border.all(
+                                color: tertiary.withValues(alpha: 0.35),
+                                width: 1,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: tertiary.withValues(alpha: 0.2),
+                                  blurRadius: 14,
+                                  offset: const Offset(0, 6),
+                                ),
+                              ],
+                            ),
+                            child: Text(
+                              '找 阿 月',
+                              style: TextStyle(
+                                color: DreamyColors.textPrimaryColor(context),
+                                fontSize: 16.5,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 3,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-                const SizedBox(height: 3),
-                Text(
-                  '暢聊近況或深度解構，阿月隨時為你尋找靈魂對頻對象。',
-                  style: TextStyle(
-                    color: DreamyColors.textSubColor(context),
-                    fontSize: 12,
-                    fontWeight: FontWeight.w400,
-                    height: 1.3,
-                  ),
-                ),
-              ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  // 最近消息：尚未確認的約會訊息（pending_partner 待回覆 / active 待確認）。
+  // 只顯示約會相關、需使用者動作的訊息；純聊天室不在此顯示。
+  // 固定貼底（導覽列上方），不向上對齊；高度隨內容與螢幕縮放，內部可獨立滑動。
+  Widget _buildDriftRecentMessages({
+    required double scale,
+    required double navBarClear,
+    required double totalHeight,
+  }) {
+    final showLoading = _isLoadingPendingDates;
+    final hasDates = !showLoading && _pendingDates.isNotEmpty;
+    final showEmpty = !showLoading && !hasDates;
+
+    // 高度隨螢幕高度線性成長：取總高的一個比例，扣除導覽列與標題列，
+    // 並依資料筆數伸縮；上下限確保最小可視與不超出可用空間。
+    final heightForScreen = (totalHeight - navBarClear - 60.0) * 0.55;
+    final maxHeight = heightForScreen.clamp(150.0, 460.0 * scale);
+    final double cardHeight = hasDates
+        ? (_pendingDates.length * 92.0)
+            .clamp(150.0, maxHeight)
+            .toDouble()
+        : (160.0 * scale).clamp(130.0, maxHeight);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '最近消息',
+          style: TextStyle(
+            color: DreamyColors.textSubColor(context),
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.05,
+          ),
+        ),
+        SizedBox(height: kDriftStackGapSm * scale),
+        SizedBox(
+          height: cardHeight,
+          child: DriftCard(
+            radius: kDriftRadiusLg,
+            padding: const EdgeInsets.symmetric(
+              horizontal: 10,
+              vertical: 8,
             ),
+            child: showLoading
+                ? const Center(
+                    child: TypingIndicator(label: '正在讀取最近消息'),
+                  )
+                : showEmpty
+                ? _buildRecentEmpty()
+                : ListView.separated(
+                    padding: EdgeInsets.zero,
+                    physics: const ClampingScrollPhysics(),
+                    itemCount: _pendingDates.length,
+                    separatorBuilder: (context, index) => Divider(
+                      height: 1,
+                      thickness: 1,
+                      color: DreamyColors.surface2(context)
+                          .withValues(alpha: 0.5),
+                    ),
+                    itemBuilder: (context, index) =>
+                        _buildPendingDateCard(_pendingDates[index]),
+                  ),
           ),
-          const SizedBox(width: 8),
-          SizedBox(
-            height: 82,
-            child: Image.asset(kOtterMascot2Asset, fit: BoxFit.contain),
-          ),
-        ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRecentEmpty() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.event_available_outlined,
+              size: 32,
+              color: DreamyColors.textSubColor(context).withValues(alpha: 0.5),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '還沒有新消息',
+              style: TextStyle(
+                color: DreamyColors.textSubColor(context),
+                fontSize: 13.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildDriftEntrance({
-    required String title,
-    required String subtitle,
-    required String tagText,
-    required VoidCallback onTap,
-  }) {
-    return PressableScale(
-      onTap: onTap,
-      pressedScale: 0.97,
-      child: DriftCard(
-        radius: kDriftRadiusLg,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+  Widget _buildPendingDateCard(AyuePendingDate date) {
+    final tokens = OtterTokens.of(context);
+    final isDark = tokens.isDark;
+    final tertiary = DreamyColors.tertiary(context);
+    final form = date.form;
+    final activity = (form['activity']?.toString() ?? '').isNotEmpty
+        ? form['activity'].toString()
+        : (form['title']?.toString().isNotEmpty == true
+              ? form['title'].toString()
+              : '約會邀請');
+    final dateText = form['date']?.toString() ?? '';
+    final startTime = form['start_time']?.toString() ?? '';
+    final endTime = form['end_time']?.toString() ?? '';
+    final location = form['location']?.toString() ?? '';
+    final isInvite = date.needsInviteResponse;
+    final statusLabel = isInvite ? '等待回覆' : '待你確認';
+    final statusColor = isInvite
+        ? DreamyColors.brand(context)
+        : tertiary;
+
+    return InkWell(
+      onTap: () => _openDateChat(date),
+      borderRadius: BorderRadius.circular(kDriftRadiusDefault),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SizedBox(
-              width: 38,
-              height: 38,
-              child: Image.asset(kOtterMascot1Asset, fit: BoxFit.contain),
+            // 左側日期徽章
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: statusColor.withValues(alpha: isDark ? 0.22 : 0.16),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: statusColor.withValues(alpha: 0.45),
+                  width: 1,
+                ),
+              ),
+              child: Icon(
+                isInvite
+                    ? Icons.mark_email_unread_outlined
+                    : Icons.event_outlined,
+                color: statusColor,
+                size: 22,
+              ),
             ),
             const SizedBox(width: 12),
+            // 中間內容
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
-                      Text(
-                        title,
-                        style: TextStyle(
-                          color: DreamyColors.textPrimaryColor(context),
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          height: 1.2,
+                      Expanded(
+                        child: Text(
+                          activity,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: DreamyColors.textPrimaryColor(context),
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 2,
+                          horizontal: 8,
+                          vertical: 3,
                         ),
                         decoration: BoxDecoration(
-                          color: DreamyColors.brand(
-                            context,
-                          ).withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(6),
+                          color: statusColor.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(
+                            kDriftRadiusFull,
+                          ),
                         ),
                         child: Text(
-                          tagText,
+                          statusLabel,
                           style: TextStyle(
-                            color: DreamyColors.brand(context),
-                            fontSize: 9.5,
+                            color: statusColor,
+                            fontSize: 10.5,
                             fontWeight: FontWeight.w700,
+                            letterSpacing: 0.2,
                           ),
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 4),
                   Text(
-                    subtitle,
+                    '與 ${date.otherName} 的約會',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: DreamyColors.textSubColor(context),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w400,
-                      height: 1.25,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
+                  if (dateText.isNotEmpty || location.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        if (dateText.isNotEmpty) ...[
+                          Icon(
+                            Icons.calendar_today_outlined,
+                            size: 13,
+                            color: DreamyColors.textSubColor(context)
+                                .withValues(alpha: 0.8),
+                          ),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              '$dateText'
+                              '${startTime.isNotEmpty ? '  $startTime' : ''}'
+                              '${endTime.isNotEmpty ? '–$endTime' : ''}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: DreamyColors.textSubColor(context),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (dateText.isNotEmpty && location.isNotEmpty)
+                          const SizedBox(width: 10),
+                        if (location.isNotEmpty) ...[
+                          Icon(
+                            Icons.place_outlined,
+                            size: 13,
+                            color: DreamyColors.textSubColor(context)
+                                .withValues(alpha: 0.8),
+                          ),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              location,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: DreamyColors.textSubColor(context),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),
+            const SizedBox(width: 6),
             Icon(
-              Icons.arrow_forward_rounded,
-              color: DreamyColors.brand(context),
-              size: 18,
+              Icons.chevron_right_rounded,
+              color: tertiary.withValues(alpha: isDark ? 0.7 : 0.6),
+              size: 20,
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// 點擊約會訊息 → 進入與對方的聊天室（約會協調卡片所在位置）。
+  Future<void> _openDateChat(AyuePendingDate date) async {
+    final currentUserId = _userId;
+    if (currentUserId == null) return;
+
+    var otherName = date.otherName.trim().isNotEmpty
+        ? date.otherName.trim()
+        : date.otherId;
+    String? photoId;
+    try {
+      final profile = await _authService.getUserProfile(date.otherId);
+      final profileName = profile.data['name']?.toString().trim();
+      final profilePhotoId = profile.data['photo_id']?.toString().trim();
+      if (profileName != null && profileName.isNotEmpty) otherName = profileName;
+      if (profilePhotoId != null && profilePhotoId.isNotEmpty) {
+        photoId = profilePhotoId;
+      }
+    } catch (_) {
+      // Seed users can live only in the matching backend.
+    }
+
+    if (!mounted) return;
+    await _openPage(
+      ChatRoomPage(
+        currentUserId: currentUserId,
+        otherUserId: date.otherId,
+        otherUserName: otherName,
+        otherUserPhotoId: photoId,
       ),
     );
   }
@@ -510,105 +972,6 @@ class _MatchingPageState extends State<MatchingPage> {
                   Icons.chevron_right_rounded,
                   color: DreamyColors.brand(context),
                 ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildDriftProfileSummary() {
-    final activeSummary = _activeAnalysisSummary;
-    final tags = _keywordsFromText(activeSummary).take(8).toList();
-
-    return DriftCard(
-      radius: kDriftRadiusLg,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 7,
-                  vertical: 2.5,
-                ),
-                decoration: BoxDecoration(
-                  color: DreamyColors.primaryContainer(context),
-                  borderRadius: BorderRadius.circular(kDriftRadiusFull),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.bubble_chart,
-                      size: 9,
-                      color: DreamyColors.onPrimaryContainer(context),
-                    ),
-                    const SizedBox(width: 3),
-                    Text(
-                      'AI PROFILE',
-                      style: TextStyle(
-                        color: DreamyColors.onPrimaryContainer(context),
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.3,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const Spacer(),
-              if (_isLoadingAnalysis)
-                const AppLoadingIndicator(size: 20, showQuotes: false),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text(
-            '我們對你的了解',
-            style: TextStyle(
-              color: DreamyColors.textPrimaryColor(context),
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            _analysis.currentContext.isEmpty
-                ? 'AI 還在讀懂你最近的狀態。'
-                : _analysis.currentContext,
-            style: TextStyle(
-              color: DreamyColors.textSubColor(context),
-              fontSize: 13,
-              fontWeight: FontWeight.w400,
-              height: 1.35,
-            ),
-          ),
-          if (_analysis.profileMemories.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: _analysis.profileMemories
-                  .take(8)
-                  .map((memory) => DriftInterestChip(_memoryTagLabel(memory)))
-                  .toList(),
-            ),
-          ],
-          const SizedBox(height: 10),
-          if (tags.isEmpty)
-            Text(
-              activeSummary.isEmpty ? '再聊幾句，這裡會長出更準的個性線索。' : activeSummary,
-              style: TextStyle(
-                color: DreamyColors.textSubColor(context),
-                fontSize: 13,
-              ),
-            )
-          else
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: tags.map((tag) => DriftInterestChip('#$tag')).toList(),
-            ),
         ],
       ),
     );
@@ -988,61 +1351,6 @@ class _MatchingPageState extends State<MatchingPage> {
     if (mounted) await _loadAnalysis();
   }
 
-  Widget _buildProfileSummary() {
-    final activeSummary = _activeAnalysisSummary;
-    final tags = _keywordsFromText(activeSummary).take(8).toList();
-
-    return GlassCard(
-      radius: 28,
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const VibeTag('AI Profile', icon: Icons.bubble_chart),
-              const Spacer(),
-              if (_isLoadingAnalysis)
-                const AppLoadingIndicator(size: 20, showQuotes: false),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text('我們對你的了解', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 6),
-          Text(
-            _analysis.currentContext.isEmpty
-                ? 'AI 還在讀懂你最近的狀態。'
-                : _analysis.currentContext,
-            style: Theme.of(context).textTheme.bodyMedium,
-          ),
-          if (_analysis.profileMemories.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: _analysis.profileMemories
-                  .take(8)
-                  .map((memory) => VibeTag(_memoryTagLabel(memory)))
-                  .toList(),
-            ),
-          ],
-          const SizedBox(height: 10),
-          if (tags.isEmpty)
-            Text(
-              activeSummary.isEmpty ? '再聊幾句，這裡會長出更準的個性線索。' : activeSummary,
-              style: Theme.of(context).textTheme.bodyMedium,
-            )
-          else
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: tags.map((tag) => VibeTag('#$tag')).toList(),
-            ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildOptimizationSection() {
     if (_isLoadingAnalysis) {
       return const GlassCard(
@@ -1088,69 +1396,6 @@ class _MatchingPageState extends State<MatchingPage> {
     );
   }
 
-  String _memoryTagLabel(ProfileMemoryItem memory) {
-    final label = memory.label.trim();
-    switch (memory.stance) {
-      case 'dislike':
-        return '不喜歡 $label';
-      case 'avoid':
-        return '避開 $label';
-      case 'require':
-        return '需要 $label';
-      default:
-        return label;
-    }
-  }
-
-  List<String> _keywordsFromText(String text) {
-    if (text.trim().isEmpty || text.contains('AI 還在學習')) return const [];
-    final source = text.toLowerCase();
-    final found = <String>[];
-
-    void addTag(String raw) {
-      final tag = _normalizeTag(raw);
-      if (tag.length >= 2 && tag.length <= 10 && !found.contains(tag)) {
-        found.add(tag);
-      }
-    }
-
-    const vibeRules = <String, List<String>>{
-      '愛自由': ['自由', '自主', '獨立', '空間', '不受拘束'],
-      '喜歡新鮮感': ['新鮮', '探索', '冒險', '好奇', '體驗', '旅行', '嘗試', '變化'],
-      '很有行動力': ['行動', '主動', '果斷', '執行', '效率', '衝勁'],
-      '有自己的節奏': ['節奏', '慢熟', '安穩', '穩定', '舒服', '自在'],
-      '重視安全感': ['安全感', '信任', '承諾', '可靠', '陪伴'],
-      '願意照顧人': ['照顧', '溫柔', '同理', '傾聽', '體貼', '關心'],
-      '腦袋很清楚': ['理性', '邏輯', '分析', '冷靜', '規劃', '目標'],
-      '跟著感覺走': ['感性', '浪漫', '直覺', '情緒', '感覺'],
-      '對人很熱情': ['外向', '開朗', '活潑', '社交', '熱情'],
-      '需要一點安靜': ['內向', '獨處', '安靜', '低調'],
-      '對自己有要求': ['自律', '完美', '專注', '嚴謹', '責任', '成就'],
-      '喜歡一起成長': ['成長', '學習', '未來', '進步', '目標感'],
-      '容易快樂': ['快樂', '樂觀', '開心', '幽默'],
-      '生活感很強': ['生活', '日常', '吃飯', '散步', '分享'],
-      '想要好好聊': ['溝通', '聊天', '表達', '真誠', '誠實'],
-    };
-
-    for (final entry in vibeRules.entries) {
-      if (entry.value.any(source.contains)) {
-        addTag(entry.key);
-      }
-    }
-
-    return found.take(8).toList();
-  }
-
-  String _normalizeTag(String tag) {
-    return tag.replaceAll(RegExp(r'[#\s,，。]+'), '').trim();
-  }
-
-  String get _activeAnalysisSummary {
-    final deep = _analysis.deepProfileSummary;
-    if (deep.isNotEmpty && !deep.contains('AI 還在學習')) return deep;
-    return _analysis.personalitySummary;
-  }
-
   void _showError(String message) {
     ScaffoldMessenger.of(
       context,
@@ -1159,8 +1404,175 @@ class _MatchingPageState extends State<MatchingPage> {
 
   @override
   void dispose() {
+    _radarController.dispose();
     _matchmakingService.dispose();
     _ayueV3Service.dispose();
     super.dispose();
   }
+}
+
+/// 以畫布中心為圓心、持續旋轉的雷達掃描背景。
+///
+/// 畫三圈同心環 + 一道從圓心向外的掃描扇面，扇面隨 [progress] 動畫旋轉，
+/// 疊在阿月圓盤後方，呼應「對頻」意象。中心留空讓圓盤蓋住。
+class _RadarSweepPainter extends CustomPainter {
+  final Animation<double> progress;
+  final Color ringColor;
+  final Color sweepColor;
+  final Color signalColor;
+
+  _RadarSweepPainter({
+    required this.progress,
+    required this.ringColor,
+    required this.sweepColor,
+    required this.signalColor,
+  }) : super(repaint: progress);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final maxRadius = math.min(size.width, size.height) / 2 - 4;
+    final innerRadius = maxRadius * 0.68;
+    final phase = progress.value * 2 * math.pi;
+
+    // 三圈同心環會以錯開的節奏微微呼吸，避免畫面顯得機械。
+    final ringPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    final radii = [maxRadius, maxRadius * 0.82, maxRadius * 0.68];
+    for (var index = 0; index < radii.length; index++) {
+      final pulse = 0.72 + 0.28 * math.sin(phase - index * 0.85).abs();
+      ringPaint.color = ringColor.withValues(alpha: ringColor.a * pulse);
+      final r = radii[index];
+      canvas.drawCircle(center, r, ringPaint);
+    }
+
+    // 十字基準線限制在雷達圓內，中心區域由阿月圓盤遮住。
+    final crossPaint = Paint()
+      ..color = ringColor.withValues(alpha: ringColor.a * 0.52)
+      ..strokeWidth = 0.8;
+    canvas.save();
+    canvas.clipPath(
+      Path()..addOval(Rect.fromCircle(center: center, radius: maxRadius)),
+    );
+    canvas.drawLine(
+      Offset(center.dx - maxRadius, center.dy),
+      Offset(center.dx + maxRadius, center.dy),
+      crossPaint,
+    );
+    canvas.drawLine(
+      Offset(center.dx, center.dy - maxRadius),
+      Offset(center.dx, center.dy + maxRadius),
+      crossPaint,
+    );
+    canvas.restore();
+
+    // 掃描扇面：透明尾跡跟著亮色掃描線，以動畫角度持續旋轉。
+    const sweepSpan = math.pi * 0.42;
+    final sweepPaint = Paint()
+      ..shader = SweepGradient(
+        center: Alignment.center,
+        startAngle: -sweepSpan,
+        endAngle: 0,
+        colors: [sweepColor.withValues(alpha: 0), sweepColor],
+      ).createShader(Rect.fromCircle(center: center, radius: maxRadius));
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(phase);
+    final sweepPath = Path()
+      ..moveTo(
+        innerRadius * math.cos(-sweepSpan),
+        innerRadius * math.sin(-sweepSpan),
+      )
+      ..arcTo(
+        Rect.fromCircle(center: Offset.zero, radius: maxRadius),
+        -sweepSpan,
+        sweepSpan,
+        false,
+      )
+      ..lineTo(innerRadius, 0)
+      ..arcTo(
+        Rect.fromCircle(center: Offset.zero, radius: innerRadius),
+        0,
+        -sweepSpan,
+        false,
+      )
+      ..close();
+    canvas.drawPath(sweepPath, sweepPaint);
+    final beamPaint = Paint()
+      ..color = signalColor.withValues(alpha: signalColor.a * 0.7)
+      ..strokeWidth = 1.5
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(Offset(innerRadius, 0), Offset(maxRadius, 0), beamPaint);
+    canvas.restore();
+
+    // 三個固定心動訊號在掃描經過時依序亮起。
+    const signals = [
+      (angle: -0.72, radius: 0.9, delay: 0.0, size: 8.0),
+      (angle: 2.52, radius: 0.88, delay: 0.38, size: 7.0),
+      (angle: -2.72, radius: 0.74, delay: 0.7, size: 6.0),
+    ];
+    for (final signal in signals) {
+      final signalCenter =
+          center +
+          Offset(
+            math.cos(signal.angle) * maxRadius * signal.radius,
+            math.sin(signal.angle) * maxRadius * signal.radius,
+          );
+      final pulse =
+          0.5 + 0.5 * math.sin(phase * 2 - signal.delay * 2 * math.pi).abs();
+      _drawHeartSignal(
+        canvas,
+        signalCenter,
+        signal.size * (0.88 + pulse * 0.22),
+        pulse,
+      );
+    }
+  }
+
+  void _drawHeartSignal(
+    Canvas canvas,
+    Offset center,
+    double size,
+    double pulse,
+  ) {
+    final glowPaint = Paint()
+      ..color = signalColor.withValues(alpha: signalColor.a * 0.18 * pulse)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7);
+    canvas.drawCircle(center, size * 1.35, glowPaint);
+
+    final heart = Path()
+      ..moveTo(center.dx, center.dy + size * 0.72)
+      ..cubicTo(
+        center.dx - size * 1.25,
+        center.dy,
+        center.dx - size * 0.72,
+        center.dy - size * 0.88,
+        center.dx,
+        center.dy - size * 0.28,
+      )
+      ..cubicTo(
+        center.dx + size * 0.72,
+        center.dy - size * 0.88,
+        center.dx + size * 1.25,
+        center.dy,
+        center.dx,
+        center.dy + size * 0.72,
+      )
+      ..close();
+    canvas.drawPath(
+      heart,
+      Paint()
+        ..color = signalColor.withValues(
+          alpha: signalColor.a * (0.56 + pulse * 0.44),
+        ),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_RadarSweepPainter old) =>
+      old.progress != progress ||
+      old.ringColor != ringColor ||
+      old.sweepColor != sweepColor ||
+      old.signalColor != signalColor;
 }

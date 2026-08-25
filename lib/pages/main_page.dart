@@ -81,7 +81,16 @@ class _MainPageState extends State<MainPage> {
       body: Stack(
         children: [
           Positioned.fill(
-            child: IndexedStack(index: _selectedIndex, children: _pages),
+            child: IndexedStack(
+              index: _selectedIndex,
+              children: List.generate(
+                _pages.length,
+                (index) => TickerMode(
+                  enabled: index == _selectedIndex,
+                  child: _pages[index],
+                ),
+              ),
+            ),
           ),
           Positioned(
             left: 0,
