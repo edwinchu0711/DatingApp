@@ -309,17 +309,11 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
         return AlertDialog(
           title: const Text(
             '你的第一版個性分析完成了',
-            style: TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.bold,
-            ),
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
           ),
           content: const Text(
             'AI 已經抓到你的基本偏好。你可以繼續聊深一點，或先回到配對頁看看。',
-            style: TextStyle(
-              fontSize: 14,
-              height: 1.4,
-            ),
+            style: TextStyle(fontSize: 14, height: 1.4),
           ),
           actions: [
             TextButton(
@@ -417,9 +411,9 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
 
     final headerContent = Container(
       decoration: BoxDecoration(
-        color: DreamyColors.chatHeaderBackground(context).withValues(
-          alpha: kIsWeb ? 0.96 : 0.88,
-        ),
+        color: DreamyColors.chatHeaderBackground(
+          context,
+        ).withValues(alpha: kIsWeb ? 0.96 : 0.88),
         border: Border(
           bottom: BorderSide(
             color: DreamyColors.chatBarBorder(context),
@@ -458,9 +452,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
                     children: [
                       Text(
                         title,
-                        style: Theme.of(
-                          context,
-                        ).textTheme.titleMedium,
+                        style: Theme.of(context).textTheme.titleMedium,
                       ),
                       Text(
                         '像懂你的朋友，不像問卷',
@@ -513,7 +505,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
           imageOpacity: 0.12,
           child: Column(
             children: [
-              SizedBox(height: totalHeaderHeight + 8),
+              SizedBox(height: totalHeaderHeight),
               if (widget.forceOnboarding)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -574,15 +566,13 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
         strokeWidth: 1.0,
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(radius),
-        ),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(radius)),
         child: Container(
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
           decoration: BoxDecoration(
-            color: DreamyColors.chatInputBackground(context).withValues(
-              alpha: 0.96,
-            ),
+            color: DreamyColors.chatInputBackground(
+              context,
+            ).withValues(alpha: 0.96),
             boxShadow: [
               BoxShadow(
                 color: DreamyColors.isLight(context)
@@ -594,78 +584,78 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
             ],
           ),
           child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (_chatState == 'big_five' &&
-                  !_isComplete &&
-                  _answerTemplates.isNotEmpty) ...[
-                Text(
-                  '常見回答',
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    color: DreamyColors.textSubColor(context),
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (_chatState == 'big_five' &&
+                    !_isComplete &&
+                    _answerTemplates.isNotEmpty) ...[
+                  Text(
+                    '常見回答',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: DreamyColors.textSubColor(context),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 6),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: _answerTemplates
-                        .map(
-                          (template) => Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: OutlinedButton(
-                              onPressed: _isSending
-                                  ? null
-                                  : () => _sendPersonalityMessage(
-                                      overrideText: template,
-                                    ),
-                              child: Text(template),
+                  const SizedBox(height: 6),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: _answerTemplates
+                          .map(
+                            (template) => Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: OutlinedButton(
+                                onPressed: _isSending
+                                    ? null
+                                    : () => _sendPersonalityMessage(
+                                        overrideText: template,
+                                      ),
+                                child: Text(template),
+                              ),
                             ),
-                          ),
-                        )
-                        .toList(),
-                  ),
-                ),
-                const SizedBox(height: 8),
-              ],
-              Row(
-                children: [
-                  Expanded(
-                    child: SystemInputField(
-                      controller: _controller,
-                      enabled: !_isLoading && !_isSending,
-                      onSubmitted: (_) => _sendCurrentMessage(),
-                      minLines: 1,
-                      maxLines: 5,
-                      hint: '慢慢說，我在聽...',
-                      fontSize: isDrift ? 15 : 16,
+                          )
+                          .toList(),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  GlowButton(
-                    onPressed: _isSending ? null : _sendCurrentMessage,
-                    height: isDrift ? 38 : 48,
-                    radius: isDrift ? 18 : 24,
-                    padding: EdgeInsets.symmetric(
-                      horizontal: isDrift ? 10 : 14,
-                    ),
-                    child: Icon(
-                      Icons.send_rounded,
-                      size: isDrift ? 18 : 24,
-                      color: DreamyColors.brandForeground(context),
-                    ),
-                  ),
+                  const SizedBox(height: 8),
                 ],
-              ),
-            ],
+                Row(
+                  children: [
+                    Expanded(
+                      child: SystemInputField(
+                        controller: _controller,
+                        enabled: !_isLoading && !_isSending,
+                        onSubmitted: (_) => _sendCurrentMessage(),
+                        minLines: 1,
+                        maxLines: 5,
+                        hint: '慢慢說，我在聽...',
+                        fontSize: isDrift ? 15 : 16,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    GlowButton(
+                      onPressed: _isSending ? null : _sendCurrentMessage,
+                      height: isDrift ? 38 : 48,
+                      radius: isDrift ? 18 : 24,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isDrift ? 10 : 14,
+                      ),
+                      child: Icon(
+                        Icons.send_rounded,
+                        size: isDrift ? 18 : 24,
+                        color: DreamyColors.brandForeground(context),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
   }
 
   void _scrollToEnd() {

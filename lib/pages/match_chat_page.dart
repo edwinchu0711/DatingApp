@@ -183,8 +183,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
     final rawMessages = json['messages'];
     if (!mounted) return;
     setState(() {
-      _currentRoomTitle =
-          (room['title']?.toString().trim().isNotEmpty == true)
+      _currentRoomTitle = (room['title']?.toString().trim().isNotEmpty == true)
           ? room['title']!.toString()
           : '新對話';
       _messages
@@ -313,7 +312,8 @@ class _MatchChatPageState extends State<MatchChatPage> {
             ? presentationMetadata
             : const <String, dynamic>{};
         setState(() {
-          if (!firstReplyHandled && streamingIndex != null &&
+          if (!firstReplyHandled &&
+              streamingIndex != null &&
               streamingIndex < _messages.length &&
               _messages[streamingIndex].isMe == false) {
             _messages[streamingIndex] = _ChatEntry(
@@ -387,9 +387,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
       }
       // Title generation runs in a background thread with retries; keep
       // polling until it lands (a few seconds max).
-      if (room['title'] == null &&
-          room['needs_title'] == true &&
-          mounted) {
+      if (room['title'] == null && room['needs_title'] == true && mounted) {
         await Future<void>.delayed(const Duration(seconds: 3));
         if (!mounted) return;
         await _refreshCurrentRoomTitle();
@@ -489,7 +487,9 @@ class _MatchChatPageState extends State<MatchChatPage> {
           timestamp: _messages[index].timestamp,
         );
       } else {
-        _messages.add(_ChatEntry(text: _streamingBuffer.toString(), isMe: false));
+        _messages.add(
+          _ChatEntry(text: _streamingBuffer.toString(), isMe: false),
+        );
         _streamingEntryIndex = _messages.length - 1;
         if (_showProgress) _progressTimer?.cancel();
       }
@@ -1001,10 +1001,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
           padding: const EdgeInsets.fromLTRB(20, 18, 12, 8),
           child: Row(
             children: [
-              Text(
-                '聊天室',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
+              Text('聊天室', style: Theme.of(context).textTheme.titleMedium),
               const Spacer(),
               IconButton(
                 tooltip: '關閉',
@@ -1104,8 +1101,8 @@ class _MatchChatPageState extends State<MatchChatPage> {
       subtitle: isLegacy
           ? const Text('預設聊天室', style: TextStyle(fontSize: 12))
           : (room['needs_title'] == true
-              ? const Text('標題產生中…', style: TextStyle(fontSize: 12))
-              : null),
+                ? const Text('標題產生中…', style: TextStyle(fontSize: 12))
+                : null),
       trailing: isLegacy
           ? null
           : OtterActionMenu(
@@ -1181,7 +1178,8 @@ class _MatchChatPageState extends State<MatchChatPage> {
     if (userId == null || roomId == null) return;
     final confirmed = await _showConfirmDialog(
       title: '刪除聊天室',
-      message: '確定要刪除「${room['title']?.toString().trim().isNotEmpty == true ? room['title'] : '此聊天室'}」嗎？',
+      message:
+          '確定要刪除「${room['title']?.toString().trim().isNotEmpty == true ? room['title'] : '此聊天室'}」嗎？',
     );
     if (confirmed != true) return;
     try {
@@ -1302,9 +1300,9 @@ class _MatchChatPageState extends State<MatchChatPage> {
 
     final headerContent = Container(
       decoration: BoxDecoration(
-        color: DreamyColors.chatHeaderBackground(context).withValues(
-          alpha: kIsWeb ? 0.96 : 0.88,
-        ),
+        color: DreamyColors.chatHeaderBackground(
+          context,
+        ).withValues(alpha: kIsWeb ? 0.96 : 0.88),
         border: Border(
           bottom: BorderSide(
             color: DreamyColors.chatBarBorder(context),
@@ -1343,10 +1341,14 @@ class _MatchChatPageState extends State<MatchChatPage> {
                         vertical: 8,
                       ),
                       decoration: BoxDecoration(
-                        color: DreamyColors.brand(context).withValues(alpha: 0.14),
+                        color: DreamyColors.brand(
+                          context,
+                        ).withValues(alpha: 0.14),
                         borderRadius: BorderRadius.circular(18),
                         border: Border.all(
-                          color: DreamyColors.brand(context).withValues(alpha: 0.4),
+                          color: DreamyColors.brand(
+                            context,
+                          ).withValues(alpha: 0.4),
                           width: 1,
                         ),
                       ),
@@ -1381,9 +1383,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
                       ? null
                       : () => Navigator.push<void>(
                           context,
-                          _dreamRoute<void>(
-                            AyueCalendarPage(userId: _userId!),
-                          ),
+                          _dreamRoute<void>(AyueCalendarPage(userId: _userId!)),
                         ),
                 ),
               ],
@@ -1414,7 +1414,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
         imageOpacity: 0.12,
         child: Column(
           children: [
-            SizedBox(height: totalHeaderHeight + 8),
+            SizedBox(height: totalHeaderHeight),
             if (_showsAssessmentStatus || _contextConfirmationVisible)
               _buildPublicStateBar(),
             Expanded(
@@ -1424,7 +1424,8 @@ class _MatchChatPageState extends State<MatchChatPage> {
                       controller: _scrollController,
                       reverse: true,
                       padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
-                      itemCount: _messages.length +
+                      itemCount:
+                          _messages.length +
                           (_showProgress ? 1 : 0) +
                           (_matchSearch?.isRunning == true ? 1 : 0) +
                           (_hasMoreHistory ? 1 : 0),
@@ -1491,9 +1492,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
         strokeWidth: 1.0,
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(radius),
-        ),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(radius)),
         child: Container(
           padding: EdgeInsets.fromLTRB(
             12,
@@ -1502,9 +1501,9 @@ class _MatchChatPageState extends State<MatchChatPage> {
             isDrift ? 6 : 10,
           ),
           decoration: BoxDecoration(
-            color: DreamyColors.chatInputBackground(context).withValues(
-              alpha: 0.96,
-            ),
+            color: DreamyColors.chatInputBackground(
+              context,
+            ).withValues(alpha: 0.96),
             boxShadow: [
               BoxShadow(
                 color: DreamyColors.isLight(context)
@@ -1516,79 +1515,79 @@ class _MatchChatPageState extends State<MatchChatPage> {
             ],
           ),
           child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (_selectedMentionIds.isNotEmpty)
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    children: _selectedMentionIds.map((id) {
-                      final contact = _mentionContacts.firstWhere(
-                        (item) => item['id']?.toString() == id,
-                        orElse: () => const <String, dynamic>{},
-                      );
-                      return InputChip(
-                        label: Text('@${contact['name'] ?? '已接受聯絡人'}'),
-                        onDeleted: _isSending
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_selectedMentionIds.isNotEmpty)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: _selectedMentionIds.map((id) {
+                        final contact = _mentionContacts.firstWhere(
+                          (item) => item['id']?.toString() == id,
+                          orElse: () => const <String, dynamic>{},
+                        );
+                        return InputChip(
+                          label: Text('@${contact['name'] ?? '已接受聯絡人'}'),
+                          onDeleted: _isSending
+                              ? null
+                              : () => setState(
+                                  () => _selectedMentionIds.remove(id),
+                                ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                if (_selectedMentionIds.isNotEmpty) const SizedBox(height: 6),
+                Row(
+                  children: [
+                    if (_mentionContacts.isNotEmpty) ...[
+                      IconButton(
+                        tooltip: '提及已接受的聯絡人',
+                        onPressed: disabled || _isSending
                             ? null
-                            : () => setState(
-                                () => _selectedMentionIds.remove(id),
-                              ),
-                      );
-                    }).toList(),
-                  ),
-                ),
-              if (_selectedMentionIds.isNotEmpty) const SizedBox(height: 6),
-              Row(
-                children: [
-                  if (_mentionContacts.isNotEmpty) ...[
-                    IconButton(
-                      tooltip: '提及已接受的聯絡人',
-                      onPressed: disabled || _isSending
-                          ? null
-                          : _showMentionPicker,
-                      icon: const Icon(Icons.alternate_email_rounded),
+                            : _showMentionPicker,
+                        icon: const Icon(Icons.alternate_email_rounded),
+                      ),
+                      const SizedBox(width: 2),
+                    ],
+                    Expanded(
+                      child: SystemInputField(
+                        controller: _messageController,
+                        enabled: !disabled && !_isSending,
+                        minLines: 1,
+                        maxLines: 5,
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: (_) => _sendMessage(),
+                        hint: '說一點最近的你...',
+                        fontSize: isDrift ? 15 : 16,
+                      ),
                     ),
-                    const SizedBox(width: 2),
+                    const SizedBox(width: 8),
+                    GlowButton(
+                      onPressed: disabled || _isSending ? null : _sendMessage,
+                      height: isDrift ? 38 : 48,
+                      radius: isDrift ? 18 : 24,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isDrift ? 10 : 14,
+                      ),
+                      child: Icon(
+                        Icons.send_rounded,
+                        size: isDrift ? 18 : 24,
+                        color: DreamyColors.brandForeground(context),
+                      ),
+                    ),
                   ],
-                  Expanded(
-                    child: SystemInputField(
-                      controller: _messageController,
-                      enabled: !disabled && !_isSending,
-                      minLines: 1,
-                      maxLines: 5,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _sendMessage(),
-                      hint: '說一點最近的你...',
-                      fontSize: isDrift ? 15 : 16,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  GlowButton(
-                    onPressed: disabled || _isSending ? null : _sendMessage,
-                    height: isDrift ? 38 : 48,
-                    radius: isDrift ? 18 : 24,
-                    padding: EdgeInsets.symmetric(
-                      horizontal: isDrift ? 10 : 14,
-                    ),
-                    child: Icon(
-                      Icons.send_rounded,
-                      size: isDrift ? 18 : 24,
-                      color: DreamyColors.brandForeground(context),
-                    ),
-                  ),
-                ],
-              ),
-            ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
   }
 
   bool get _showsAssessmentStatus =>
