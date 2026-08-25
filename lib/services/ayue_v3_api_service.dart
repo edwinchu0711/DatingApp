@@ -142,12 +142,14 @@ class AyuePublicConversationState {
   final String assessmentState;
   final String assessmentKind;
   final int? assessmentRevision;
+  final bool hasMore;
 
   const AyuePublicConversationState({
     required this.messages,
     required this.assessmentState,
     required this.assessmentKind,
     required this.assessmentRevision,
+    this.hasMore = false,
   });
 
   factory AyuePublicConversationState.fromJson(Map<String, dynamic> json) {
@@ -156,6 +158,7 @@ class AyuePublicConversationState {
       assessmentState: json['assessment_state']?.toString() ?? '',
       assessmentKind: json['assessment_kind']?.toString() ?? '',
       assessmentRevision: _nullableInt(json['assessment_revision']),
+      hasMore: json['has_more'] == true,
     );
   }
 }
@@ -568,19 +571,30 @@ class AyueV3ApiService {
   Future<Map<String, dynamic>> getAiRoomMessages({
     required String userId,
     required String aiRoomId,
+    int? limit,
+    double? before,
   }) async {
     final json = await _get(
       '/api/messages/ai_assistant',
-      <String, String>{'user_id': userId, 'ai_room_id': aiRoomId},
+      <String, String>{
+        'user_id': userId,
+        'ai_room_id': aiRoomId,
+        if (limit != null && limit > 0) 'limit': '$limit',
+        if (before != null) 'before': '$before',
+      },
     );
     return json;
   }
 
   Future<AyuePublicConversationState> getPublicConversationState(
-    String userId,
-  ) async {
+    String userId, {
+    int? limit,
+    double? before,
+  }) async {
     final json = await _get('/api/messages/ai_assistant', <String, String>{
       'user_id': userId,
+      if (limit != null && limit > 0) 'limit': '$limit',
+      if (before != null) 'before': '$before',
     });
     return AyuePublicConversationState.fromJson(json);
   }

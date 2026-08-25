@@ -9,7 +9,6 @@ import '../widgets/custom_widgets.dart';
 import '../widgets/decline_reason_dialog.dart';
 import 'chat_room_page.dart';
 import 'match_chat_page.dart';
-import 'personality_chat_page.dart';
 
 class MatchingPage extends StatefulWidget {
   const MatchingPage({super.key});
@@ -155,19 +154,11 @@ class _MatchingPageState extends State<MatchingPage> {
                 subtitle: '聊聊你的此刻',
                 onTap: _openAiChat,
               ),
-              const SizedBox(height: 14),
-              _buildEntranceCard(
-                icon: Icons.psychology_alt_outlined,
-                title: '讓阿月更懂你',
-                subtitle: '慢慢認識你',
-                onTap: () => _openPage(const PersonalityChatPage()),
-              ),
               if (!_isLoadingAnalysis && _invitations.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 _buildInvitationSection(),
               ],
               const SizedBox(height: 28),
-              _buildProfileSummary(),
               if (!_isLoadingAnalysis &&
                   _analysis.optimizationItems.isNotEmpty) ...[
                 const SizedBox(height: 18),
@@ -228,22 +219,13 @@ class _MatchingPageState extends State<MatchingPage> {
                 tagText: '即刻對頻',
                 onTap: _openAiChat,
               ),
-              const SizedBox(height: 10),
-              _buildDriftEntrance(
-                title: '讓阿月更懂你',
-                subtitle: '慢慢認識你的特質',
-                tagText: '深度剖析',
-                onTap: () => _openPage(const PersonalityChatPage()),
-              ),
               if (!_isLoadingAnalysis && _invitations.isNotEmpty) ...[
                 const SizedBox(height: 14),
                 _buildDriftInvitations(),
               ],
-              const SizedBox(height: 16),
-              _buildDriftProfileSummary(),
               if (!_isLoadingAnalysis &&
                   _analysis.optimizationItems.isNotEmpty) ...[
-                const SizedBox(height: 14),
+                const SizedBox(height: 16),
                 _buildDriftOptimization(),
               ],
             ],
@@ -510,105 +492,6 @@ class _MatchingPageState extends State<MatchingPage> {
                   Icons.chevron_right_rounded,
                   color: DreamyColors.brand(context),
                 ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildDriftProfileSummary() {
-    final activeSummary = _activeAnalysisSummary;
-    final tags = _keywordsFromText(activeSummary).take(8).toList();
-
-    return DriftCard(
-      radius: kDriftRadiusLg,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 7,
-                  vertical: 2.5,
-                ),
-                decoration: BoxDecoration(
-                  color: DreamyColors.primaryContainer(context),
-                  borderRadius: BorderRadius.circular(kDriftRadiusFull),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.bubble_chart,
-                      size: 9,
-                      color: DreamyColors.onPrimaryContainer(context),
-                    ),
-                    const SizedBox(width: 3),
-                    Text(
-                      'AI PROFILE',
-                      style: TextStyle(
-                        color: DreamyColors.onPrimaryContainer(context),
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.3,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const Spacer(),
-              if (_isLoadingAnalysis)
-                const AppLoadingIndicator(size: 20, showQuotes: false),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text(
-            '我們對你的了解',
-            style: TextStyle(
-              color: DreamyColors.textPrimaryColor(context),
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            _analysis.currentContext.isEmpty
-                ? 'AI 還在讀懂你最近的狀態。'
-                : _analysis.currentContext,
-            style: TextStyle(
-              color: DreamyColors.textSubColor(context),
-              fontSize: 13,
-              fontWeight: FontWeight.w400,
-              height: 1.35,
-            ),
-          ),
-          if (_analysis.profileMemories.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: _analysis.profileMemories
-                  .take(8)
-                  .map((memory) => DriftInterestChip(_memoryTagLabel(memory)))
-                  .toList(),
-            ),
-          ],
-          const SizedBox(height: 10),
-          if (tags.isEmpty)
-            Text(
-              activeSummary.isEmpty ? '再聊幾句，這裡會長出更準的個性線索。' : activeSummary,
-              style: TextStyle(
-                color: DreamyColors.textSubColor(context),
-                fontSize: 13,
-              ),
-            )
-          else
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: tags.map((tag) => DriftInterestChip('#$tag')).toList(),
-            ),
         ],
       ),
     );
@@ -988,61 +871,6 @@ class _MatchingPageState extends State<MatchingPage> {
     if (mounted) await _loadAnalysis();
   }
 
-  Widget _buildProfileSummary() {
-    final activeSummary = _activeAnalysisSummary;
-    final tags = _keywordsFromText(activeSummary).take(8).toList();
-
-    return GlassCard(
-      radius: 28,
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const VibeTag('AI Profile', icon: Icons.bubble_chart),
-              const Spacer(),
-              if (_isLoadingAnalysis)
-                const AppLoadingIndicator(size: 20, showQuotes: false),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text('我們對你的了解', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 6),
-          Text(
-            _analysis.currentContext.isEmpty
-                ? 'AI 還在讀懂你最近的狀態。'
-                : _analysis.currentContext,
-            style: Theme.of(context).textTheme.bodyMedium,
-          ),
-          if (_analysis.profileMemories.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: _analysis.profileMemories
-                  .take(8)
-                  .map((memory) => VibeTag(_memoryTagLabel(memory)))
-                  .toList(),
-            ),
-          ],
-          const SizedBox(height: 10),
-          if (tags.isEmpty)
-            Text(
-              activeSummary.isEmpty ? '再聊幾句，這裡會長出更準的個性線索。' : activeSummary,
-              style: Theme.of(context).textTheme.bodyMedium,
-            )
-          else
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: tags.map((tag) => VibeTag('#$tag')).toList(),
-            ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildOptimizationSection() {
     if (_isLoadingAnalysis) {
       return const GlassCard(
@@ -1086,69 +914,6 @@ class _MatchingPageState extends State<MatchingPage> {
         ],
       ),
     );
-  }
-
-  String _memoryTagLabel(ProfileMemoryItem memory) {
-    final label = memory.label.trim();
-    switch (memory.stance) {
-      case 'dislike':
-        return '不喜歡 $label';
-      case 'avoid':
-        return '避開 $label';
-      case 'require':
-        return '需要 $label';
-      default:
-        return label;
-    }
-  }
-
-  List<String> _keywordsFromText(String text) {
-    if (text.trim().isEmpty || text.contains('AI 還在學習')) return const [];
-    final source = text.toLowerCase();
-    final found = <String>[];
-
-    void addTag(String raw) {
-      final tag = _normalizeTag(raw);
-      if (tag.length >= 2 && tag.length <= 10 && !found.contains(tag)) {
-        found.add(tag);
-      }
-    }
-
-    const vibeRules = <String, List<String>>{
-      '愛自由': ['自由', '自主', '獨立', '空間', '不受拘束'],
-      '喜歡新鮮感': ['新鮮', '探索', '冒險', '好奇', '體驗', '旅行', '嘗試', '變化'],
-      '很有行動力': ['行動', '主動', '果斷', '執行', '效率', '衝勁'],
-      '有自己的節奏': ['節奏', '慢熟', '安穩', '穩定', '舒服', '自在'],
-      '重視安全感': ['安全感', '信任', '承諾', '可靠', '陪伴'],
-      '願意照顧人': ['照顧', '溫柔', '同理', '傾聽', '體貼', '關心'],
-      '腦袋很清楚': ['理性', '邏輯', '分析', '冷靜', '規劃', '目標'],
-      '跟著感覺走': ['感性', '浪漫', '直覺', '情緒', '感覺'],
-      '對人很熱情': ['外向', '開朗', '活潑', '社交', '熱情'],
-      '需要一點安靜': ['內向', '獨處', '安靜', '低調'],
-      '對自己有要求': ['自律', '完美', '專注', '嚴謹', '責任', '成就'],
-      '喜歡一起成長': ['成長', '學習', '未來', '進步', '目標感'],
-      '容易快樂': ['快樂', '樂觀', '開心', '幽默'],
-      '生活感很強': ['生活', '日常', '吃飯', '散步', '分享'],
-      '想要好好聊': ['溝通', '聊天', '表達', '真誠', '誠實'],
-    };
-
-    for (final entry in vibeRules.entries) {
-      if (entry.value.any(source.contains)) {
-        addTag(entry.key);
-      }
-    }
-
-    return found.take(8).toList();
-  }
-
-  String _normalizeTag(String tag) {
-    return tag.replaceAll(RegExp(r'[#\s,，。]+'), '').trim();
-  }
-
-  String get _activeAnalysisSummary {
-    final deep = _analysis.deepProfileSummary;
-    if (deep.isNotEmpty && !deep.contains('AI 還在學習')) return deep;
-    return _analysis.personalitySummary;
   }
 
   void _showError(String message) {
