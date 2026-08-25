@@ -1,7 +1,6 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
@@ -209,25 +208,9 @@ class _MatchingPageState extends State<MatchingPage>
     await _loadAnalysis();
   }
 
-  /// Open 找阿月配對, defaulting to the AI room the user last chatted in
-  /// (legacy room when they never opened another room or it was deleted).
-  Future<void> _openAiChat() async {
-    String? roomId;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final saved = prefs.getString('last_ai_room_${_userId ?? ''}');
-      if (saved != null && saved.isNotEmpty && _userId != null) {
-        final rooms = await _ayueV3Service.listAiRooms(_userId!);
-        final stillExists = rooms.any(
-          (room) => room['room_id']?.toString() == saved,
-        );
-        if (stillExists) roomId = saved;
-      }
-    } catch (_) {
-      roomId = null;
-    }
-    await _openPage(MatchChatPage(aiRoomId: roomId));
-  }
+  /// 「找阿月配對」是完整配對與性格探索的固定入口；其他 AI 房仍可在
+  /// 聊天室內切換，但不應取代這個永久 legacy 房。
+  Future<void> _openAiChat() => _openPage(const MatchChatPage());
 
   Route<T> _dreamRoute<T>(Widget page) {
     return PageRouteBuilder<T>(
