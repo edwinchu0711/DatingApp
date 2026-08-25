@@ -1430,11 +1430,31 @@ class _MatchChatPageState extends State<MatchChatPage> {
                           (_matchSearch?.isRunning == true ? 1 : 0) +
                           (_hasMoreHistory ? 1 : 0),
                       itemBuilder: (context, index) {
+                        var currentIndex = index;
+
+                        if (_showProgress) {
+                          if (currentIndex == 0) {
+                            return _ThinkingBubble(label: _progressText);
+                          }
+                          currentIndex -= 1;
+                        }
+
+                        if (_matchSearch?.isRunning == true) {
+                          if (currentIndex == 0) {
+                            return _MatchSearchBubble(
+                              state: _matchSearch!,
+                              onCancel: _cancelMatchSearch,
+                            );
+                          }
+                          currentIndex -= 1;
+                        }
+
                         final messageCount = _messages.length;
-                        if (index < messageCount) {
-                          final message = _messages[messageCount - 1 - index];
-                          final bool? nextIsMe = (index + 1 < messageCount)
-                              ? _messages[messageCount - 2 - index].isMe
+                        if (currentIndex < messageCount) {
+                          final arrayIndex = messageCount - 1 - currentIndex;
+                          final message = _messages[arrayIndex];
+                          final bool? nextIsMe = (arrayIndex + 1 < messageCount)
+                              ? _messages[arrayIndex + 1].isMe
                               : (_showProgress ? false : null);
                           final bool? isNextSameSender = nextIsMe != null
                               ? (nextIsMe == message.isMe)
@@ -1454,22 +1474,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
                             isNextSameSender: isNextSameSender,
                           );
                         }
-                        var extraIndex = index - messageCount;
-                        if (_showProgress) {
-                          if (extraIndex == 0) {
-                            return _ThinkingBubble(label: _progressText);
-                          }
-                          extraIndex -= 1;
-                        }
-                        if (_matchSearch?.isRunning == true) {
-                          if (extraIndex == 0) {
-                            return _MatchSearchBubble(
-                              state: _matchSearch!,
-                              onCancel: _cancelMatchSearch,
-                            );
-                          }
-                          extraIndex -= 1;
-                        }
+
                         return const _HistoryLoadingBubble();
                       },
                     ),
