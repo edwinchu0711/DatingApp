@@ -227,9 +227,9 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
 
     final headerContent = Container(
       decoration: BoxDecoration(
-        color: DreamyColors.chatHeaderBackground(context).withValues(
-          alpha: kIsWeb ? 0.96 : 0.88,
-        ),
+        color: DreamyColors.chatHeaderBackground(
+          context,
+        ).withValues(alpha: kIsWeb ? 0.96 : 0.88),
         border: Border(
           bottom: BorderSide(
             color: DreamyColors.chatBarBorder(context),
@@ -303,7 +303,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
       body: DreamyBackground(
         child: Column(
           children: [
-            SizedBox(height: totalHeaderHeight + 8),
+            SizedBox(height: totalHeaderHeight),
             Expanded(
               child: _isLoading
                   ? const Center(child: TypingIndicator(label: '阿月看一下...'))
@@ -471,9 +471,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
         strokeWidth: 1.0,
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(radius),
-        ),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(radius)),
         child: Container(
           padding: EdgeInsets.fromLTRB(
             12,
@@ -482,9 +480,9 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
             isDrift ? 6 : 10,
           ),
           decoration: BoxDecoration(
-            color: DreamyColors.chatInputBackground(context).withValues(
-              alpha: 0.96,
-            ),
+            color: DreamyColors.chatInputBackground(
+              context,
+            ).withValues(alpha: 0.96),
             boxShadow: [
               BoxShadow(
                 color: DreamyColors.isLight(context)
@@ -496,39 +494,39 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
             ],
           ),
           child: SafeArea(
-          top: false,
-          child: Row(
-            children: [
-              Expanded(
-                child: SystemInputField(
-                  controller: _messageController,
-                  minLines: 1,
-                  maxLines: 5,
-                  enabled: !_isSending,
-                  textInputAction: TextInputAction.send,
-                  onSubmitted: (_) => _sendMessage(),
-                  hint: '問阿月關於這個人...',
-                  fontSize: isDrift ? 15 : 16,
+            top: false,
+            child: Row(
+              children: [
+                Expanded(
+                  child: SystemInputField(
+                    controller: _messageController,
+                    minLines: 1,
+                    maxLines: 5,
+                    enabled: !_isSending,
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (_) => _sendMessage(),
+                    hint: '問阿月關於這個人...',
+                    fontSize: isDrift ? 15 : 16,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              GlowButton(
-                onPressed: _isSending ? null : () => _sendMessage(),
-                height: isDrift ? 38 : 48,
-                radius: isDrift ? 18 : 24,
-                padding: EdgeInsets.symmetric(horizontal: isDrift ? 10 : 14),
-                child: Icon(
-                  Icons.send_rounded,
-                  size: isDrift ? 18 : 24,
-                  color: DreamyColors.brandForeground(context),
+                const SizedBox(width: 8),
+                GlowButton(
+                  onPressed: _isSending ? null : () => _sendMessage(),
+                  height: isDrift ? 38 : 48,
+                  radius: isDrift ? 18 : 24,
+                  padding: EdgeInsets.symmetric(horizontal: isDrift ? 10 : 14),
+                  child: Icon(
+                    Icons.send_rounded,
+                    size: isDrift ? 18 : 24,
+                    color: DreamyColors.brandForeground(context),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
   }
 
   void _showError(String message) {

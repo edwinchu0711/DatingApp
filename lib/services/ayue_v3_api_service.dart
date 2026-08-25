@@ -142,12 +142,14 @@ class AyuePublicConversationState {
   final String assessmentState;
   final String assessmentKind;
   final int? assessmentRevision;
+  final bool hasMore;
 
   const AyuePublicConversationState({
     required this.messages,
     required this.assessmentState,
     required this.assessmentKind,
     required this.assessmentRevision,
+    this.hasMore = false,
   });
 
   factory AyuePublicConversationState.fromJson(Map<String, dynamic> json) {
@@ -156,6 +158,7 @@ class AyuePublicConversationState {
       assessmentState: json['assessment_state']?.toString() ?? '',
       assessmentKind: json['assessment_kind']?.toString() ?? '',
       assessmentRevision: _nullableInt(json['assessment_revision']),
+      hasMore: json['has_more'] == true,
     );
   }
 }
@@ -497,6 +500,55 @@ class AyueCalendarEvent {
   }
 }
 
+/// 一筆「待確認約會訊息」：跨已接受配對的約會協調，尚需本使用者回應。
+class AyuePendingDate {
+  final String coordinationId;
+  final String otherId;
+  final String otherName;
+  final String status; // pending_partner | active
+  final int revision;
+  final String? initiatorId;
+  final String? inviteeId;
+  final Map<String, dynamic> form;
+  final Map<String, dynamic> confirmations;
+
+  const AyuePendingDate({
+    required this.coordinationId,
+    required this.otherId,
+    required this.otherName,
+    required this.status,
+    required this.revision,
+    this.initiatorId,
+    this.inviteeId,
+    required this.form,
+    required this.confirmations,
+  });
+
+  /// 本使用者是否需要接受/拒絕邀請（pending_partner 且為受邀者）。
+  bool get needsInviteResponse => status == 'pending_partner';
+
+  /// 本使用者是否需要確認協調中的表單（active 且尚未確認）。
+  bool get needsConfirmation => status == 'active';
+
+  factory AyuePendingDate.fromJson(Map<String, dynamic> json) {
+    return AyuePendingDate(
+      coordinationId: json['coordination_id']?.toString() ?? '',
+      otherId: json['other_id']?.toString() ?? '',
+      otherName: json['other_name']?.toString() ?? '對方',
+      status: json['status']?.toString() ?? '',
+      revision: _nullableInt(json['revision']) ?? 1,
+      initiatorId: json['initiator_id']?.toString(),
+      inviteeId: json['invitee_id']?.toString(),
+      form: json['form'] is Map
+          ? Map<String, dynamic>.from(json['form'] as Map)
+          : const <String, dynamic>{},
+      confirmations: json['confirmations'] is Map
+          ? Map<String, dynamic>.from(json['confirmations'] as Map)
+          : const <String, dynamic>{},
+    );
+  }
+}
+
 class AyueV3ApiService {
   static const configuredBaseUrl = String.fromEnvironment(
     'MATCHMAKER_API_URL',
@@ -568,19 +620,30 @@ class AyueV3ApiService {
   Future<Map<String, dynamic>> getAiRoomMessages({
     required String userId,
     required String aiRoomId,
+    int? limit,
+    double? before,
   }) async {
     final json = await _get(
       '/api/messages/ai_assistant',
-      <String, String>{'user_id': userId, 'ai_room_id': aiRoomId},
+      <String, String>{
+        'user_id': userId,
+        'ai_room_id': aiRoomId,
+        if (limit != null && limit > 0) 'limit': '$limit',
+        if (before != null) 'before': '$before',
+      },
     );
     return json;
   }
 
   Future<AyuePublicConversationState> getPublicConversationState(
-    String userId,
-  ) async {
+    String userId, {
+    int? limit,
+    double? before,
+  }) async {
     final json = await _get('/api/messages/ai_assistant', <String, String>{
       'user_id': userId,
+      if (limit != null && limit > 0) 'limit': '$limit',
+      if (before != null) 'before': '$before',
     });
     return AyuePublicConversationState.fromJson(json);
   }
@@ -875,6 +938,16 @@ class AyueV3ApiService {
       'mediator_calendar_access': enabled,
     });
     return json['mediator_calendar_access'] == true;
+  }
+
+  Future<List<AyuePendingDate>> getPendingDates({required String userId}) async {
+    final json = await _get('/api/relationship/date/pending', <String, String>{
+      'user_id': userId,
+    });
+    return _mapList(json['items'])
+        .map(AyuePendingDate.fromJson)
+        .where((item) => item.coordinationId.isNotEmpty)
+        .toList();
   }
 
   Future<Map<String, dynamic>?> getRelationshipDateState({
