@@ -500,6 +500,55 @@ class AyueCalendarEvent {
   }
 }
 
+/// 一筆「待確認約會訊息」：跨已接受配對的約會協調，尚需本使用者回應。
+class AyuePendingDate {
+  final String coordinationId;
+  final String otherId;
+  final String otherName;
+  final String status; // pending_partner | active
+  final int revision;
+  final String? initiatorId;
+  final String? inviteeId;
+  final Map<String, dynamic> form;
+  final Map<String, dynamic> confirmations;
+
+  const AyuePendingDate({
+    required this.coordinationId,
+    required this.otherId,
+    required this.otherName,
+    required this.status,
+    required this.revision,
+    this.initiatorId,
+    this.inviteeId,
+    required this.form,
+    required this.confirmations,
+  });
+
+  /// 本使用者是否需要接受/拒絕邀請（pending_partner 且為受邀者）。
+  bool get needsInviteResponse => status == 'pending_partner';
+
+  /// 本使用者是否需要確認協調中的表單（active 且尚未確認）。
+  bool get needsConfirmation => status == 'active';
+
+  factory AyuePendingDate.fromJson(Map<String, dynamic> json) {
+    return AyuePendingDate(
+      coordinationId: json['coordination_id']?.toString() ?? '',
+      otherId: json['other_id']?.toString() ?? '',
+      otherName: json['other_name']?.toString() ?? '對方',
+      status: json['status']?.toString() ?? '',
+      revision: _nullableInt(json['revision']) ?? 1,
+      initiatorId: json['initiator_id']?.toString(),
+      inviteeId: json['invitee_id']?.toString(),
+      form: json['form'] is Map
+          ? Map<String, dynamic>.from(json['form'] as Map)
+          : const <String, dynamic>{},
+      confirmations: json['confirmations'] is Map
+          ? Map<String, dynamic>.from(json['confirmations'] as Map)
+          : const <String, dynamic>{},
+    );
+  }
+}
+
 class AyueV3ApiService {
   static const configuredBaseUrl = String.fromEnvironment(
     'MATCHMAKER_API_URL',
@@ -889,6 +938,16 @@ class AyueV3ApiService {
       'mediator_calendar_access': enabled,
     });
     return json['mediator_calendar_access'] == true;
+  }
+
+  Future<List<AyuePendingDate>> getPendingDates({required String userId}) async {
+    final json = await _get('/api/relationship/date/pending', <String, String>{
+      'user_id': userId,
+    });
+    return _mapList(json['items'])
+        .map(AyuePendingDate.fromJson)
+        .where((item) => item.coordinationId.isNotEmpty)
+        .toList();
   }
 
   Future<Map<String, dynamic>?> getRelationshipDateState({

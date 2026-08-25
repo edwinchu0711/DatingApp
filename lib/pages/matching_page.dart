@@ -41,14 +41,91 @@ class _MatchingPageState extends State<MatchingPage>
   bool _isLoadingAnalysis = true;
   bool _reduceMotion = false;
 
+  // 「最近消息」：尚未確認的約會訊息（pending_partner 待回覆 / active 待確認）。
+  List<AyuePendingDate> _pendingDates = const [];
+  bool _isLoadingPendingDates = true;
+
+  // 雷達常速/加速持續時間；長按圓盤時切到加速檔。
+  static const Duration _radarDurationNormal = Duration(seconds: 5);
+  static const Duration _radarDurationBoost = Duration(milliseconds: 1200);
+  bool _isRadarBoosted = false;
+
+  // 阿月圓盤按壓視覺狀態；長按放開時以這兩個 key 判斷手指是否仍在按鈕上。
+  final GlobalKey _ayueCircleKey = GlobalKey();
+  final GlobalKey _ayueLabelKey = GlobalKey();
+  bool _ayuePressed = false;
+
+  /// 判斷放開位置是否仍在「找阿月」按鈕（圓盤 + 標籤）範圍內。
+  bool _isInsideAyueButton(Offset globalPosition) {
+    final keys = [_ayueCircleKey, _ayueLabelKey];
+    for (final key in keys) {
+      final box = key.currentContext?.findRenderObject() as RenderBox?;
+      if (box == null) continue;
+      final topLeft = box.localToGlobal(Offset.zero);
+      final bottomRight = box.localToGlobal(
+        Offset(box.size.width, box.size.height),
+      );
+      if (Rect.fromPoints(topLeft, bottomRight)
+          .inflate(10)
+          .contains(globalPosition)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _onAyueTapUp() {
+    // 先觸發縮小→放大的復原動畫，待動畫播完再導航，避免點擊無視覺回饋。
+    if (mounted) setState(() => _ayuePressed = false);
+    Future<void>.delayed(const Duration(milliseconds: 160), () {
+      if (mounted) _openAiChat();
+    });
+  }
+
+  void _onAyueTapCancel() {
+    // 長按接管時不要解除按壓樣貌（避免按鈕在加速瞬間彈回）。
+    if (_isRadarBoosted) return;
+    if (mounted) setState(() => _ayuePressed = false);
+  }
+
+  void _onAyueLongPressEnd(LongPressEndDetails details) {
+    _setRadarBoost(false);
+    final inside = _isInsideAyueButton(details.globalPosition);
+    if (mounted) setState(() => _ayuePressed = false);
+    if (inside) _openAiChat();
+  }
+
+  void _onAyueLongPressCancel() {
+    _setRadarBoost(false);
+    if (mounted) setState(() => _ayuePressed = false);
+  }
+
   @override
   void initState() {
     super.initState();
     _radarController = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 5),
+      duration: _radarDurationNormal,
     )..repeat();
     _loadAnalysis();
+  }
+
+  /// 切換雷達速度。長按開始時加速，放開時恢復常速。
+  void _setRadarBoost(bool boosted) {
+    if (_reduceMotion) return;
+    final changing = _isRadarBoosted != boosted;
+    _isRadarBoosted = boosted;
+    if (changing) {
+      // 以當前進度為基準無縫切換 duration，避免動畫跳幀。
+      final value = _radarController.value;
+      _radarController
+        ..stop()
+        ..duration = boosted ? _radarDurationBoost : _radarDurationNormal;
+      _radarController.value = value;
+      _radarController.repeat();
+    }
+    // 加速期間保持按壓樣貌，避免按鈕在加速瞬間彈回；解除加速由呼叫端放開。
+    if (boosted && mounted) setState(() => _ayuePressed = true);
   }
 
   @override
@@ -85,6 +162,13 @@ class _MatchingPageState extends State<MatchingPage>
           invitation.fromUserName,
         );
       }
+      // 「最近消息」的未確認約會訊息；載入失敗不影響邀請與分析區塊。
+      List<AyuePendingDate> pendingDates = const [];
+      try {
+        pendingDates = await _ayueV3Service.getPendingDates(userId: user.$id);
+      } catch (e) {
+        debugPrint('Failed to load pending dates: $e');
+      }
       if (!mounted) return;
       setState(() {
         _userId = user.$id;
@@ -92,10 +176,15 @@ class _MatchingPageState extends State<MatchingPage>
         _invitations = invitations;
         _invitationDisplayNames = displayNames;
         _isLoadingAnalysis = false;
+        _pendingDates = pendingDates;
+        _isLoadingPendingDates = false;
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _isLoadingAnalysis = false);
+      setState(() {
+        _isLoadingAnalysis = false;
+        _isLoadingPendingDates = false;
+      });
       _showError(e.toString());
     }
   }
@@ -214,26 +303,68 @@ class _MatchingPageState extends State<MatchingPage>
       body: DreamyBackground(
         child: SafeArea(
           bottom: false,
-          child: ListView(
-            physics: const ClampingScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(
-              kDriftContainerPaddingMobile,
-              48,
-              kDriftContainerPaddingMobile,
-              120,
-            ),
-            children: [
-              _buildAyueHero(context, tokens, isDark, tertiary, radarSignal),
-              if (!_isLoadingAnalysis && _invitations.isNotEmpty) ...[
-                const SizedBox(height: 26),
-                _buildDriftInvitations(),
-              ],
-              if (!_isLoadingAnalysis &&
-                  _analysis.optimizationItems.isNotEmpty) ...[
-                const SizedBox(height: 18),
-                _buildDriftOptimization(),
-              ],
-            ],
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // 以可用高度對基準高度的比例縮放間距與最近消息高度，
+              // 讓大小螢幕的節奏與比例一致。基準 800（典型手機可視高度）。
+              final scale = (constraints.maxHeight / 800).clamp(0.8, 1.4);
+              // 間距隨螢幕線性成長，但封頂避免極大螢幕過寬。
+              final topPad = 36 * scale;
+              final heroGap = 54 * scale;
+              final sectionGap = (42 * scale).clamp(42.0, 70.0);
+              final optimGap = (30 * scale).clamp(30.0, 47.0);
+              // 最近消息固定貼底，與導覽列保留一段空隙（不碰導覽列）。
+              final navBarClear = 60.0 + 10.0 +
+                  MediaQuery.of(context).padding.bottom + 18 * scale;
+
+              return Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: kDriftContainerPaddingMobile,
+                ),
+                child: Column(
+                  children: [
+                    // 上方內容（hero + 邀請 + 優化）：內容自然排列，
+                    // 多餘空間由 Spacer 吸收（集中於此處與最近消息之間），
+                    // 內容過長時可捲動，避免撐破版面。
+                    Expanded(
+                      child: ListView(
+                        physics: const ClampingScrollPhysics(),
+                        padding: EdgeInsets.only(top: topPad),
+                        shrinkWrap: true,
+                        children: [
+                          _buildAyueHero(
+                            context,
+                            tokens,
+                            isDark,
+                            tertiary,
+                            radarSignal,
+                            heroGap: heroGap,
+                            titleGap: 8 * scale,
+                          ),
+                          if (!_isLoadingAnalysis &&
+                              _invitations.isNotEmpty) ...[
+                            SizedBox(height: sectionGap),
+                            _buildDriftInvitations(),
+                          ],
+                          if (!_isLoadingAnalysis &&
+                              _analysis.optimizationItems.isNotEmpty) ...[
+                            SizedBox(height: optimGap),
+                            _buildDriftOptimization(),
+                          ],
+                        ],
+                      ),
+                    ),
+                    // 最近消息固定貼底（導覽列上方），高度隨內容與螢幕縮放。
+                    _buildDriftRecentMessages(
+                      scale: scale,
+                      navBarClear: navBarClear,
+                      totalHeight: constraints.maxHeight,
+                    ),
+                    SizedBox(height: navBarClear),
+                  ],
+                ),
+              );
+            },
           ),
         ),
       ),
@@ -246,28 +377,12 @@ class _MatchingPageState extends State<MatchingPage>
     OtterTokens tokens,
     bool isDark,
     Color tertiary,
-    Color radarSignal,
-  ) {
+    Color radarSignal, {
+    required double heroGap,
+    required double titleGap,
+  }) {
     return Column(
       children: [
-        // 阿月 AI 陪伴中 徽章
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-          decoration: BoxDecoration(
-            color: tokens.tertiaryContainer.withValues(alpha: 0.8),
-            borderRadius: BorderRadius.circular(kDriftRadiusFull),
-          ),
-          child: Text(
-            '🦦 阿月 AI 陪伴中',
-            style: TextStyle(
-              color: tokens.onTertiaryContainer,
-              fontSize: 10.5,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.3,
-            ),
-          ),
-        ),
-        const SizedBox(height: 14),
         Text(
           '探索專屬於你的心動脈絡',
           textAlign: TextAlign.center,
@@ -279,7 +394,7 @@ class _MatchingPageState extends State<MatchingPage>
             letterSpacing: 0.4,
           ),
         ),
-        const SizedBox(height: 8),
+        SizedBox(height: titleGap),
         Text(
           '暢聊近況或深度解構，阿月隨時為你尋找靈魂對頻對象。',
           textAlign: TextAlign.center,
@@ -290,8 +405,10 @@ class _MatchingPageState extends State<MatchingPage>
             height: 1.5,
           ),
         ),
-        const SizedBox(height: 36),
-        // 中央大圓盤：背景動態雷達 + 圓盤包阿月圖 + 標籤
+        SizedBox(height: heroGap),
+        // 中央大圓盤：背景動態雷達 + 圓盤包阿月圖與「找阿月」標籤一體點擊。
+        // 長按圓盤時雷達加速掃描；放開時若手指仍在按鈕上則進入配對聊天室，
+        // 若滑出範圍則僅恢復動畫。
         SizedBox(
           key: const Key('matching_radar'),
           width: 268,
@@ -320,82 +437,108 @@ class _MatchingPageState extends State<MatchingPage>
                   ),
                 ),
               ),
-              // 圓盤本體（點擊進入找阿月配對聊天室）
+              // 圓盤 + 找阿月標籤一體：點擊進入配對聊天室、長按加速雷達。
+              // 按壓縮放由本頁面直接管理，避免長按被 PressableScale 內部手勢解除。
               Semantics(
                 button: true,
                 label: '找阿月配對',
-                hint: '開啟阿月聊天室，探索同頻對象',
-                child: PressableScale(
-                  onTap: _openAiChat,
-                  pressedScale: 0.95,
-                  child: Container(
-                    width: 176,
-                    height: 176,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: RadialGradient(
-                        center: const Alignment(-0.36, -0.32),
-                        colors: isDark
-                            ? [const Color(0xFF3A4256), const Color(0xFF10141F)]
-                            : [
-                                const Color(0xFFFFFDFA),
-                                const Color(0xFFFFF1E4),
+                hint: '開啟阿月聊天室，探索同頻對象；長按可加速雷達掃描',
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTapDown: (_) {
+                    if (mounted) setState(() => _ayuePressed = true);
+                  },
+                  onTapUp: (_) => _onAyueTapUp(),
+                  onTapCancel: _onAyueTapCancel,
+                  onLongPressStart: (_) => _setRadarBoost(true),
+                  onLongPressEnd: _onAyueLongPressEnd,
+                  onLongPressCancel: _onAyueLongPressCancel,
+                  child: AnimatedScale(
+                    scale: _ayuePressed ? 0.92 : 1,
+                    duration: const Duration(milliseconds: 150),
+                    curve: Curves.easeOut,
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        // 圓盤本體（阿月圖）
+                        Container(
+                          key: _ayueCircleKey,
+                          width: 176,
+                          height: 176,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: RadialGradient(
+                              center: const Alignment(-0.36, -0.32),
+                              colors: isDark
+                                  ? [
+                                      const Color(0xFF3A4256),
+                                      const Color(0xFF10141F),
+                                    ]
+                                  : [
+                                      const Color(0xFFFFFDFA),
+                                      const Color(0xFFFFF1E4),
+                                    ],
+                            ),
+                            border: Border.all(
+                              color: tertiary.withValues(alpha: 0.5),
+                              width: 2,
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: tertiary.withValues(alpha: 0.32),
+                                blurRadius: 34,
+                                offset: const Offset(0, 14),
+                              ),
+                            ],
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Image.asset(
+                              kOtterMascot2Asset,
+                              fit: BoxFit.contain,
+                            ),
+                          ),
+                        ),
+                        // 找阿月 標籤：貼在圓緣下方，與圓盤一體點擊，
+                        // 文字放大並強化玻璃感。
+                        Positioned(
+                          bottom: 4,
+                          child: Container(
+                            key: _ayueLabelKey,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 22,
+                              vertical: 9,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius:
+                                  BorderRadius.circular(kDriftRadiusFull),
+                              color: tokens.surfaceContainerHighest.withValues(
+                                alpha: isDark ? 0.55 : 0.7,
+                              ),
+                              border: Border.all(
+                                color: tertiary.withValues(alpha: 0.35),
+                                width: 1,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: tertiary.withValues(alpha: 0.2),
+                                  blurRadius: 14,
+                                  offset: const Offset(0, 6),
+                                ),
                               ],
-                      ),
-                      border: Border.all(
-                        color: tertiary.withValues(alpha: 0.5),
-                        width: 2,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: tertiary.withValues(alpha: 0.32),
-                          blurRadius: 34,
-                          offset: const Offset(0, 14),
+                            ),
+                            child: Text(
+                              '找 阿 月',
+                              style: TextStyle(
+                                color: DreamyColors.textPrimaryColor(context),
+                                fontSize: 16.5,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 3,
+                              ),
+                            ),
+                          ),
                         ),
                       ],
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Image.asset(
-                        kOtterMascot2Asset,
-                        fit: BoxFit.contain,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              // 找阿月 標籤（貼在圓緣下方，淡色玻璃感）
-              Positioned(
-                bottom: 4,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(kDriftRadiusFull),
-                    color: tokens.surfaceContainerHighest.withValues(
-                      alpha: isDark ? 0.55 : 0.7,
-                    ),
-                    border: Border.all(
-                      color: tertiary.withValues(alpha: 0.35),
-                      width: 1,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: tertiary.withValues(alpha: 0.2),
-                        blurRadius: 14,
-                        offset: const Offset(0, 6),
-                      ),
-                    ],
-                  ),
-                  child: Text(
-                    '找 阿 月',
-                    style: TextStyle(
-                      color: DreamyColors.textPrimaryColor(context),
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 3,
                     ),
                   ),
                 ),
@@ -404,6 +547,303 @@ class _MatchingPageState extends State<MatchingPage>
           ),
         ),
       ],
+    );
+  }
+
+  // 最近消息：尚未確認的約會訊息（pending_partner 待回覆 / active 待確認）。
+  // 只顯示約會相關、需使用者動作的訊息；純聊天室不在此顯示。
+  // 固定貼底（導覽列上方），不向上對齊；高度隨內容與螢幕縮放，內部可獨立滑動。
+  Widget _buildDriftRecentMessages({
+    required double scale,
+    required double navBarClear,
+    required double totalHeight,
+  }) {
+    final showLoading = _isLoadingPendingDates;
+    final hasDates = !showLoading && _pendingDates.isNotEmpty;
+    final showEmpty = !showLoading && !hasDates;
+
+    // 高度隨螢幕高度線性成長：取總高的一個比例，扣除導覽列與標題列，
+    // 並依資料筆數伸縮；上下限確保最小可視與不超出可用空間。
+    final heightForScreen = (totalHeight - navBarClear - 60.0) * 0.55;
+    final maxHeight = heightForScreen.clamp(150.0, 460.0 * scale);
+    final double cardHeight = hasDates
+        ? (_pendingDates.length * 92.0)
+            .clamp(150.0, maxHeight)
+            .toDouble()
+        : (160.0 * scale).clamp(130.0, maxHeight);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '最近消息',
+          style: TextStyle(
+            color: DreamyColors.textSubColor(context),
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.05,
+          ),
+        ),
+        SizedBox(height: kDriftStackGapSm * scale),
+        SizedBox(
+          height: cardHeight,
+          child: DriftCard(
+            radius: kDriftRadiusLg,
+            padding: const EdgeInsets.symmetric(
+              horizontal: 10,
+              vertical: 8,
+            ),
+            child: showLoading
+                ? const Center(
+                    child: TypingIndicator(label: '正在讀取最近消息'),
+                  )
+                : showEmpty
+                ? _buildRecentEmpty()
+                : ListView.separated(
+                    padding: EdgeInsets.zero,
+                    physics: const ClampingScrollPhysics(),
+                    itemCount: _pendingDates.length,
+                    separatorBuilder: (context, index) => Divider(
+                      height: 1,
+                      thickness: 1,
+                      color: DreamyColors.surface2(context)
+                          .withValues(alpha: 0.5),
+                    ),
+                    itemBuilder: (context, index) =>
+                        _buildPendingDateCard(_pendingDates[index]),
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRecentEmpty() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.event_available_outlined,
+              size: 32,
+              color: DreamyColors.textSubColor(context).withValues(alpha: 0.5),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '還沒有新消息',
+              style: TextStyle(
+                color: DreamyColors.textSubColor(context),
+                fontSize: 13.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPendingDateCard(AyuePendingDate date) {
+    final tokens = OtterTokens.of(context);
+    final isDark = tokens.isDark;
+    final tertiary = DreamyColors.tertiary(context);
+    final form = date.form;
+    final activity = (form['activity']?.toString() ?? '').isNotEmpty
+        ? form['activity'].toString()
+        : (form['title']?.toString().isNotEmpty == true
+              ? form['title'].toString()
+              : '約會邀請');
+    final dateText = form['date']?.toString() ?? '';
+    final startTime = form['start_time']?.toString() ?? '';
+    final endTime = form['end_time']?.toString() ?? '';
+    final location = form['location']?.toString() ?? '';
+    final isInvite = date.needsInviteResponse;
+    final statusLabel = isInvite ? '等待回覆' : '待你確認';
+    final statusColor = isInvite
+        ? DreamyColors.brand(context)
+        : tertiary;
+
+    return InkWell(
+      onTap: () => _openDateChat(date),
+      borderRadius: BorderRadius.circular(kDriftRadiusDefault),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // 左側日期徽章
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: statusColor.withValues(alpha: isDark ? 0.22 : 0.16),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: statusColor.withValues(alpha: 0.45),
+                  width: 1,
+                ),
+              ),
+              child: Icon(
+                isInvite
+                    ? Icons.mark_email_unread_outlined
+                    : Icons.event_outlined,
+                color: statusColor,
+                size: 22,
+              ),
+            ),
+            const SizedBox(width: 12),
+            // 中間內容
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          activity,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: DreamyColors.textPrimaryColor(context),
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: statusColor.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(
+                            kDriftRadiusFull,
+                          ),
+                        ),
+                        child: Text(
+                          statusLabel,
+                          style: TextStyle(
+                            color: statusColor,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.2,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '與 ${date.otherName} 的約會',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: DreamyColors.textSubColor(context),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  if (dateText.isNotEmpty || location.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        if (dateText.isNotEmpty) ...[
+                          Icon(
+                            Icons.calendar_today_outlined,
+                            size: 13,
+                            color: DreamyColors.textSubColor(context)
+                                .withValues(alpha: 0.8),
+                          ),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              '$dateText'
+                              '${startTime.isNotEmpty ? '  $startTime' : ''}'
+                              '${endTime.isNotEmpty ? '–$endTime' : ''}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: DreamyColors.textSubColor(context),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (dateText.isNotEmpty && location.isNotEmpty)
+                          const SizedBox(width: 10),
+                        if (location.isNotEmpty) ...[
+                          Icon(
+                            Icons.place_outlined,
+                            size: 13,
+                            color: DreamyColors.textSubColor(context)
+                                .withValues(alpha: 0.8),
+                          ),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              location,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: DreamyColors.textSubColor(context),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            Icon(
+              Icons.chevron_right_rounded,
+              color: tertiary.withValues(alpha: isDark ? 0.7 : 0.6),
+              size: 20,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 點擊約會訊息 → 進入與對方的聊天室（約會協調卡片所在位置）。
+  Future<void> _openDateChat(AyuePendingDate date) async {
+    final currentUserId = _userId;
+    if (currentUserId == null) return;
+
+    var otherName = date.otherName.trim().isNotEmpty
+        ? date.otherName.trim()
+        : date.otherId;
+    String? photoId;
+    try {
+      final profile = await _authService.getUserProfile(date.otherId);
+      final profileName = profile.data['name']?.toString().trim();
+      final profilePhotoId = profile.data['photo_id']?.toString().trim();
+      if (profileName != null && profileName.isNotEmpty) otherName = profileName;
+      if (profilePhotoId != null && profilePhotoId.isNotEmpty) {
+        photoId = profilePhotoId;
+      }
+    } catch (_) {
+      // Seed users can live only in the matching backend.
+    }
+
+    if (!mounted) return;
+    await _openPage(
+      ChatRoomPage(
+        currentUserId: currentUserId,
+        otherUserId: date.otherId,
+        otherUserName: otherName,
+        otherUserPhotoId: photoId,
+      ),
     );
   }
 
