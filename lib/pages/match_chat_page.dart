@@ -17,9 +17,9 @@ import 'chat_room_page.dart';
 
 class MatchChatPage extends StatefulWidget {
   /// Optional AI room id for the multi-room surface. When null the page opens
-  /// the permanent legacy room (`找阿月配對`) with the full matchmaking /
-  /// assessment / proactive experience. When set, the page renders the same
-  /// UI but scoped to one user-created conversation room.
+  /// the permanent legacy room (`找阿月配對`). Matchmaking and proactive care
+  /// stay there; assessment state remains attached to whichever room started
+  /// it. When set, the page renders the same UI for that conversation room.
   final String? aiRoomId;
 
   const MatchChatPage({super.key, this.aiRoomId});
@@ -197,13 +197,18 @@ class _MatchChatPageState extends State<MatchChatPage> {
       _oldestMessageTimestamp = _messages.isEmpty
           ? null
           : _messages.first.timestamp;
+      _assessmentState = json['assessment_state']?.toString() ?? '';
+      _assessmentKind = json['assessment_kind']?.toString() ?? '';
+      _assessmentRevision = json['assessment_revision'] is int
+          ? json['assessment_revision'] as int
+          : int.tryParse(json['assessment_revision']?.toString() ?? '');
       _isInitializing = false;
     });
     unawaited(_loadMentionContacts(userId));
     await _loadAiRooms();
     _jumpToBottom();
-    // New rooms share the user-global context but do not run the matchmaking
-    // proposal / assessment / proactive flows, which stay in the legacy room.
+    // Matchmaking and proactive care remain legacy-room features. Assessment
+    // state is room-scoped and is restored above for the room that started it.
   }
 
   Future<void> _loadAiRooms() async {
@@ -408,6 +413,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
     if (response.profileUpdatePending && runKey?.isNotEmpty == true) {
       unawaited(_pollRecentContext(runKey!));
     }
+    unawaited(_loadAiRooms());
   }
 
   Future<void> _loadMentionContacts(String userId) async {
@@ -1052,6 +1058,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
     final isActive = isLegacy
         ? widget.aiRoomId == null
         : roomId == widget.aiRoomId;
+    final assessmentStatus = _roomAssessmentStatus(room);
     return ListTile(
       dense: true,
       leading: Icon(
@@ -1098,7 +1105,16 @@ class _MatchChatPageState extends State<MatchChatPage> {
           ],
         ],
       ),
-      subtitle: isLegacy
+      subtitle: assessmentStatus != null
+          ? Text(
+              assessmentStatus,
+              style: TextStyle(
+                color: DreamyColors.brand(context),
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            )
+          : isLegacy
           ? const Text('預設聊天室', style: TextStyle(fontSize: 12))
           : (room['needs_title'] == true
                 ? const Text('標題產生中…', style: TextStyle(fontSize: 12))
@@ -1129,6 +1145,19 @@ class _MatchChatPageState extends State<MatchChatPage> {
         _switchToRoom(roomId, isLegacy: isLegacy);
       },
     );
+  }
+
+  String? _roomAssessmentStatus(Map<String, dynamic> room) {
+    final state = room['assessment_state']?.toString() ?? '';
+    final kind = room['assessment_kind']?.toString() ?? '';
+    if (!const {'active', 'awaiting_commit'}.contains(state)) return null;
+    final label = kind == 'deep_profile'
+        ? '深層探索'
+        : kind == 'big_five'
+        ? '基本性格探索'
+        : null;
+    if (label == null) return null;
+    return '$label · ${state == 'awaiting_commit' ? '等待確認' : '進行中'}';
   }
 
   Future<void> _createAndOpenRoom() async {

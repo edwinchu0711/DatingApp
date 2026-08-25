@@ -11,6 +11,9 @@ class CachedAiRoom {
   final double updatedAt;
   final double latestMessage;
   final bool isNew;
+  final String assessmentState;
+  final String assessmentKind;
+  final int? assessmentRevision;
 
   const CachedAiRoom({
     required this.roomId,
@@ -20,6 +23,9 @@ class CachedAiRoom {
     required this.updatedAt,
     required this.latestMessage,
     this.isNew = false,
+    this.assessmentState = '',
+    this.assessmentKind = '',
+    this.assessmentRevision,
   });
 
   factory CachedAiRoom.fromApi(Map<String, dynamic> room) {
@@ -31,6 +37,9 @@ class CachedAiRoom {
       updatedAt: _doubleFrom(room['updated_at']),
       latestMessage: _doubleFrom(room['latest_message']),
       isNew: room['is_new'] == true,
+      assessmentState: room['assessment_state']?.toString() ?? '',
+      assessmentKind: room['assessment_kind']?.toString() ?? '',
+      assessmentRevision: _nullableInt(room['assessment_revision']),
     );
   }
 
@@ -42,6 +51,9 @@ class CachedAiRoom {
     'updated_at': updatedAt,
     'latest_message': latestMessage,
     'is_new': isNew,
+    'assessment_state': assessmentState,
+    'assessment_kind': assessmentKind,
+    'assessment_revision': assessmentRevision,
   };
 
   static CachedAiRoom? fromJson(dynamic json) {
@@ -54,12 +66,20 @@ class CachedAiRoom {
       updatedAt: _doubleFrom(json['updated_at']),
       latestMessage: _doubleFrom(json['latest_message']),
       isNew: json['is_new'] == true,
+      assessmentState: json['assessment_state']?.toString() ?? '',
+      assessmentKind: json['assessment_kind']?.toString() ?? '',
+      assessmentRevision: _nullableInt(json['assessment_revision']),
     );
   }
 
   static double _doubleFrom(dynamic value) {
     if (value is num) return value.toDouble();
     return double.tryParse(value?.toString() ?? '') ?? 0;
+  }
+
+  static int? _nullableInt(dynamic value) {
+    if (value is int) return value;
+    return int.tryParse(value?.toString() ?? '');
   }
 }
 

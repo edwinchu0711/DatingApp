@@ -50,6 +50,25 @@ void main() {
     expect(await cache.load('owner'), isNull);
   });
 
+  test('preserves room-scoped assessment status', () async {
+    final cache = AiRoomCacheService();
+    await cache.save('owner', [
+      <String, dynamic>{
+        'room_id': 'ai_room::owner::deep',
+        'title': '價值觀探索',
+        'assessment_state': 'active',
+        'assessment_kind': 'deep_profile',
+        'assessment_revision': 4,
+      },
+    ]);
+
+    final room = (await cache.load('owner'))!.single;
+    expect(room.assessmentState, 'active');
+    expect(room.assessmentKind, 'deep_profile');
+    expect(room.assessmentRevision, 4);
+    expect(room.toApiJson()['assessment_kind'], 'deep_profile');
+  });
+
   test('cache is isolated per user', () async {
     final cache = AiRoomCacheService();
     await cache.save('owner', [
