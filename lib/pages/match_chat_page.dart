@@ -15,6 +15,29 @@ import '../widgets/decline_reason_dialog.dart';
 import 'ayue_calendar_page.dart';
 import 'chat_room_page.dart';
 
+String composeMentionedMessageText({
+  required String text,
+  required Iterable<String> mentionedIds,
+  required List<Map<String, dynamic>> contacts,
+}) {
+  final labels = <String>[];
+  for (final id in mentionedIds) {
+    final contact = contacts.cast<Map<String, dynamic>?>().firstWhere(
+      (item) => item?['id']?.toString() == id,
+      orElse: () => null,
+    );
+    final name = contact?['name']?.toString().trim() ?? '';
+    if (name.isNotEmpty) labels.add('@$name');
+  }
+  return labels.isEmpty ? text : '${labels.join(' ')} $text';
+}
+
+int? parseProposalRevision(Object? value) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  return int.tryParse(value?.toString() ?? '');
+}
+
 class MatchChatPage extends StatefulWidget {
   /// Optional AI room id for the multi-room surface. When null the page opens
   /// the permanent legacy room (`找阿月配對`). Matchmaking and proactive care
@@ -234,8 +257,13 @@ class _MatchChatPageState extends State<MatchChatPage> {
 
     if (overrideText == null) _messageController.clear();
     final mentionedOtherIds = _selectedMentionIds.take(3).toList();
+    final displayText = composeMentionedMessageText(
+      text: text,
+      mentionedIds: mentionedOtherIds,
+      contacts: _mentionContacts,
+    );
     setState(() {
-      _messages.add(_ChatEntry(text: text, isMe: true));
+      _messages.add(_ChatEntry(text: displayText, isMe: true));
       _selectedMentionIds.clear();
       _isSending = true;
       _showProgress = false;
@@ -577,6 +605,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
         status: state['status']?.toString() ?? '',
         stage: state['stage']?.toString() ?? '',
         viewerReason: state['viewer_reason']?.toString() ?? '',
+        revision: parseProposalRevision(state['proposal_revision']),
       );
     } catch (_) {
       // A historical or expired proposal must not interrupt the chat surface.
@@ -601,6 +630,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
     required String status,
     required String stage,
     String viewerReason = '',
+    int? revision,
   }) {
     if (!mounted) return;
     final isTerminal = AyueMatchProposalProjection.isTerminal(status);
@@ -620,6 +650,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
         final metadata = Map<String, dynamic>.from(message.metadata);
         if (status.isNotEmpty) metadata['canonical_status'] = status;
         if (stage.isNotEmpty) metadata['stage'] = stage;
+        if (revision != null) metadata['proposal_revision'] = revision;
         if (viewerReason.trim().isNotEmpty) {
           metadata['viewer_reason'] = viewerReason.trim();
         }
@@ -652,6 +683,16 @@ class _MatchChatPageState extends State<MatchChatPage> {
       final response = await _matchmakingService.proactiveCheck(userId);
       if (!mounted || !response.hasNew || response.message.isEmpty) return;
       if (response.type == 'match_connected' && response.otherId.isNotEmpty) {
+        final matchId = _matchIdFromMetadata(response.metadata);
+        if (matchId.isNotEmpty) {
+          _applyProposalState(matchId, status: 'accepted', stage: 'completed');
+          setState(() {
+            _messages.add(
+              const _ChatEntry(text: '雙方都已接受，配對成功！聊天室已經開好了。', isMe: false),
+            );
+          });
+          _scrollToEnd();
+        }
         await _openAcceptedChatFromEvent(response.otherId);
         return;
       }
@@ -767,6 +808,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
           matchId,
           status: response.newStatus,
           stage: nextStage,
+          revision: response.revision,
         );
         setState(() {
           _messages.add(
@@ -788,12 +830,27 @@ class _MatchChatPageState extends State<MatchChatPage> {
           matchId,
           status: response.newStatus,
           stage: response.newStatus,
+          revision: response.revision,
         );
         setState(() {
           _messages.add(
             _ChatEntry(
               text: action == 'cancel' ? '邀請已取消，可以再找下一位。' : '已婉拒這張牽線提案。',
               isMe: false,
+              metadata: action == 'decline'
+                  ? <String, dynamic>{
+                      'presentation_blocks': <Map<String, dynamic>>[
+                        <String, dynamic>{
+                          'title': '已記下婉拒原因',
+                          'text': explicitReasons.isEmpty
+                              ? '這次沒有勾選原因，不會影響婉拒結果。'
+                              : explicitReasons
+                                    .map((reason) => '• $reason')
+                                    .join('\n'),
+                        },
+                      ],
+                    }
+                  : const <String, dynamic>{},
             ),
           );
         });
@@ -814,6 +871,9 @@ class _MatchChatPageState extends State<MatchChatPage> {
             status: currentStatus,
             stage: state['stage']?.toString() ?? '',
             viewerReason: state['viewer_reason']?.toString() ?? '',
+            revision:
+                parseProposalRevision(state['proposal_revision']) ??
+                error.currentRevision,
           );
           setState(() {
             _messages.add(
@@ -1482,6 +1542,9 @@ class _MatchChatPageState extends State<MatchChatPage> {
                         if (currentIndex < messageCount) {
                           final arrayIndex = messageCount - 1 - currentIndex;
                           final message = _messages[arrayIndex];
+                          final cardMatchId = _matchIdFromMetadata(
+                            message.metadata,
+                          );
                           final bool? nextIsMe = (arrayIndex + 1 < messageCount)
                               ? _messages[arrayIndex + 1].isMe
                               : (_showProgress ? false : null);
@@ -1494,10 +1557,10 @@ class _MatchChatPageState extends State<MatchChatPage> {
                             isMediatorCard: message.isMediatorCard,
                             metadata: message.metadata,
                             isActionPending: _pendingCardActions.contains(
-                              message.metadata['match_id']?.toString() ?? '',
+                              cardMatchId,
                             ),
                             isActionFinished: _finishedCardActions.contains(
-                              message.metadata['match_id']?.toString() ?? '',
+                              cardMatchId,
                             ),
                             onCardAction: _respondToMediatorCard,
                             isNextSameSender: isNextSameSender,

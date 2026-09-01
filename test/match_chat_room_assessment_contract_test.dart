@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:dating_app/pages/match_chat_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -28,5 +29,42 @@ void main() {
     expect(menu, contains('深層探索'));
     expect(menu, contains('進行中'));
     expect(menu, contains('等待確認'));
+  });
+
+  test('optimistic public message includes selected mention labels', () {
+    final displayed = composeMentionedMessageText(
+      text: '我想知道這個人的喜好',
+      mentionedIds: const ['contact-1'],
+      contacts: const [
+        {'id': 'contact-1', 'name': '小安'},
+      ],
+    );
+
+    expect(displayed, '@小安 我想知道這個人的喜好');
+  });
+
+  test('proposal revision accepts server numeric and string values', () {
+    expect(parseProposalRevision(3), 3);
+    expect(parseProposalRevision(4.0), 4);
+    expect(parseProposalRevision('5'), 5);
+    expect(parseProposalRevision(null), isNull);
+  });
+
+  test(
+    'proposal cards use nested canonical match id and show decline reasons',
+    () {
+      final source = File('lib/pages/match_chat_page.dart').readAsStringSync();
+      expect(source, contains('final cardMatchId = _matchIdFromMetadata('));
+      expect(source, contains("'title': '已記下婉拒原因'"));
+      expect(source, contains('雙方都已接受，配對成功！'));
+    },
+  );
+
+  test('private final reply replaces the pending placeholder', () {
+    final source = File(
+      'lib/pages/mediator_private_chat_page.dart',
+    ).readAsStringSync();
+    expect(source, contains('_messages[pendingIndex].isPending'));
+    expect(source, contains('_messages[pendingIndex] = _PrivateChatEntry('));
   });
 }

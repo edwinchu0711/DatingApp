@@ -37,11 +37,9 @@ class CachedChatContact {
       photoId: json['photo_id']?.toString(),
       latestMessage: json['latest_message']?.toString() ?? '',
       unread: json['unread'] == true,
-      mediatorUnreadCount:
-          (json['mediator_unread_count'] is num
-              ? (json['mediator_unread_count'] as num).toInt()
-              : int.tryParse(json['mediator_unread_count']?.toString() ?? '') ??
-                0),
+      mediatorUnreadCount: (json['mediator_unread_count'] is num
+          ? (json['mediator_unread_count'] as num).toInt()
+          : int.tryParse(json['mediator_unread_count']?.toString() ?? '') ?? 0),
     );
   }
 }
@@ -108,9 +106,30 @@ class ChatListCacheService {
     );
   }
 
+  /// Removes one hidden/blocked contact from the local list snapshot.
+  Future<void> removeContact(String userId, String contactId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final contacts = await load(userId);
+    if (contacts == null) return;
+    final filtered = contacts
+        .where((contact) => contact.id != contactId)
+        .toList();
+    await prefs.setString(
+      _key(userId),
+      jsonEncode(filtered.map((contact) => contact.toJson()).toList()),
+    );
+    await prefs.setString(
+      '$_keyPrefix:time:$userId',
+      DateTime.now().toIso8601String(),
+    );
+  }
+
   /// True when the cache is recent enough to keep showing while the network
   /// refresh is pending.
-  Future<bool> isFresh(String userId, {Duration maxAge = const Duration(hours: 6)}) async {
+  Future<bool> isFresh(
+    String userId, {
+    Duration maxAge = const Duration(hours: 6),
+  }) async {
     final prefs = await SharedPreferences.getInstance();
     final time = await _cacheTime(prefs, userId);
     if (time == null) return false;

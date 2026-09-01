@@ -158,7 +158,6 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
           throw AyueV3ApiException(event.reply ?? '阿月悄悄話暫時無法回覆。');
         }
       }
-      final streamingIndex = _streamingPendingIndex;
       _streamingPendingIndex = null;
       _streamingBuffer.clear();
       if (response == null) {
@@ -167,11 +166,10 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
       if (!mounted) return;
       setState(() {
         final shouldReplace =
-            streamingIndex != null &&
-            streamingIndex < _messages.length &&
-            _messages[streamingIndex].isPending;
+            pendingIndex < _messages.length &&
+            _messages[pendingIndex].isPending;
         if (shouldReplace) {
-          _messages[streamingIndex] = _PrivateChatEntry(
+          _messages[pendingIndex] = _PrivateChatEntry(
             text: response!.reply,
             isMe: false,
           );
