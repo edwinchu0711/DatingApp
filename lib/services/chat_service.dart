@@ -13,6 +13,31 @@ import 'appwrite_config.dart';
 /// 由 risk_backend 的 `intervention_command` 產生，經 social server
 /// `public_projection()` 整包 passthrough。前端不做語意解讀，
 /// 只依旗標渲染。任何缺漏欄位都以「不顯示 / 0」為安全預設。
+const Set<String> kAllowedInterventionActions = <String>{
+  'dismiss',
+  'leave_conversation',
+  'block_user',
+  'report_user',
+};
+
+class InterventionActionOption {
+  final String action;
+  final String label;
+
+  const InterventionActionOption({required this.action, required this.label});
+
+  static InterventionActionOption? tryParse(Object? raw) {
+    if (raw is! Map) return null;
+    final map = Map<String, dynamic>.from(raw);
+    final action = map['action']?.toString().trim() ?? '';
+    final label = map['label']?.toString().trim() ?? '';
+    if (!kAllowedInterventionActions.contains(action) || label.isEmpty) {
+      return null;
+    }
+    return InterventionActionOption(action: action, label: label);
+  }
+}
+
 class InterventionDirective {
   final String action;
   final String? title;
@@ -27,6 +52,8 @@ class InterventionDirective {
   final int displayThrottleSeconds;
   final bool sanctionExempted;
   final bool suppressed;
+  final String? targetUserId;
+  final List<InterventionActionOption> actionOptions;
   final Map<String, dynamic> throttled;
 
   const InterventionDirective({
@@ -43,6 +70,8 @@ class InterventionDirective {
     this.displayThrottleSeconds = 0,
     this.sanctionExempted = false,
     this.suppressed = false,
+    this.targetUserId,
+    this.actionOptions = const <InterventionActionOption>[],
     this.throttled = const <String, dynamic>{},
   });
 
@@ -61,6 +90,18 @@ class InterventionDirective {
 
     bool asBool(Object? v) => v == true || v?.toString() == 'true';
 
+    final rawTarget = map['target_user_id']?.toString().trim() ?? '';
+    final actionOptions = <InterventionActionOption>[];
+    final rawActions = map['action_options'];
+    if (rawActions is List) {
+      for (final rawAction in rawActions) {
+        final parsed = InterventionActionOption.tryParse(rawAction);
+        if (parsed == null) continue;
+        actionOptions.add(parsed);
+        if (actionOptions.length == 4) break;
+      }
+    }
+
     return InterventionDirective(
       action: action,
       title: content['title']?.toString(),
@@ -75,6 +116,8 @@ class InterventionDirective {
       displayThrottleSeconds: asInt(map['display_throttle_seconds']),
       sanctionExempted: asBool(map['sanction_exempted']),
       suppressed: action == 'suppressed',
+      targetUserId: rawTarget.isEmpty ? null : rawTarget,
+      actionOptions: List<InterventionActionOption>.unmodifiable(actionOptions),
       throttled: map['throttled'] is Map
           ? Map<String, dynamic>.from(map['throttled'] as Map)
           : const <String, dynamic>{},
@@ -98,12 +141,25 @@ class SenderRiskReceipt {
     this.sanctionExempted = false,
   });
 
-  factory SenderRiskReceipt.fromRiskMap(Map<String, dynamic> risk) {
+  factory SenderRiskReceipt.fromRiskMap(
+    Map<String, dynamic> risk, {
+    String? currentUserId,
+  }) {
+    final parsedDirective = InterventionDirective.tryParse(
+      risk['sender_directive'],
+    );
+    final senderDirective =
+        parsedDirective == null ||
+            currentUserId == null ||
+            parsedDirective.targetUserId == null ||
+            parsedDirective.targetUserId == currentUserId
+        ? parsedDirective
+        : null;
     return SenderRiskReceipt(
       level: risk['level']?.toString() ?? 'safe',
       delivery: risk['delivery']?.toString() ?? 'delivered',
       triggeredByMsgId: risk['triggered_by_msg_id']?.toString() ?? '',
-      senderDirective: InterventionDirective.tryParse(risk['sender_directive']),
+      senderDirective: senderDirective,
       sanctionExempted: risk['sanction_exempted'] == true,
     );
   }
@@ -114,7 +170,6 @@ const SenderRiskReceipt kSafeRiskReceipt = SenderRiskReceipt(
   delivery: 'delivered',
   triggeredByMsgId: '',
 );
-
 
 class ChatMessage {
   final String id;
@@ -224,7 +279,13 @@ class ChatMessage {
         messageType: messageType,
         metadata: rawMetadata,
       ),
-      receiverDirective: _receiverDirectiveFrom(metadata, risk),
+      receiverDirective: _receiverDirectiveFrom(
+        metadata,
+        risk,
+        currentUserId: currentUserId,
+        senderId: senderId,
+        messageType: messageType,
+      ),
     );
   }
 
@@ -328,7 +389,13 @@ class ChatMessage {
         messageType: messageType,
         metadata: rawMetadata,
       ),
-      receiverDirective: _receiverDirectiveFrom(metadata, risk),
+      receiverDirective: _receiverDirectiveFrom(
+        metadata,
+        risk,
+        currentUserId: currentUserId,
+        senderId: senderId,
+        messageType: messageType,
+      ),
     );
   }
 }
@@ -337,10 +404,58 @@ class ChatMessage {
 /// 一般訊息的 risk.receiver_directive），寄件方指令永不入庫。
 InterventionDirective? _receiverDirectiveFrom(
   Map<String, dynamic> metadata,
-  Map<String, dynamic> risk,
-) {
-  return InterventionDirective.tryParse(metadata['receiver_directive']) ??
-      InterventionDirective.tryParse(risk['receiver_directive']);
+  Map<String, dynamic> risk, {
+  required String currentUserId,
+  required String senderId,
+  required String messageType,
+}) {
+  final allowLegacy = senderId != currentUserId || messageType == 'system';
+  for (final raw in <Object?>[
+    metadata['receiver_directive'],
+    risk['receiver_directive'],
+  ]) {
+    final directive = InterventionDirective.tryParse(raw);
+    if (directive == null) continue;
+    final target = directive.targetUserId;
+    if ((target != null && target == currentUserId) ||
+        (target == null && allowLegacy)) {
+      return directive;
+    }
+  }
+  return null;
+}
+
+class ChatServiceException implements Exception {
+  final int statusCode;
+  final String message;
+
+  const ChatServiceException(this.statusCode, this.message);
+
+  @override
+  String toString() => message;
+}
+
+class RiskStateSnapshot {
+  final String riskLevel;
+  final int remainingCooldown;
+
+  const RiskStateSnapshot({
+    required this.riskLevel,
+    required this.remainingCooldown,
+  });
+}
+
+class BlockUserResult {
+  final bool already;
+
+  const BlockUserResult({required this.already});
+}
+
+class UserReportResult {
+  final String reportId;
+  final String reviewStatus;
+
+  const UserReportResult({required this.reportId, required this.reviewStatus});
 }
 
 class ChatService {
@@ -360,6 +475,30 @@ class ChatService {
       return configuredBaseUrl.replaceFirst(RegExp(r'/$'), '');
     }
     return 'https://service.misproject.us.ci';
+  }
+
+  static Map<String, dynamic> _decodeResponseMap(http.Response response) {
+    if (response.bodyBytes.isEmpty) return const <String, dynamic>{};
+    try {
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      return decoded is Map
+          ? Map<String, dynamic>.from(decoded)
+          : const <String, dynamic>{};
+    } catch (_) {
+      return const <String, dynamic>{};
+    }
+  }
+
+  static Never _throwResponseError(
+    http.Response response,
+    String fallbackMessage,
+  ) {
+    final body = _decodeResponseMap(response);
+    final detail = body['detail']?.toString().trim();
+    throw ChatServiceException(
+      response.statusCode,
+      detail == null || detail.isEmpty ? fallbackMessage : detail,
+    );
   }
 
   String getRoomId(String currentUserId, String otherUserId) {
@@ -441,7 +580,7 @@ class ChatService {
           )
           .timeout(const Duration(seconds: 45));
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw Exception('Failed to send message (${response.statusCode})');
+        _throwResponseError(response, 'Failed to send message');
       }
       final body = response.body.isEmpty
           ? <String, dynamic>{}
@@ -450,7 +589,10 @@ class ChatService {
       final risk = rawRisk is Map
           ? Map<String, dynamic>.from(rawRisk)
           : const <String, dynamic>{};
-      final receipt = SenderRiskReceipt.fromRiskMap(risk);
+      final receipt = SenderRiskReceipt.fromRiskMap(
+        risk,
+        currentUserId: senderId,
+      );
       final riskLevel = receipt.level;
       final riskDelivery = receipt.delivery;
       final triggeredByMsgId = receipt.triggeredByMsgId;
@@ -485,6 +627,11 @@ class ChatService {
           roomId: roomId,
           fileId: fileId,
           id: localId,
+        ).copyWith(
+          riskLevel: riskLevel,
+          riskDelivery: riskDelivery,
+          triggeredByMsgId: triggeredByMsgId,
+          senderReceipt: receipt,
         );
       }
       return ChatMessage.local(
@@ -546,6 +693,152 @@ class ChatService {
       debugPrint('submitFeedback Error: $e');
       rethrow;
     }
+  }
+
+  /// Submit the protected receiver's free-form intervention report.
+  ///
+  /// This is intentionally separate from person reports and feedback.
+  Future<void> submitReceiverReport({
+    required String triggeredByMsgId,
+    required String receiverId,
+    required String reportText,
+  }) async {
+    final response = await _client
+        .post(
+          Uri.parse('$_baseUrl/api/pair/risk_report'),
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'triggered_by_msg_id': triggeredByMsgId,
+            'receiver_id': receiverId,
+            'report_text': reportText.trim(),
+          }),
+        )
+        .timeout(const Duration(seconds: 45));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwResponseError(response, 'Failed to submit receiver report');
+    }
+  }
+
+  Future<RiskStateSnapshot> getRiskState({
+    required String conversationId,
+    required String userId,
+  }) async {
+    final uri = Uri.parse('$_baseUrl/api/pair/risk_state').replace(
+      queryParameters: <String, String>{
+        'conversation_id': conversationId,
+        'user_id': userId,
+      },
+    );
+    final response = await _client
+        .get(uri)
+        .timeout(const Duration(seconds: 45));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwResponseError(response, 'Failed to load risk state');
+    }
+    final body = _decodeResponseMap(response);
+    final rawRemaining = body['remaining_cooldown'];
+    final remaining = rawRemaining is num
+        ? rawRemaining.toInt()
+        : int.tryParse(rawRemaining?.toString() ?? '') ?? 0;
+    return RiskStateSnapshot(
+      riskLevel: body['risk_level']?.toString() ?? 'safe',
+      remainingCooldown: remaining < 0 ? 0 : remaining,
+    );
+  }
+
+  Future<BlockUserResult> blockUser({
+    required String blockerId,
+    required String blockedId,
+    String? conversationId,
+    String source = 'manual',
+  }) async {
+    final response = await _client
+        .post(
+          Uri.parse('$_baseUrl/api/pair/risk_block'),
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'blocker_id': blockerId,
+            'blocked_id': blockedId,
+            if (conversationId != null && conversationId.isNotEmpty)
+              'conversation_id': conversationId,
+            'source': source,
+          }),
+        )
+        .timeout(const Duration(seconds: 45));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwResponseError(response, 'Failed to block user');
+    }
+    final body = _decodeResponseMap(response);
+    return BlockUserResult(already: body['already'] == true);
+  }
+
+  Future<void> unblockUser({
+    required String blockerId,
+    required String blockedId,
+  }) async {
+    final response = await _client
+        .post(
+          Uri.parse('$_baseUrl/api/pair/risk_unblock'),
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode({'blocker_id': blockerId, 'blocked_id': blockedId}),
+        )
+        .timeout(const Duration(seconds: 45));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwResponseError(response, 'Failed to unblock user');
+    }
+  }
+
+  Future<List<String>> getBlockedUserIds(String userId) async {
+    final uri = Uri.parse(
+      '$_baseUrl/api/pair/risk_blocks',
+    ).replace(queryParameters: <String, String>{'user_id': userId});
+    final response = await _client
+        .get(uri)
+        .timeout(const Duration(seconds: 45));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwResponseError(response, 'Failed to load blocked users');
+    }
+    final rawIds = _decodeResponseMap(response)['blocked_user_ids'];
+    if (rawIds is! List) return const <String>[];
+    return <String>[
+      for (final raw in rawIds)
+        if (raw.toString().trim().isNotEmpty) raw.toString(),
+    ];
+  }
+
+  Future<UserReportResult> reportUser({
+    required String reporterId,
+    required String reportedId,
+    required String reasonCategory,
+    String? conversationId,
+    String? detailText,
+    String? triggeredByMsgId,
+  }) async {
+    final detail = detailText?.trim() ?? '';
+    final trigger = triggeredByMsgId?.trim() ?? '';
+    final response = await _client
+        .post(
+          Uri.parse('$_baseUrl/api/pair/risk_report_user'),
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'reporter_id': reporterId,
+            'reported_id': reportedId,
+            if (conversationId != null && conversationId.isNotEmpty)
+              'conversation_id': conversationId,
+            'reason_category': reasonCategory,
+            if (detail.isNotEmpty) 'detail_text': detail,
+            if (trigger.isNotEmpty) 'triggered_by_msg_id': trigger,
+          }),
+        )
+        .timeout(const Duration(seconds: 45));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwResponseError(response, 'Failed to report user');
+    }
+    final body = _decodeResponseMap(response);
+    return UserReportResult(
+      reportId: body['report_id']?.toString() ?? '',
+      reviewStatus: body['review_status']?.toString() ?? 'pending',
+    );
   }
 
   /// Submit a sender appeal for one intervention.

@@ -8,14 +8,17 @@ import 'package:image_picker/image_picker.dart';
 
 import '../services/auth_service.dart';
 import '../services/chat_image_cache.dart';
+import '../services/chat_list_cache.dart';
 import '../services/chat_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../services/risk_test_controls.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/chat_gif_content.dart';
 import '../widgets/chat_image_content.dart';
 import '../widgets/chat_image_picker_sheet.dart';
 import '../widgets/custom_widgets.dart';
 import '../widgets/intervention_widgets.dart';
+import '../widgets/report_user_sheet.dart';
 import '../widgets/relationship_date_coordination_card.dart';
 import 'ayue_calendar_page.dart';
 import 'mediator_private_chat_page.dart';
@@ -55,6 +58,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   Timer? _mediatorUnreadTimer;
   bool _hasMediatorUnread = false;
   bool _isSendingImage = false;
+  bool _isBlockingUser = false;
   bool _showImagePicker = false;
   RealtimeSubscription? _realtimeSubscription;
   Future<List<int>>? _otherAvatarFuture;
@@ -102,6 +106,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     _hasMediatorUnread = widget.mediatorUnreadCount > 0;
     _scrollController.addListener(_onScrollChanged);
     _loadMessages();
+    _loadRiskState();
     _startPolling();
     _startMediatorUnreadPolling();
   }
@@ -127,8 +132,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
             // observation 的環境圖示不進卡片，由 _buildAmbientSlot 處理。
             msg.receiverDirective!.action != 'show_ambient_icon' &&
             !_answeredInterventionIds.contains(msg.triggeredByMsgId) &&
-            (msg.senderId == widget.otherUserId ||
-                msg.messageType == 'system'))
+            (msg.senderId == widget.otherUserId || msg.messageType == 'system'))
           msg,
     ];
     if (candidates.isEmpty) return null;
@@ -186,11 +190,10 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     final target = _receiverCardTarget;
     if (target == null || text.trim().isEmpty) return;
     try {
-      await _chatService.submitFeedback(
+      await _chatService.submitReceiverReport(
         triggeredByMsgId: target.triggeredByMsgId,
-        role: 'receiver',
-        feedback: 'uncomfortable',
-        detail: text,
+        receiverId: widget.currentUserId,
+        reportText: text,
       );
       _answeredInterventionIds.add(target.triggeredByMsgId);
       _showInlineNotice('已收到你的回饋，謝謝你讓我們更安全。');
@@ -200,9 +203,138 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     }
   }
 
-  void _showPlaceholderAction(String label) {
-    // 封鎖／檢舉／停止對話等後端 API 尚未就緒（Phase 4），先顯示 notice。
-    _showInlineNotice('$label 功能即將推出');
+  Future<void> _loadRiskState() async {
+    try {
+      final conversationId = _chatService.getRoomId(
+        widget.currentUserId,
+        widget.otherUserId,
+      );
+      final snapshot = await _chatService.getRiskState(
+        conversationId: conversationId,
+        userId: widget.currentUserId,
+      );
+      if (!mounted) return;
+      final skippedForTesting = await RiskTestControls.isCooldownSkipped(
+        userId: widget.currentUserId,
+        conversationId: conversationId,
+        remainingSeconds: snapshot.remainingCooldown,
+      );
+      if (!mounted) return;
+      if (skippedForTesting) {
+        _senderCooldown.stop();
+        return;
+      }
+      if (_showImagePicker && snapshot.remainingCooldown > 0) {
+        setState(() => _showImagePicker = false);
+      }
+      _senderCooldown.start(snapshot.remainingCooldown);
+    } catch (e) {
+      debugPrint('Failed to restore risk state: $e');
+    }
+  }
+
+  Future<void> _handleReceiverAction(InterventionActionOption option) async {
+    switch (option.action) {
+      case 'dismiss':
+        _dismissReceiverCard();
+        return;
+      case 'leave_conversation':
+        if (mounted) Navigator.of(context).pop();
+        return;
+      case 'block_user':
+        await _blockOtherUser(source: 'intervention');
+        return;
+      case 'report_user':
+        await _reportOtherUser(
+          triggeredByMsgId: _receiverCardTarget?.triggeredByMsgId,
+        );
+        return;
+    }
+  }
+
+  Future<void> _blockOtherUser({String source = 'manual'}) async {
+    if (_isBlockingUser) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('封鎖這位使用者？'),
+        content: const Text('封鎖後雙方都無法傳送訊息，對方也不會出現在聯絡人與新配對中。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('確認封鎖'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _isBlockingUser = true);
+    try {
+      await _chatService.blockUser(
+        blockerId: widget.currentUserId,
+        blockedId: widget.otherUserId,
+        conversationId: _chatService.getRoomId(
+          widget.currentUserId,
+          widget.otherUserId,
+        ),
+        source: source,
+      );
+      try {
+        await ChatListCacheService().removeContact(
+          widget.currentUserId,
+          widget.otherUserId,
+        );
+      } catch (cacheError) {
+        // The server block is authoritative. A cache cleanup failure must not
+        // make the UI claim that the already-applied block failed.
+        debugPrint('Failed to remove blocked contact from cache: $cacheError');
+      }
+      if (!mounted) return;
+      setState(() {
+        _messages = <ChatMessage>[];
+        _receiverCardTarget = null;
+      });
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      debugPrint('Failed to block user: $e');
+      if (mounted) {
+        setState(() => _isBlockingUser = false);
+        _showInlineNotice('目前無法完成封鎖，請稍後再試。', isError: true);
+      }
+    }
+  }
+
+  Future<void> _reportOtherUser({String? triggeredByMsgId}) async {
+    final draft = await showUserReportSheet(context);
+    if (draft == null || !mounted) return;
+    try {
+      await _chatService.reportUser(
+        reporterId: widget.currentUserId,
+        reportedId: widget.otherUserId,
+        conversationId: _chatService.getRoomId(
+          widget.currentUserId,
+          widget.otherUserId,
+        ),
+        reasonCategory: draft.reasonCategory,
+        detailText: draft.detailText,
+        triggeredByMsgId: triggeredByMsgId,
+      );
+      if (!mounted) return;
+      if (triggeredByMsgId != null && triggeredByMsgId.isNotEmpty) {
+        _answeredInterventionIds.add(triggeredByMsgId);
+        setState(() => _receiverCardTarget = null);
+      }
+      _showInlineNotice('檢舉已送出，將交由人工審核。');
+    } catch (e) {
+      debugPrint('Failed to report user: $e');
+      if (mounted) {
+        _showInlineNotice('檢舉送出失敗，請稍後再試。', isError: true);
+      }
+    }
   }
 
   bool _onScrollNotification(ScrollNotification notification) {
@@ -272,13 +404,8 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     if (fileIds.isEmpty) return;
     try {
       await Future.wait(
-        fileIds.map(
-          (id) => cache.prefetch(id).catchError((_) {}),
-        ),
-      ).timeout(
-        const Duration(seconds: 4),
-        onTimeout: () => <void>[],
-      );
+        fileIds.map((id) => cache.prefetch(id).catchError((_) {})),
+      ).timeout(const Duration(seconds: 4), onTimeout: () => <void>[]);
     } catch (_) {
       // Never block showing the chat on image prefetch failures.
     }
@@ -369,13 +496,14 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           });
         }
         if (senderDirective != null && !senderDirective.suppressed) {
-          await _presentSenderDirective(senderDirective, result.triggeredByMsgId);
+          await _presentSenderDirective(
+            senderDirective,
+            result.triggeredByMsgId,
+          );
           return;
         }
         _showInlineNotice(
-          result.riskLevel == 'unavailable'
-              ? '安全檢查暫時無法完成，訊息未送出'
-              : '訊息因安全考量未送出',
+          result.riskLevel == 'unavailable' ? '安全檢查暫時無法完成，訊息未送出' : '訊息因安全考量未送出',
           isError: true,
         );
         return;
@@ -406,7 +534,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           );
         });
       }
-      _showInlineNotice('訊息送不出去：$e', isError: true);
+      _handleSendException(e, localMsg.id, contentLabel: '訊息');
     }
   }
 
@@ -420,6 +548,21 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         break;
       case 'show_modal_warning':
       case 'block_message':
+        final conversationId = _chatService.getRoomId(
+          widget.currentUserId,
+          widget.otherUserId,
+        );
+        final skippedForTesting = await RiskTestControls.isCooldownSkipped(
+          userId: widget.currentUserId,
+          conversationId: conversationId,
+          remainingSeconds: directive.cooldownSeconds,
+        );
+        if (!mounted) return;
+        if (directive.cooldownSeconds > 0 && !skippedForTesting) {
+          if (_showImagePicker) setState(() => _showImagePicker = false);
+          _senderCooldown.start(directive.cooldownSeconds);
+          unawaited(_loadRiskState());
+        }
         await showDialog<void>(
           context: context,
           barrierDismissible: !directive.requireAcknowledgment,
@@ -432,13 +575,44 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
             ),
           ),
         );
-        if (directive.cooldownSeconds > 0) {
-          _senderCooldown.start(directive.cooldownSeconds);
-        }
         break;
       default:
         break;
     }
+  }
+
+  Future<void> _skipCooldownForTesting() async {
+    final conversationId = _chatService.getRoomId(
+      widget.currentUserId,
+      widget.otherUserId,
+    );
+    final remainingSeconds = _senderCooldown.remainingSeconds;
+    if (!RiskTestControls.canSkipFor(widget.currentUserId) ||
+        remainingSeconds <= 0) {
+      return;
+    }
+
+    // Give immediate visual feedback. On Web, SharedPreferences persistence can
+    // take long enough that awaiting it first makes the first tap look ignored.
+    _senderCooldown.stop();
+    _showInlineNotice('測試帳號：已解除本機冷卻。');
+
+    final skipped = await RiskTestControls.skipCooldown(
+      userId: widget.currentUserId,
+      conversationId: conversationId,
+      remainingSeconds: remainingSeconds,
+    );
+    if (!mounted) return;
+    if (!skipped) {
+      _senderCooldown.start(remainingSeconds);
+      _showInlineNotice('無法解除本機冷卻，請再試一次。', isError: true);
+      return;
+    }
+
+    // A risk-state request that was already in flight can finish after the
+    // optimistic stop above. Re-apply the persisted override so that stale
+    // response cannot make the same cooldown appear to start again.
+    _senderCooldown.stop();
   }
 
   void _toggleImagePicker() {
@@ -461,21 +635,25 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   Future<void> _uploadAndSendImage(XFile picked) async {
     if (_isSendingImage || _senderCooldown.isCooling) return;
     setState(() => _isSendingImage = true);
-    late final ChatMessage localMsg;
+    ChatMessage? localMsg;
     try {
       final bytes = await picked.readAsBytes();
       if (!mounted) return;
 
-      localMsg = ChatMessage.image(
+      final pendingMessage = ChatMessage.image(
         senderId: widget.currentUserId,
         receiverId: widget.otherUserId,
-        roomId: _chatService.getRoomId(widget.currentUserId, widget.otherUserId),
+        roomId: _chatService.getRoomId(
+          widget.currentUserId,
+          widget.otherUserId,
+        ),
         fileId: '',
         localPath: picked.path,
       ).copyWith(isPending: true);
+      localMsg = pendingMessage;
 
       setState(() {
-        _messages.insert(0, localMsg);
+        _messages.insert(0, pendingMessage);
         _userScrolledAway = false;
       });
       _scrollController.animateTo(
@@ -495,11 +673,12 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         senderId: widget.currentUserId,
         receiverId: widget.otherUserId,
         content: '',
-        clientMessageId: localMsg.id,
+        clientMessageId: pendingMessage.id,
         fileId: fileId,
       );
       if (!mounted) return;
-      final idx = _messages.indexWhere((m) => m.id == localMsg.id);
+      final idx = _messages.indexWhere((m) => m.id == pendingMessage.id);
+      final senderDirective = result.senderReceipt?.senderDirective;
       if (result.isFailed) {
         if (idx >= 0) {
           setState(() {
@@ -511,6 +690,13 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
             );
           });
         }
+        if (senderDirective != null && !senderDirective.suppressed) {
+          await _presentSenderDirective(
+            senderDirective,
+            result.triggeredByMsgId,
+          );
+          return;
+        }
         _showInlineNotice('圖片因安全考量未送出', isError: true);
         return;
       }
@@ -519,10 +705,16 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           _messages[idx] = _messages[idx].copyWith(isPending: false);
         });
       }
+      if (senderDirective != null && !senderDirective.suppressed) {
+        await _presentSenderDirective(senderDirective, result.triggeredByMsgId);
+      }
     } catch (e) {
       debugPrint('Failed to send image: $e');
       if (!mounted) return;
-      final idx = _messages.indexWhere((m) => m.id == localMsg.id);
+      final localId = localMsg?.id;
+      final idx = localId == null
+          ? -1
+          : _messages.indexWhere((m) => m.id == localId);
       if (idx >= 0) {
         setState(() {
           _messages[idx] = _messages[idx].copyWith(
@@ -531,7 +723,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           );
         });
       }
-      _showInlineNotice('圖片送不出去：$e', isError: true);
+      _handleSendException(e, localId, contentLabel: '圖片');
     } finally {
       if (mounted) setState(() => _isSendingImage = false);
     }
@@ -546,9 +738,9 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
 
     final headerContent = Container(
       decoration: BoxDecoration(
-        color: DreamyColors.chatHeaderBackground(context).withValues(
-          alpha: kIsWeb ? 0.96 : 0.88,
-        ),
+        color: DreamyColors.chatHeaderBackground(
+          context,
+        ).withValues(alpha: kIsWeb ? 0.96 : 0.88),
         border: Border(
           bottom: BorderSide(
             color: DreamyColors.chatBarBorder(context),
@@ -595,16 +787,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                 directive: _receiverCardTarget!.receiverDirective!,
                 onSubmitFeedback: _submitReceiverFeedback,
                 onSubmitReport: _submitReceiverReport,
-                onBlock: () => _showPlaceholderAction('封鎖'),
-                onReport: () => _showPlaceholderAction('檢舉'),
-                onEndChat: () => _showPlaceholderAction('停止對話'),
-                onContinueChat:
-                    _receiverCardTarget!.receiverDirective!.showOptions &&
-                            _receiverCardTarget!.receiverDirective!.action ==
-                                'show_blocked_notice'
-                        ? _dismissReceiverCard
-                        : null,
-                onDismiss: _dismissReceiverCard,
+                onAction: _handleReceiverAction,
               ),
             if (_receiverCardTarget == null) _buildAmbientSlot(),
             Expanded(
@@ -813,6 +996,27 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
             ),
           ),
         ),
+        OtterActionMenu(
+          tooltip: '聊天安全選項',
+          icon: Icons.more_vert_rounded,
+          iconColor: DreamyColors.textSubColor(context),
+          iconSize: 22,
+          actions: [
+            OtterActionMenuAction(
+              value: 'block',
+              label: '封鎖',
+              icon: Icons.block_rounded,
+              destructive: true,
+              onTap: () => unawaited(_blockOtherUser()),
+            ),
+            OtterActionMenuAction(
+              value: 'report',
+              label: '檢舉',
+              icon: Icons.flag_outlined,
+              onTap: () => unawaited(_reportOtherUser()),
+            ),
+          ],
+        ),
       ],
     );
   }
@@ -936,9 +1140,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                       color: textColor,
                       fontSize: isDrift ? 15 : 16,
                       height: isDrift ? 1.4 : 1.5,
-                      decoration: isFailed
-                          ? TextDecoration.lineThrough
-                          : null,
+                      decoration: isFailed ? TextDecoration.lineThrough : null,
                     ),
                   ),
                   if (isFailed) ...[
@@ -946,9 +1148,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                     Icon(
                       Icons.error_outline_rounded,
                       size: 14,
-                      color: const Color(
-                        0xFFE53935,
-                      ).withValues(alpha: 0.8),
+                      color: const Color(0xFFE53935).withValues(alpha: 0.8),
                     ),
                   ],
                 ],
@@ -980,9 +1180,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
             ],
           ],
           if (isMe) timeWidget,
-          Flexible(
-            child: messageBody,
-          ),
+          Flexible(child: messageBody),
           if (!isMe) timeWidget,
         ],
       ),
@@ -1126,6 +1324,30 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     );
   }
 
+  void _handleSendException(
+    Object error,
+    String? localMessageId, {
+    required String contentLabel,
+  }) {
+    final statusCode = error is ChatServiceException ? error.statusCode : null;
+    if (statusCode == 403 || statusCode == 503) {
+      if (localMessageId != null) {
+        setState(
+          () =>
+              _messages.removeWhere((message) => message.id == localMessageId),
+        );
+      }
+      _showInlineNotice(
+        statusCode == 403
+            ? '目前無法傳送$contentLabel。'
+            : '安全服務暫時無法確認，$contentLabel未送出。',
+        isError: true,
+      );
+      return;
+    }
+    _showInlineNotice('$contentLabel送出失敗，請稍後再試。', isError: true);
+  }
+
   Widget _buildBottomInputArea() {
     final isDrift = DreamyColors.isEtherealDrift(context);
     final double radius = isDrift ? 20.0 : 28.0;
@@ -1136,9 +1358,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         strokeWidth: 1.0,
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(radius),
-        ),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(radius)),
         child: Container(
           padding: EdgeInsets.fromLTRB(
             12,
@@ -1147,9 +1367,9 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
             isDrift ? 6 : 10,
           ),
           decoration: BoxDecoration(
-            color: DreamyColors.chatInputBackground(context).withValues(
-              alpha: 0.96,
-            ),
+            color: DreamyColors.chatInputBackground(
+              context,
+            ).withValues(alpha: 0.96),
             boxShadow: [
               BoxShadow(
                 color: DreamyColors.isLight(context)
@@ -1161,113 +1381,129 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
             ],
           ),
           child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (_senderBannerDirective != null)
-                SenderReflectionBanner(directive: _senderBannerDirective!),
-              ListenableBuilder(
-                listenable: _senderCooldown,
-                builder: (context, _) {
-                  final cooling = _senderCooldown.isCooling;
-                  return Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (cooling)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.lock_clock_outlined,
-                                size: 14,
-                                color: DreamyColors.textSubColor(context),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                _senderCooldown.label,
-                                style: TextStyle(
-                                  fontSize: 12,
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_senderBannerDirective != null)
+                  SenderReflectionBanner(directive: _senderBannerDirective!),
+                ListenableBuilder(
+                  listenable: _senderCooldown,
+                  builder: (context, _) {
+                    final cooling = _senderCooldown.isCooling;
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (cooling)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.lock_clock_outlined,
+                                  size: 14,
                                   color: DreamyColors.textSubColor(context),
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
                                 ),
-                              ),
-                            ],
+                                const SizedBox(width: 6),
+                                Text(
+                                  _senderCooldown.label,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: DreamyColors.textSubColor(context),
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                                if (RiskTestControls.canSkipFor(
+                                  widget.currentUserId,
+                                )) ...[
+                                  const Spacer(),
+                                  TextButton(
+                                    key: const ValueKey<String>(
+                                      'risk-cooldown-skip',
+                                    ),
+                                    onPressed: () => _skipCooldownForTesting(),
+                                    child: const Text('解除冷卻'),
+                                  ),
+                                ],
+                              ],
+                            ),
                           ),
+                        Row(
+                          children: [
+                            IconButton(
+                              tooltip: '傳送圖片',
+                              onPressed: _isSendingImage || cooling
+                                  ? null
+                                  : _toggleImagePicker,
+                              icon: Icon(
+                                _showImagePicker
+                                    ? Icons.keyboard_hide_outlined
+                                    : Icons.image_outlined,
+                              ),
+                              color: _showImagePicker
+                                  ? DreamyColors.brand(context)
+                                  : DreamyColors.textSubColor(context),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: SystemInputField(
+                                controller: _messageController,
+                                focusNode: _messageFocusNode,
+                                enabled: !cooling,
+                                onTap: () {
+                                  if (_showImagePicker) {
+                                    setState(() {
+                                      _showImagePicker = false;
+                                    });
+                                  }
+                                },
+                                minLines: 1,
+                                maxLines: 5,
+                                textInputAction: TextInputAction.send,
+                                onSubmitted: (_) => _sendMessage(),
+                                hint: cooling ? '冷卻中…' : '傳一點真實的你...',
+                                fontSize: isDrift ? 15 : 16,
+                                contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: isDrift ? 12 : 14,
+                                ),
+                                borderWidth: 2,
+                                borderColor: DreamyColors.border(context)
+                                    .withValues(
+                                      alpha: DreamyColors.isLight(context)
+                                          ? 0.9
+                                          : 1.0,
+                                    ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            GlowButton(
+                              onPressed: cooling ? null : _sendMessage,
+                              height: isDrift ? 38 : 48,
+                              radius: isDrift ? 18 : 24,
+                              padding: EdgeInsets.symmetric(
+                                horizontal: isDrift ? 10 : 14,
+                              ),
+                              child: Icon(
+                                Icons.send_rounded,
+                                size: isDrift ? 18 : 24,
+                                color: DreamyColors.brandForeground(context),
+                              ),
+                            ),
+                          ],
                         ),
-                      Row(
-                        children: [
-                          IconButton(
-                            tooltip: '傳送圖片',
-                            onPressed:
-                                _isSendingImage || cooling ? null : _toggleImagePicker,
-                            icon: Icon(
-                              _showImagePicker
-                                  ? Icons.keyboard_hide_outlined
-                                  : Icons.image_outlined,
-                            ),
-                            color: _showImagePicker
-                                ? DreamyColors.brand(context)
-                                : DreamyColors.textSubColor(context),
-                            visualDensity: VisualDensity.compact,
-                          ),
-                          const SizedBox(width: 4),
-                          Expanded(
-                            child: SystemInputField(
-                              controller: _messageController,
-                              focusNode: _messageFocusNode,
-                              enabled: !cooling,
-                              onTap: () {
-                                if (_showImagePicker) {
-                                  setState(() {
-                                    _showImagePicker = false;
-                                  });
-                                }
-                              },
-                              minLines: 1,
-                              maxLines: 5,
-                              textInputAction: TextInputAction.send,
-                              onSubmitted: (_) => _sendMessage(),
-                              hint: cooling ? '冷卻中…' : '傳一點真實的你...',
-                              fontSize: isDrift ? 15 : 16,
-                              contentPadding: EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: isDrift ? 12 : 14,
-                              ),
-                              borderWidth: 2,
-                              borderColor: DreamyColors.border(context).withValues(
-                                alpha: DreamyColors.isLight(context) ? 0.9 : 1.0,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          GlowButton(
-                            onPressed: cooling ? null : _sendMessage,
-                            height: isDrift ? 38 : 48,
-                            radius: isDrift ? 18 : 24,
-                            padding: EdgeInsets.symmetric(
-                              horizontal: isDrift ? 10 : 14,
-                            ),
-                            child: Icon(
-                              Icons.send_rounded,
-                              size: isDrift ? 18 : 24,
-                              color: DreamyColors.brandForeground(context),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  );
-                },
-              ),
-            ],
+                      ],
+                    );
+                  },
+                ),
+              ],
+            ),
           ),
         ),
       ),
-    ),
     );
   }
 
@@ -1302,4 +1538,3 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     );
   }
 }
-

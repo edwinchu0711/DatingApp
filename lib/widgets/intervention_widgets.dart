@@ -40,6 +40,12 @@ class SenderCooldownController extends ChangeNotifier {
     return '冷卻中 $mm:$ss';
   }
 
+  @visibleForTesting
+  static int secondsRemainingBetween(DateTime until, DateTime now) {
+    final millisecondsLeft = until.difference(now).inMilliseconds;
+    return millisecondsLeft <= 0 ? 0 : (millisecondsLeft + 999) ~/ 1000;
+  }
+
   void start(int seconds) {
     _timer?.cancel();
     if (seconds <= 0) {
@@ -57,7 +63,7 @@ class SenderCooldownController extends ChangeNotifier {
         stop();
         return;
       }
-      final left = until.difference(DateTime.now()).inSeconds;
+      final left = secondsRemainingBetween(until, DateTime.now());
       if (left <= 0) {
         stop();
       } else {
@@ -90,22 +96,14 @@ class ReceiverSafetyCard extends StatefulWidget {
   final InterventionDirective directive;
   final void Function(String feedback)? onSubmitFeedback;
   final void Function(String text)? onSubmitReport;
-  final VoidCallback? onBlock;
-  final VoidCallback? onReport;
-  final VoidCallback? onEndChat;
-  final VoidCallback? onContinueChat;
-  final VoidCallback? onDismiss;
+  final FutureOr<void> Function(InterventionActionOption option)? onAction;
 
   const ReceiverSafetyCard({
     super.key,
     required this.directive,
     this.onSubmitFeedback,
     this.onSubmitReport,
-    this.onBlock,
-    this.onReport,
-    this.onEndChat,
-    this.onContinueChat,
-    this.onDismiss,
+    this.onAction,
   });
 
   @override
@@ -193,12 +191,11 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
                         width: 36,
                         height: 36,
                         fit: BoxFit.contain,
-                        errorBuilder: (context, error, stackTrace) =>
-                            Icon(
-                              Icons.shield_outlined,
-                              size: 24,
-                              color: DreamyColors.brand(context),
-                            ),
+                        errorBuilder: (context, error, stackTrace) => Icon(
+                          Icons.shield_outlined,
+                          size: 24,
+                          color: DreamyColors.brand(context),
+                        ),
                       ),
                     ),
                   )
@@ -232,13 +229,6 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
                     ],
                   ),
                 ),
-                if (widget.onDismiss != null)
-                  IconButton(
-                    tooltip: '關閉',
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.close, size: 18),
-                    onPressed: widget.onDismiss,
-                  ),
               ],
             ),
             if (d.showFeedbackButtons && !_expanded) ...[
@@ -268,23 +258,24 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
               Text(
                 '已記錄',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: DreamyColors.textSubColor(context),
-                    ),
+                  color: DreamyColors.textSubColor(context),
+                ),
               ),
-              if (d.showOptions) ...[
+              if (d.showOptions &&
+                  d.actionOptions.isNotEmpty &&
+                  widget.onAction != null) ...[
                 const SizedBox(height: 6),
                 Wrap(
                   spacing: 8,
                   runSpacing: 6,
                   children: [
-                    if (widget.onContinueChat != null)
-                      _ActionChip(label: '繼續對話', onTap: widget.onContinueChat!),
-                    if (widget.onBlock != null)
-                      _ActionChip(label: '封鎖', onTap: widget.onBlock!),
-                    if (widget.onReport != null)
-                      _ActionChip(label: '檢舉', onTap: widget.onReport!),
-                    if (widget.onEndChat != null)
-                      _ActionChip(label: '停止對話', onTap: widget.onEndChat!),
+                    for (final option in d.actionOptions)
+                      _ActionChip(
+                        label: option.label,
+                        onTap: () {
+                          widget.onAction!(option);
+                        },
+                      ),
                   ],
                 ),
               ],
@@ -312,8 +303,7 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
                     Padding(
                       padding: const EdgeInsets.only(top: 6),
                       child: GlowButton(
-                        onPressed:
-                            _submittingReport ? null : _submitReport,
+                        onPressed: _submittingReport ? null : _submitReport,
                         height: 34,
                         radius: 16,
                         padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -326,10 +316,7 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
                                   color: Colors.white,
                                 ),
                               )
-                            : const Text(
-                                '送出',
-                                style: TextStyle(fontSize: 13),
-                              ),
+                            : const Text('送出', style: TextStyle(fontSize: 13)),
                       ),
                     ),
                   ],
@@ -402,7 +389,8 @@ class SenderReflectionBanner extends StatelessWidget {
 
 /// 寄件方跳窗（restricted／blocked 正常施加）。
 ///
-/// 必須處理才能繼續；有冷卻倒數；blocked 級刻意不放吉祥物。
+/// 必須處理才能繼續；blocked 級刻意不放吉祥物。
+/// 冷卻倒數由聊天室底部輸入區依 `/state` 統一管理，modal 本身不鎖按鈕。
 class SenderInterventionModal extends StatefulWidget {
   final InterventionDirective directive;
   final Future<void> Function(String appealText)? onSubmitAppeal;
@@ -420,35 +408,15 @@ class SenderInterventionModal extends StatefulWidget {
 
 class _SenderInterventionModalState extends State<SenderInterventionModal> {
   final TextEditingController _appealController = TextEditingController();
-  late int _remaining;
-  Timer? _timer;
   bool _submitting = false;
 
   @override
-  void initState() {
-    super.initState();
-    _remaining = widget.directive.cooldownSeconds;
-    if (_remaining > 0) {
-      _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (_remaining <= 1) {
-          _timer?.cancel();
-          setState(() => _remaining = 0);
-        } else {
-          setState(() => _remaining -= 1);
-        }
-      });
-    }
-  }
-
-  @override
   void dispose() {
-    _timer?.cancel();
     _appealController.dispose();
     super.dispose();
   }
 
-  bool get _canConfirm =>
-      _remaining <= 0 || !widget.directive.requireAcknowledgment;
+  bool get _canConfirm => !_submitting;
 
   Future<void> _confirm() async {
     if (!_canConfirm) return;
@@ -473,9 +441,6 @@ class _SenderInterventionModalState extends State<SenderInterventionModal> {
     final mascotAsset = interventionMascotAsset(d.mascot);
     // 寄件方 blocked 與豁免級不放圖（豁免本來就不會是 modal）。
     final showMascot = mascotAsset.isNotEmpty && d.mascot != null;
-    final mm = (_remaining ~/ 60).toString().padLeft(2, '0');
-    final ss = (_remaining % 60).toString().padLeft(2, '0');
-
     return AlertDialog(
       backgroundColor: DreamyColors.surface(context),
       title: Text(d.title ?? ''),
@@ -508,8 +473,8 @@ class _SenderInterventionModalState extends State<SenderInterventionModal> {
               Text(
                 '如果覺得是誤判，可以說明情況。',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: DreamyColors.textSubColor(context),
-                    ),
+                  color: DreamyColors.textSubColor(context),
+                ),
               ),
               const SizedBox(height: 6),
               SystemInputField(
@@ -524,42 +489,22 @@ class _SenderInterventionModalState extends State<SenderInterventionModal> {
           ],
         ),
       ),
-      actionsAlignment: MainAxisAlignment.spaceBetween,
       actions: [
-        if (_remaining > 0)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Text(
-              '$mm:$ss',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: DreamyColors.textSubColor(context),
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-            ),
-          )
-        else
-          const SizedBox.shrink(),
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextButton(
-              onPressed:
-                  _submitting || !_canConfirm ? null : () => Navigator.of(context).pop(),
-              child: const Text('確認'),
-            ),
-            if (d.allowReportText)
-              ElevatedButton(
-                onPressed: _submitting || !_canConfirm ? null : _confirm,
-                child: _submitting
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Text('送出說明'),
-              ),
-          ],
+        TextButton(
+          onPressed: _canConfirm ? () => Navigator.of(context).pop() : null,
+          child: const Text('確認'),
         ),
+        if (d.allowReportText)
+          ElevatedButton(
+            onPressed: _canConfirm ? _confirm : null,
+            child: _submitting
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Text('送出說明'),
+          ),
       ],
     );
   }
@@ -608,11 +553,7 @@ class _ChoiceChip extends StatelessWidget {
   final bool selected;
   final VoidCallback? onTap;
 
-  const _ChoiceChip({
-    required this.label,
-    required this.selected,
-    this.onTap,
-  });
+  const _ChoiceChip({required this.label, required this.selected, this.onTap});
 
   @override
   Widget build(BuildContext context) {

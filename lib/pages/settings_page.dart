@@ -17,6 +17,7 @@ import '../widgets/custom_widgets.dart';
 import '../widgets/post_detail_modal.dart';
 import 'create_post_page.dart';
 import 'ayue_memory_page.dart';
+import 'blocked_users_page.dart';
 import 'login_page.dart';
 
 const List<String> _taiwanCities = [
@@ -151,10 +152,9 @@ class _SettingsPageState extends State<SettingsPage> {
       final results = await Future.wait<Object?>([
         _loadPosts(),
         _authService.getUserProfile(user.$id),
-        _matchmakingService.getMatchingAnalysis(user.$id).then<Object?>(
-          (analysis) => analysis,
-          onError: (Object _) => null,
-        ),
+        _matchmakingService
+            .getMatchingAnalysis(user.$id)
+            .then<Object?>((analysis) => analysis, onError: (Object _) => null),
       ]);
       if (!mounted) return;
       final profile = results[1] as models.Document?;
@@ -236,9 +236,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: ListView(
                   physics: const ClampingScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
-                  children: [
-                    _buildProfileCard(),
-                  ],
+                  children: [_buildProfileCard()],
                 ),
               ),
       ),
@@ -876,7 +874,14 @@ class _SettingsPageState extends State<SettingsPage> {
               Icons.chevron_right,
               color: DreamyColors.textSubColor(context),
             ),
-            onTap: () {},
+            onTap: _userId == null
+                ? null
+                : () => Navigator.push<void>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => BlockedUsersPage(userId: _userId!),
+                    ),
+                  ),
           ),
           _settingTile(
             icon: Icons.help_outline,
@@ -1641,10 +1646,7 @@ class DriftSettingsPage extends StatelessWidget {
   Widget _buildDriftTitle(BuildContext context) {
     return ShaderMask(
       shaderCallback: (bounds) => LinearGradient(
-        colors: [
-          DreamyColors.brand(context),
-          DreamyColors.tertiary(context),
-        ],
+        colors: [DreamyColors.brand(context), DreamyColors.tertiary(context)],
       ).createShader(bounds),
       child: const Text(
         '設定',
@@ -1685,10 +1687,7 @@ class DriftSettingsPage extends StatelessWidget {
           decoration: BoxDecoration(
             borderRadius: shape,
             color: subtleErrorBg,
-            border: Border.all(
-              color: subtleErrorBorder,
-              width: 1,
-            ),
+            border: Border.all(color: subtleErrorBorder, width: 1),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -1719,157 +1718,148 @@ class DriftSettingsPage extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
       child: Column(
         children: [
-                    _driftTile(
-                      context,
-                      icon: Icons.person_outline_rounded,
-                      title: '編輯個人資料',
-                      subtitle: '讓 AI 看見更立體的你',
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        color: DreamyColors.brand(context),
-                      ),
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => ProfileEditPage(
-                            userData: userData,
-                            userId: userId,
-                            onProfileUpdated: onProfileUpdated,
-                          ),
-                        ),
-                      ),
+          _driftTile(
+            context,
+            icon: Icons.person_outline_rounded,
+            title: '編輯個人資料',
+            subtitle: '讓 AI 看見更立體的你',
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              color: DreamyColors.brand(context),
+            ),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => ProfileEditPage(
+                  userData: userData,
+                  userId: userId,
+                  onProfileUpdated: onProfileUpdated,
+                ),
+              ),
+            ),
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.psychology_alt_outlined,
+            title: '阿月記住的事',
+            subtitle: '查看並撤銷不正確的長期偏好',
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              color: DreamyColors.brand(context),
+            ),
+            onTap: userId == null
+                ? null
+                : () => Navigator.push<void>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => AyueMemoryPage(userId: userId!),
                     ),
-                    _driftDivider(context),
-                    _driftTile(
-                      context,
-                      icon: Icons.psychology_alt_outlined,
-                      title: '阿月記住的事',
-                      subtitle: '查看並撤銷不正確的長期偏好',
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        color: DreamyColors.brand(context),
-                      ),
-                      onTap: userId == null
-                          ? null
-                          : () => Navigator.push<void>(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => AyueMemoryPage(userId: userId!),
-                              ),
-                            ),
+                  ),
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.notifications_active_outlined,
+            title: 'AI 主動關心',
+            subtitle: 'AI 主動關心：${_frequencyLabel(proactiveFrequency)}',
+            trailing: isSavingFrequency
+                ? SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: DreamyColors.brand(context),
                     ),
-                    _driftDivider(context),
-                    _driftTile(
-                      context,
-                      icon: Icons.notifications_active_outlined,
-                      title: 'AI 主動關心',
-                      subtitle:
-                          'AI 主動關心：${_frequencyLabel(proactiveFrequency)}',
-                      trailing: isSavingFrequency
-                          ? SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: DreamyColors.brand(context),
-                              ),
-                            )
-                          : OtterDropdownField<String>(
-                              inline: true,
-                              value: proactiveFrequency,
-                              items: const [
-                                DropdownMenuItem(
-                                  value: 'none',
-                                  child: Text('已暫停'),
-                                ),
-                                DropdownMenuItem(
-                                  value: '60',
-                                  child: Text('1 分鐘'),
-                                ),
-                                DropdownMenuItem(
-                                  value: '3600',
-                                  child: Text('1 小時'),
-                                ),
-                                DropdownMenuItem(
-                                  value: '86400',
-                                  child: Text('每天'),
-                                ),
-                              ],
-                              onChanged: (value) {
-                                if (value != null)
-                                  onUpdateProactiveFrequency(value);
-                              },
-                            ),
+                  )
+                : OtterDropdownField<String>(
+                    inline: true,
+                    value: proactiveFrequency,
+                    items: const [
+                      DropdownMenuItem(value: 'none', child: Text('已暫停')),
+                      DropdownMenuItem(value: '60', child: Text('1 分鐘')),
+                      DropdownMenuItem(value: '3600', child: Text('1 小時')),
+                      DropdownMenuItem(value: '86400', child: Text('每天')),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) onUpdateProactiveFrequency(value);
+                    },
+                  ),
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.blur_on_outlined,
+            title: '流體玻璃導覽列',
+            subtitle: '啟用毛玻璃背景與果凍滑動效果',
+            trailing: Switch(
+              value: themeProvider.enableLiquidGlass,
+              onChanged: (value) => themeProvider.setLiquidGlassEnabled(value),
+              activeThumbColor: DreamyColors.brand(context),
+              activeTrackColor: DreamyColors.bubbleUser(context),
+            ),
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.dark_mode_outlined,
+            title: '深色模式',
+            subtitle: themeProvider.otterDarkMode
+                ? '深夜療癒（Midnight Navy）'
+                : '日間水彩（暖米色）',
+            trailing: Switch(
+              value: themeProvider.otterDarkMode,
+              onChanged: (value) => themeProvider.setOtterDarkMode(value),
+              activeThumbColor: DreamyColors.brand(context),
+              activeTrackColor: DreamyColors.bubbleUser(context),
+            ),
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.warning_amber_outlined,
+            title: '安全與隱私',
+            subtitle: '管理帳號與互動安全',
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              color: DreamyColors.brand(context),
+            ),
+            onTap: userId == null
+                ? null
+                : () => Navigator.push<void>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => BlockedUsersPage(userId: userId!),
                     ),
-                    _driftDivider(context),
-                    _driftTile(
-                      context,
-                      icon: Icons.blur_on_outlined,
-                      title: '流體玻璃導覽列',
-                      subtitle: '啟用毛玻璃背景與果凍滑動效果',
-                      trailing: Switch(
-                        value: themeProvider.enableLiquidGlass,
-                        onChanged: (value) =>
-                            themeProvider.setLiquidGlassEnabled(value),
-                        activeThumbColor: DreamyColors.brand(context),
-                        activeTrackColor: DreamyColors.bubbleUser(context),
-                      ),
-                    ),
-                    _driftDivider(context),
-                    _driftTile(
-                      context,
-                      icon: Icons.dark_mode_outlined,
-                      title: '深色模式',
-                      subtitle: themeProvider.otterDarkMode
-                          ? '深夜療癒（Midnight Navy）'
-                          : '日間水彩（暖米色）',
-                      trailing: Switch(
-                        value: themeProvider.otterDarkMode,
-                        onChanged: (value) =>
-                            themeProvider.setOtterDarkMode(value),
-                        activeThumbColor: DreamyColors.brand(context),
-                        activeTrackColor: DreamyColors.bubbleUser(context),
-                      ),
-                    ),
-                    _driftDivider(context),
-                    _driftTile(
-                      context,
-                      icon: Icons.warning_amber_outlined,
-                      title: '安全與隱私',
-                      subtitle: '管理帳號與互動安全',
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        color: DreamyColors.brand(context),
-                      ),
-                      onTap: () {},
-                    ),
-                    _driftDivider(context),
-                    _driftTile(
-                      context,
-                      icon: Icons.help_outline_rounded,
-                      title: '使用說明',
-                      subtitle: '了解 AI 如何校準推薦',
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        color: DreamyColors.brand(context),
-                      ),
-                      onTap: () {},
-                    ),
-                    _driftDivider(context),
-                    _driftTile(
-                      context,
-                      icon: Icons.info_outline_rounded,
-                      title: '關於 App',
-                      subtitle: 'AI 深夜配對',
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        color: DreamyColors.brand(context),
-                      ),
-                      onTap: () {},
-                    ),
-                  ],
-        ),
-      );
+                  ),
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.help_outline_rounded,
+            title: '使用說明',
+            subtitle: '了解 AI 如何校準推薦',
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              color: DreamyColors.brand(context),
+            ),
+            onTap: () {},
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.info_outline_rounded,
+            title: '關於 App',
+            subtitle: 'AI 深夜配對',
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              color: DreamyColors.brand(context),
+            ),
+            onTap: () {},
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _driftTile(
@@ -1920,7 +1910,7 @@ class DriftSettingsPage extends StatelessWidget {
                 ],
               ),
             ),
-            if (trailing != null) trailing,
+            ?trailing,
           ],
         ),
       ),
