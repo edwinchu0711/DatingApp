@@ -134,6 +134,10 @@ class _RelationshipDateCoordinationCardState
     final mineConfirmed = confirmations[widget.currentUserId] == true;
     final isInvitee =
         widget.metadata['invitee_id']?.toString() == widget.currentUserId;
+    final isInvitation = _status == 'pending_partner' || _status == 'expired';
+    final description = _status == 'expired'
+        ? '這張約會邀請已失效，無法再接受或拒絕。'
+        : widget.description;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
@@ -146,7 +150,7 @@ class _RelationshipDateCoordinationCardState
             Row(
               children: [
                 Icon(
-                  _status == 'pending_partner'
+                  isInvitation
                       ? Icons.mark_email_unread_outlined
                       : Icons.calendar_month_outlined,
                   size: 18,
@@ -154,7 +158,7 @@ class _RelationshipDateCoordinationCardState
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    _status == 'pending_partner' ? '約會邀請' : '共同約會',
+                    isInvitation ? '約會邀請' : '共同約會',
                     style: Theme.of(context).textTheme.titleSmall,
                   ),
                 ),
@@ -165,10 +169,7 @@ class _RelationshipDateCoordinationCardState
               ],
             ),
             const SizedBox(height: 8),
-            Text(
-              widget.description,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+            Text(description, style: Theme.of(context).textTheme.bodySmall),
             if (form.isNotEmpty) ...[
               const SizedBox(height: 8),
               if ((form['activity']?.toString() ?? '').isNotEmpty)
@@ -405,20 +406,11 @@ class _RelationshipDateEditorDialogState
               ],
             ),
             const SizedBox(height: 10),
-            SystemInputField(
-              controller: _activity,
-              label: '想做什麼',
-            ),
+            SystemInputField(controller: _activity, label: '想做什麼'),
             const SizedBox(height: 10),
-            SystemInputField(
-              controller: _location,
-              label: '地點',
-            ),
+            SystemInputField(controller: _location, label: '地點'),
             const SizedBox(height: 10),
-            SystemInputField(
-              controller: _budget,
-              label: '預算',
-            ),
+            SystemInputField(controller: _budget, label: '預算'),
             const SizedBox(height: 10),
             SystemInputField(
               controller: _notes,
@@ -532,6 +524,7 @@ String _statusLabel(String value) =>
       'completed': '已成立',
       'declined': '未開始',
       'cancelled': '已取消',
+      'expired': '已失效',
     }[value] ??
     value;
 

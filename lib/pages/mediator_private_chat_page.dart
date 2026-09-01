@@ -10,6 +10,8 @@ import '../services/matchmaking_api_service.dart';
 import '../widgets/chat_gif_content.dart';
 import '../widgets/custom_widgets.dart';
 
+const String kMediatorDateCoordinationQuickAction = '幫我問對方要不要一起安排約會';
+
 class MediatorPrivateChatPage extends StatefulWidget {
   final String currentUserId;
   final String otherUserId;
@@ -38,7 +40,10 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
   bool _isSending = false;
   Timer? _pollingTimer;
 
-  static const List<String> _quickActions = ['幫我們協調約會', '你看完我們最近聊天，有什麼觀察？'];
+  static const List<String> _quickActions = [
+    kMediatorDateCoordinationQuickAction,
+    '你看完我們最近聊天，有什麼觀察？',
+  ];
 
   final StringBuffer _streamingBuffer = StringBuffer();
   int? _streamingPendingIndex;

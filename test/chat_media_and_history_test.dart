@@ -178,6 +178,125 @@ void main() {
     expect(opened, isTrue);
   });
 
+  testWidgets('expired shared date is inert and has no invite actions', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RelationshipDateCoordinationCard(
+            currentUserId: 'owner',
+            otherUserId: 'other',
+            metadata: const <String, dynamic>{
+              'coordination_id': 'expired-date',
+              'status': 'expired',
+              'invitee_id': 'owner',
+              'revision': 1,
+              'form': <String, dynamic>{},
+            },
+            description: '舊的等待文案',
+            onChanged: () async {},
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('約會邀請'), findsOneWidget);
+    expect(find.text('已失效'), findsOneWidget);
+    expect(find.text('這張約會邀請已失效，無法再接受或拒絕。'), findsOneWidget);
+    expect(find.text('這次先不要'), findsNothing);
+    expect(find.text('接受，開始協調'), findsNothing);
+  });
+
+  test('canonical date state replaces stale pending card metadata', () async {
+    final service = ChatService(
+      client: MockClient((_) async {
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode(<String, dynamic>{
+              'messages': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'message_id': 'date-card',
+                  'room_id': 'other_owner',
+                  'sender_id': 'ai_assistant',
+                  'content': '仍在等待回覆',
+                  'message_type': 'mediator_card',
+                  'timestamp': 1,
+                  'metadata': <String, dynamic>{
+                    'event_type': 'date_coordination_invite',
+                    'coordination_id': 'date-1',
+                    'status': 'pending_partner',
+                    'invitee_id': 'owner',
+                    'revision': 1,
+                  },
+                },
+              ],
+              'date_coordination': <String, dynamic>{
+                'coordination_id': 'date-1',
+                'status': 'active',
+                'initiator_id': 'other',
+                'invitee_id': 'owner',
+                'revision': 2,
+                'form': <String, dynamic>{'activity': '散步'},
+                'confirmations': <String, bool>{},
+              },
+            }),
+          ),
+          200,
+        );
+      }),
+    );
+
+    final messages = await service.getMessages(
+      currentUserId: 'owner',
+      contactId: 'other',
+    );
+
+    expect(messages.single.metadata['status'], 'active');
+    expect(messages.single.metadata['revision'], 2);
+    expect(messages.single.metadata['event_type'], 'date_coordination_form');
+    expect(messages.single.content, contains('共享約會表單'));
+  });
+
+  test('orphaned live date card expires while canonical invite stays live', () {
+    final projected = projectRelationshipDateHistory(
+      <Map<String, dynamic>>[
+        <String, dynamic>{
+          'message_id': 'old-card',
+          'message_type': 'mediator_card',
+          'timestamp': 1,
+          'metadata': <String, dynamic>{
+            'event_type': 'date_coordination_invite',
+            'coordination_id': 'old-date',
+            'status': 'pending_partner',
+          },
+        },
+        <String, dynamic>{
+          'message_id': 'current-card',
+          'message_type': 'mediator_card',
+          'timestamp': 2,
+          'metadata': <String, dynamic>{
+            'event_type': 'date_coordination_invite',
+            'coordination_id': 'current-date',
+            'status': 'pending_partner',
+          },
+        },
+      ],
+      canonicalEnvelopePresent: true,
+      canonicalCoordination: const <String, dynamic>{
+        'coordination_id': 'current-date',
+        'status': 'pending_partner',
+        'revision': 1,
+      },
+    );
+
+    final oldMetadata = projected[0]['metadata'] as Map<String, dynamic>;
+    final currentMetadata = projected[1]['metadata'] as Map<String, dynamic>;
+    expect(oldMetadata['status'], 'expired');
+    expect(oldMetadata['event_type'], 'date_coordination_expired');
+    expect(currentMetadata['status'], 'pending_partner');
+  });
+
   test(
     'history is normalized newest first independent of server ordering',
     () async {
@@ -253,6 +372,40 @@ void main() {
         'server_confirmed',
         'local_failed',
       ]);
+    },
+  );
+
+  test(
+    'reconciliation drops blocked local bubble in favor of system notice',
+    () {
+      final blocked = ChatMessage(
+        id: 'local_blocked',
+        senderId: 'owner',
+        receiverId: 'other',
+        roomId: 'other_owner',
+        content: '不應留下',
+        timestamp: DateTime(2026, 9, 1, 10),
+        isFailed: true,
+        riskLevel: 'blocked',
+        riskDelivery: 'blocked',
+      );
+      final notice = ChatMessage(
+        id: 'system-notice',
+        senderId: 'ai_assistant',
+        receiverId: 'owner',
+        roomId: 'other_owner',
+        content: 'system',
+        timestamp: DateTime(2026, 9, 1, 10, 0, 1),
+        messageType: 'system',
+        metadata: const <String, dynamic>{'event_type': 'blocked_notice'},
+      );
+
+      final messages = reconcileChatMessages(
+        <ChatMessage>[blocked],
+        <ChatMessage>[notice],
+      );
+
+      expect(messages.map((message) => message.id), <String>['system-notice']);
     },
   );
 

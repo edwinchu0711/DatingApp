@@ -171,6 +171,13 @@ const SenderRiskReceipt kSafeRiskReceipt = SenderRiskReceipt(
   triggeredByMsgId: '',
 );
 
+/// The role of the current viewer for one persisted blocked-message notice.
+///
+/// New risk directives carry explicit target user ids. Historical notices that
+/// predate that contract remain [unknown] so the UI can use neutral copy rather
+/// than incorrectly implying that the other person sent the blocked message.
+enum BlockedNoticePerspective { sender, receiver, unknown }
+
 class ChatMessage {
   final String id;
   final String senderId;
@@ -188,6 +195,7 @@ class ChatMessage {
   final String triggeredByMsgId;
   final InterventionDirective? receiverDirective;
   final SenderRiskReceipt? senderReceipt;
+  final BlockedNoticePerspective blockedNoticePerspective;
 
   ChatMessage({
     required this.id,
@@ -206,6 +214,7 @@ class ChatMessage {
     this.triggeredByMsgId = '',
     this.receiverDirective,
     this.senderReceipt,
+    this.blockedNoticePerspective = BlockedNoticePerspective.unknown,
   });
 
   ChatMessage copyWith({
@@ -218,6 +227,7 @@ class ChatMessage {
     String? triggeredByMsgId,
     InterventionDirective? receiverDirective,
     SenderRiskReceipt? senderReceipt,
+    BlockedNoticePerspective? blockedNoticePerspective,
   }) {
     return ChatMessage(
       id: id ?? this.id,
@@ -236,6 +246,8 @@ class ChatMessage {
       triggeredByMsgId: triggeredByMsgId ?? this.triggeredByMsgId,
       receiverDirective: receiverDirective ?? this.receiverDirective,
       senderReceipt: senderReceipt ?? this.senderReceipt,
+      blockedNoticePerspective:
+          blockedNoticePerspective ?? this.blockedNoticePerspective,
     );
   }
 
@@ -285,6 +297,11 @@ class ChatMessage {
         currentUserId: currentUserId,
         senderId: senderId,
         messageType: messageType,
+      ),
+      blockedNoticePerspective: _blockedNoticePerspectiveFrom(
+        metadata,
+        risk,
+        currentUserId: currentUserId,
       ),
     );
   }
@@ -396,8 +413,36 @@ class ChatMessage {
         senderId: senderId,
         messageType: messageType,
       ),
+      blockedNoticePerspective: _blockedNoticePerspectiveFrom(
+        metadata,
+        risk,
+        currentUserId: currentUserId,
+      ),
     );
   }
+}
+
+BlockedNoticePerspective _blockedNoticePerspectiveFrom(
+  Map<String, dynamic> metadata,
+  Map<String, dynamic> risk, {
+  required String currentUserId,
+}) {
+  if (metadata['event_type']?.toString() != 'blocked_notice') {
+    return BlockedNoticePerspective.unknown;
+  }
+  final sender = InterventionDirective.tryParse(risk['sender_directive']);
+  final receiver = InterventionDirective.tryParse(
+    metadata['receiver_directive'] ?? risk['receiver_directive'],
+  );
+  final senderMatches = sender?.targetUserId == currentUserId;
+  final receiverMatches = receiver?.targetUserId == currentUserId;
+  if (senderMatches && !receiverMatches) {
+    return BlockedNoticePerspective.sender;
+  }
+  if (receiverMatches && !senderMatches) {
+    return BlockedNoticePerspective.receiver;
+  }
+  return BlockedNoticePerspective.unknown;
 }
 
 /// 收件方指令只出現在訊息 metadata 裡（blocked_notice 系統卡或
@@ -538,8 +583,12 @@ class ChatService {
           jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
       final rawMessages = json['messages'];
       if (rawMessages is! List) return [];
-      final messages = rawMessages
-          .whereType<Map<String, dynamic>>()
+      final projectedMessages = projectRelationshipDateHistory(
+        rawMessages,
+        canonicalEnvelopePresent: json.containsKey('date_coordination'),
+        canonicalCoordination: json['date_coordination'],
+      );
+      final messages = projectedMessages
           .map(
             (item) => ChatMessage.fromApiJson(
               item,
@@ -890,13 +939,159 @@ class ChatService {
   }
 }
 
+const Set<String> _dateCoordinationEventTypes = <String>{
+  'date_coordination_invite',
+  'date_coordination_form',
+  'date_coordination_success',
+  'date_coordination_cancelled',
+  'date_coordination_expired',
+};
+
+const Set<String> _liveDateCoordinationStatuses = <String>{
+  'pending_partner',
+  'active',
+};
+
+const List<String> _canonicalDateCoordinationFields = <String>[
+  'coordination_id',
+  'status',
+  'initiator_id',
+  'invitee_id',
+  'revision',
+  'form',
+  'confirmations',
+  'calendar_event_id',
+];
+
+/// Reconcile persisted date cards with the canonical coordination included in
+/// the message-history envelope.
+///
+/// Message cards are durable history and can lag behind the match document.
+/// Only the newest card for the canonical coordination is made actionable;
+/// orphaned live-looking cards become an inert `expired` projection. If an old
+/// server omits the envelope entirely, history is left untouched.
+List<Map<String, dynamic>> projectRelationshipDateHistory(
+  List<dynamic> rawMessages, {
+  required bool canonicalEnvelopePresent,
+  Object? canonicalCoordination,
+}) {
+  final messages = rawMessages
+      .whereType<Map>()
+      .map((item) => Map<String, dynamic>.from(item))
+      .toList();
+  if (!canonicalEnvelopePresent) return messages;
+
+  final canonical = canonicalCoordination is Map
+      ? Map<String, dynamic>.from(canonicalCoordination)
+      : const <String, dynamic>{};
+  final canonicalId = canonical['coordination_id']?.toString() ?? '';
+
+  int? canonicalCardIndex;
+  double canonicalCardTimestamp = double.negativeInfinity;
+  if (canonicalId.isNotEmpty) {
+    for (var index = 0; index < messages.length; index++) {
+      final item = messages[index];
+      if (!_isDateCoordinationCard(item)) continue;
+      final metadata = _metadataMap(item);
+      if (metadata['coordination_id']?.toString() != canonicalId) continue;
+      final timestamp = _timestampSortValue(item['timestamp']);
+      if (canonicalCardIndex == null || timestamp >= canonicalCardTimestamp) {
+        canonicalCardIndex = index;
+        canonicalCardTimestamp = timestamp;
+      }
+    }
+  }
+
+  for (var index = 0; index < messages.length; index++) {
+    final item = messages[index];
+    if (!_isDateCoordinationCard(item)) continue;
+    final metadata = _metadataMap(item);
+    final storedStatus = metadata['status']?.toString() ?? '';
+
+    if (index == canonicalCardIndex) {
+      for (final field in _canonicalDateCoordinationFields) {
+        if (canonical.containsKey(field)) metadata[field] = canonical[field];
+      }
+      final canonicalStatus = metadata['status']?.toString() ?? storedStatus;
+      metadata['event_type'] = _dateCoordinationEventType(canonicalStatus);
+      item['content'] = _dateCoordinationContent(canonicalStatus);
+      item['metadata'] = metadata;
+      continue;
+    }
+
+    if (_liveDateCoordinationStatuses.contains(storedStatus)) {
+      metadata['status'] = 'expired';
+      metadata['event_type'] = 'date_coordination_expired';
+      item['content'] = _dateCoordinationContent('expired');
+      item['metadata'] = metadata;
+    }
+  }
+  return messages;
+}
+
+bool _isDateCoordinationCard(Map<String, dynamic> item) {
+  if (item['message_type']?.toString() != 'mediator_card') return false;
+  final eventType = _metadataMap(item)['event_type']?.toString() ?? '';
+  return _dateCoordinationEventTypes.contains(eventType);
+}
+
+Map<String, dynamic> _metadataMap(Map<String, dynamic> item) {
+  final raw = item['metadata'];
+  return raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+}
+
+double _timestampSortValue(Object? raw) {
+  if (raw is num) return raw.toDouble();
+  final parsed = DateTime.tryParse(raw?.toString() ?? '');
+  return parsed?.microsecondsSinceEpoch.toDouble() ?? double.negativeInfinity;
+}
+
+String _dateCoordinationEventType(String status) {
+  switch (status) {
+    case 'pending_partner':
+      return 'date_coordination_invite';
+    case 'active':
+      return 'date_coordination_form';
+    case 'completed':
+      return 'date_coordination_success';
+    case 'expired':
+      return 'date_coordination_expired';
+    default:
+      return 'date_coordination_cancelled';
+  }
+}
+
+String _dateCoordinationContent(String status) {
+  switch (status) {
+    case 'pending_partner':
+      return '阿月收到約會提議，正在等對方決定要不要一起協調。';
+    case 'active':
+      return '阿月幫你們保留了一張共享約會表單；修改後請雙方重新確認。';
+    case 'completed':
+      return '🎉 約會已成立，已加入雙方行事曆。';
+    case 'declined':
+      return '這次約會協調沒有開始，先維持舒服的聊天節奏吧。';
+    case 'cancelled':
+      return '這次約會已取消，行事曆會保留取消紀錄。';
+    case 'expired':
+      return '這張約會邀請已失效，無法再接受或拒絕。';
+    default:
+      return '約會協調狀態已更新。';
+  }
+}
+
 List<ChatMessage> reconcileChatMessages(
   List<ChatMessage> current,
   List<ChatMessage> server,
 ) {
   final remainingLocal = current.where((message) {
     if (!message.id.startsWith('local_')) return false;
-    if (message.isFailed) return true;
+    if (message.isFailed) {
+      // A blocked attempt is represented by the durable centered system
+      // notice, never by a sender-side failed speech bubble.
+      return message.riskLevel != 'blocked' &&
+          message.riskDelivery != 'blocked';
+    }
     return !server.any(
       (remote) =>
           remote.senderId == message.senderId &&

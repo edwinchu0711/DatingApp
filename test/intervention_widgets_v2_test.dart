@@ -91,6 +91,39 @@ void main() {
     expect(find.text('01:00'), findsNothing);
   });
 
+  testWidgets('receiver safety card expires after three seconds', (
+    tester,
+  ) async {
+    const directive = InterventionDirective(
+      action: 'show_safety_info_card',
+      title: '已加強保護這段對話',
+      body: '這是一則新的安全提示。',
+    );
+    var visible = true;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => visible
+                ? TransientReceiverSafetyCard(
+                    interventionId: 'risk-new-1',
+                    directive: directive,
+                    onExpired: () => setState(() => visible = false),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.byType(ReceiverSafetyCard), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 2900));
+    expect(find.byType(ReceiverSafetyCard), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byType(ReceiverSafetyCard), findsNothing);
+  });
+
   testWidgets(
     'person report sheet exposes six categories and 2000 char field',
     (tester) async {
