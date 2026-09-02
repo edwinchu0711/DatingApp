@@ -37,4 +37,22 @@ void main() {
     expect(persistence, greaterThan(immediateUnlock));
     expect(staleStateGuard, greaterThan(persistence));
   });
+
+  test('sanction-exempted sender banner is dismissible in the chat room', () {
+    final source = File('lib/pages/chat_room_page.dart').readAsStringSync();
+    final methodStart = source.indexOf('Widget _buildBottomInputArea()');
+    final methodEnd = source.indexOf(
+      '\n  @override\n  void dispose()',
+      methodStart,
+    );
+    expect(methodStart, greaterThan(0));
+    expect(methodEnd, greaterThan(methodStart));
+
+    final methodSource = source.substring(methodStart, methodEnd);
+    expect(
+      methodSource,
+      contains('onDismiss: _senderBannerDirective!.sanctionExempted'),
+    );
+    expect(methodSource, contains('_senderBannerDirective = null'));
+  });
 }

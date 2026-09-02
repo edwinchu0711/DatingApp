@@ -91,15 +91,17 @@ void main() {
     expect(find.text('01:00'), findsNothing);
   });
 
-  testWidgets('receiver safety card expires after three seconds', (
+  testWidgets('receiver safety card waits for feedback then shows receipt', (
     tester,
   ) async {
     const directive = InterventionDirective(
       action: 'show_safety_info_card',
       title: '已加強保護這段對話',
       body: '這是一則新的安全提示。',
+      showFeedbackButtons: true,
     );
     var visible = true;
+    final submitted = <String>[];
 
     await tester.pumpWidget(
       MaterialApp(
@@ -110,6 +112,9 @@ void main() {
                     interventionId: 'risk-new-1',
                     directive: directive,
                     onExpired: () => setState(() => visible = false),
+                    onSubmitFeedback: (feedback) async {
+                      submitted.add(feedback);
+                    },
                   )
                 : const SizedBox.shrink(),
           ),
@@ -118,10 +123,85 @@ void main() {
     );
 
     expect(find.byType(ReceiverSafetyCard), findsOneWidget);
+    await tester.pump(const Duration(seconds: 10));
+    expect(find.byType(ReceiverSafetyCard), findsOneWidget);
+
+    await tester.tap(find.text('沒問題'));
+    await tester.pump();
+    expect(submitted, <String>['comfortable']);
+    expect(find.text('已收到你的回覆'), findsOneWidget);
+
     await tester.pump(const Duration(milliseconds: 2900));
     expect(find.byType(ReceiverSafetyCard), findsOneWidget);
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.byType(ReceiverSafetyCard), findsNothing);
+  });
+
+  testWidgets(
+    'receiver safety card stays open when feedback submission fails',
+    (tester) async {
+      const directive = InterventionDirective(
+        action: 'show_safety_info_card',
+        title: '已加強保護這段對話',
+        showFeedbackButtons: true,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: TransientReceiverSafetyCard(
+              interventionId: 'risk-failed-feedback',
+              directive: directive,
+              onExpired: () {},
+              onSubmitFeedback: (_) async {
+                throw StateError('offline');
+              },
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('有問題'));
+      await tester.pump();
+      expect(find.text('已收到你的回覆'), findsNothing);
+      expect(find.text('沒問題'), findsOneWidget);
+      expect(find.text('有問題'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 4));
+      expect(find.byType(ReceiverSafetyCard), findsOneWidget);
+    },
+  );
+
+  testWidgets('sanction-exempted sender banner exposes a close button', (
+    tester,
+  ) async {
+    const directive = InterventionDirective(
+      action: 'show_reflection_banner',
+      body: '你先前的訊息已處置過，目前對話仍在安全觀察中。',
+      sanctionExempted: true,
+    );
+    var visible = true;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => visible
+                ? SenderReflectionBanner(
+                    directive: directive,
+                    onDismiss: () => setState(() => visible = false),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text(directive.body!), findsOneWidget);
+    expect(find.byTooltip('關閉提示'), findsOneWidget);
+    await tester.tap(find.byTooltip('關閉提示'));
+    await tester.pump();
+    expect(find.text(directive.body!), findsNothing);
   });
 
   testWidgets(

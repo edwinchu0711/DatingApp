@@ -284,6 +284,10 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
       );
     } catch (e) {
       debugPrint('Failed to submit feedback: $e');
+      if (mounted) {
+        _showInlineNotice('回覆送出失敗，請稍後再試。', isError: true);
+      }
+      rethrow;
     }
   }
 
@@ -1533,7 +1537,14 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (_senderBannerDirective != null)
-                  SenderReflectionBanner(directive: _senderBannerDirective!),
+                  SenderReflectionBanner(
+                    directive: _senderBannerDirective!,
+                    onDismiss: _senderBannerDirective!.sanctionExempted
+                        ? () {
+                            setState(() => _senderBannerDirective = null);
+                          }
+                        : null,
+                  ),
                 ListenableBuilder(
                   listenable: _senderCooldown,
                   builder: (context, _) {
