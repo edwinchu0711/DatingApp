@@ -11,6 +11,7 @@ import '../services/ayue_v3_api_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
+import '../widgets/chat_choice_controls.dart';
 import '../widgets/decline_reason_dialog.dart';
 import 'ayue_calendar_page.dart';
 import 'chat_room_page.dart';
@@ -84,6 +85,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
   int _contextPollGeneration = 0;
   int? _streamingEntryIndex;
   final StringBuffer _streamingBuffer = StringBuffer();
+  String? _processingChoiceId;
 
   // Multi-room surface: the title of the current room and the cached room list
   // shown in the header dropdown. Only used when widget.aiRoomId is set.
@@ -250,12 +252,18 @@ class _MatchChatPageState extends State<MatchChatPage> {
   Future<void> _sendMessage({
     String? overrideText,
     String? assessmentAction,
+    String? choiceId,
+    String? choiceAction,
   }) async {
     final userId = _userId;
     final text = (overrideText ?? _messageController.text).trim();
-    if (userId == null || text.isEmpty || _isSending) return;
+    final isChoiceAction =
+        choiceId?.isNotEmpty == true && choiceAction?.isNotEmpty == true;
+    if (userId == null || (!isChoiceAction && text.isEmpty) || _isSending) {
+      return;
+    }
 
-    if (overrideText == null) _messageController.clear();
+    if (!isChoiceAction && overrideText == null) _messageController.clear();
     final mentionedOtherIds = _selectedMentionIds.take(3).toList();
     final displayText = composeMentionedMessageText(
       text: text,
@@ -263,9 +271,13 @@ class _MatchChatPageState extends State<MatchChatPage> {
       contacts: _mentionContacts,
     );
     setState(() {
-      _messages.add(_ChatEntry(text: displayText, isMe: true));
-      _selectedMentionIds.clear();
+      if (!isChoiceAction) {
+        _markPendingChoicesAutoCancelled();
+        _messages.add(_ChatEntry(text: displayText, isMe: true));
+        _selectedMentionIds.clear();
+      }
       _isSending = true;
+      _processingChoiceId = isChoiceAction ? choiceId : null;
       _showProgress = false;
       _progressText = '阿月正在理解你的需求…';
     });
@@ -287,6 +299,8 @@ class _MatchChatPageState extends State<MatchChatPage> {
         mentionedOtherIds: mentionedOtherIds,
         assessmentAction: assessmentAction,
         aiRoomId: widget.aiRoomId,
+        choiceId: choiceId,
+        choiceAction: choiceAction,
       )) {
         if (!mounted) return;
         if (event.type == 'run_started') {
@@ -321,6 +335,9 @@ class _MatchChatPageState extends State<MatchChatPage> {
       if (!mounted) return;
       _clearProgress();
       _applyFinalState(response);
+      if (response.choiceResolution != null) {
+        _applyChoiceProjection(response.choiceResolution!);
+      }
       final presentationMetadata = <String, dynamic>{
         'presentation_blocks': response.presentationBlocks,
         'place_cards': response.placeCards,
@@ -332,6 +349,8 @@ class _MatchChatPageState extends State<MatchChatPage> {
         'calendar_state_changed': response.calendarStateChanged,
         'match_readiness_state': response.matchReadinessState,
         'match_readiness_score': response.matchReadinessScore,
+        if (response.choicePrompt != null)
+          'choice_prompt': response.choicePrompt!.toJson(),
       };
       final replies = response.messages.isNotEmpty
           ? response.messages
@@ -388,17 +407,132 @@ class _MatchChatPageState extends State<MatchChatPage> {
       }
     } catch (e) {
       if (mounted) _showError(e.toString());
+      unawaited(_refreshChoiceStates());
     } finally {
       _clearProgress();
       _streamingEntryIndex = null;
       _streamingBuffer.clear();
-      if (mounted) setState(() => _isSending = false);
+      if (mounted) {
+        setState(() {
+          _isSending = false;
+          _processingChoiceId = null;
+        });
+      }
       // The backend generates the room title from the first message
       // The backend generates the room title from the first message in the
       // background; poll until it lands so the header reflects it.
       if (mounted && widget.aiRoomId != null) {
         _refreshCurrentRoomTitle();
       }
+    }
+  }
+
+  Future<void> _sendChoice(String choiceId, String action) {
+    return _sendMessage(
+      overrideText: '',
+      choiceId: choiceId,
+      choiceAction: action,
+    );
+  }
+
+  void _markPendingChoicesAutoCancelled() {
+    for (var index = 0; index < _messages.length; index++) {
+      final message = _messages[index];
+      if (message.isMe || message.isMediatorCard) continue;
+      final choice = AyueChatChoice.tryParse(message.metadata['choice_prompt']);
+      if (choice == null || choice.state != 'pending' || choice.isExpired) {
+        continue;
+      }
+      final metadata = Map<String, dynamic>.from(message.metadata);
+      metadata['choice_prompt'] = <String, dynamic>{
+        ...choice.toJson(),
+        'state': 'auto_cancelled',
+        'selected': 'cancel',
+      };
+      _messages[index] = _ChatEntry(
+        text: message.text,
+        isMe: message.isMe,
+        isMediatorCard: message.isMediatorCard,
+        metadata: metadata,
+        timestamp: message.timestamp,
+      );
+    }
+  }
+
+  void _applyChoiceProjection(AyueChatChoice projection) {
+    if (!mounted) return;
+    setState(() {
+      for (var index = 0; index < _messages.length; index++) {
+        final message = _messages[index];
+        final existing = AyueChatChoice.tryParse(
+          message.metadata['choice_prompt'],
+        );
+        if (existing?.id != projection.id) continue;
+        final metadata = Map<String, dynamic>.from(message.metadata);
+        metadata['choice_prompt'] = projection.toJson();
+        _messages[index] = _ChatEntry(
+          text: message.text,
+          isMe: message.isMe,
+          isMediatorCard: message.isMediatorCard,
+          metadata: metadata,
+          timestamp: message.timestamp,
+        );
+      }
+    });
+  }
+
+  Future<void> _refreshChoiceStates() async {
+    final userId = _userId;
+    if (userId == null) return;
+    try {
+      final List<Map<String, dynamic>> latest;
+      if (widget.aiRoomId != null && widget.aiRoomId!.isNotEmpty) {
+        final json = await _ayueV3Service.getAiRoomMessages(
+          userId: userId,
+          aiRoomId: widget.aiRoomId!,
+          limit: _initialMessagePageSize,
+        );
+        latest = (json['messages'] is List)
+            ? (json['messages'] as List)
+                  .whereType<Map>()
+                  .map((item) => Map<String, dynamic>.from(item))
+                  .toList()
+            : const [];
+      } else {
+        latest = (await _ayueV3Service.getPublicConversationState(
+          userId,
+          limit: _initialMessagePageSize,
+        )).messages;
+      }
+      final projections = <String, AyueChatChoice>{};
+      for (final item in latest) {
+        final metadata = item['metadata'];
+        if (metadata is! Map) continue;
+        final choice = AyueChatChoice.tryParse(metadata['choice_prompt']);
+        if (choice != null) projections[choice.id] = choice;
+      }
+      if (!mounted || projections.isEmpty) return;
+      setState(() {
+        for (var index = 0; index < _messages.length; index++) {
+          final message = _messages[index];
+          final existing = AyueChatChoice.tryParse(
+            message.metadata['choice_prompt'],
+          );
+          final projection = existing == null ? null : projections[existing.id];
+          if (projection == null) continue;
+          final metadata = Map<String, dynamic>.from(message.metadata);
+          metadata['choice_prompt'] = projection.toJson();
+          _messages[index] = _ChatEntry(
+            text: message.text,
+            isMe: message.isMe,
+            isMediatorCard: message.isMediatorCard,
+            metadata: metadata,
+            timestamp: message.timestamp,
+          );
+        }
+      });
+    } catch (_) {
+      // Reconciliation is best-effort; the next history load retries it.
     }
   }
 
@@ -1563,6 +1697,8 @@ class _MatchChatPageState extends State<MatchChatPage> {
                               cardMatchId,
                             ),
                             onCardAction: _respondToMediatorCard,
+                            onChoiceAction: _sendChoice,
+                            processingChoiceId: _processingChoiceId,
                             isNextSameSender: isNextSameSender,
                           );
                         }
@@ -1654,7 +1790,9 @@ class _MatchChatPageState extends State<MatchChatPage> {
                     Expanded(
                       child: SystemInputField(
                         controller: _messageController,
-                        enabled: !disabled && !_isSending,
+                        enabled:
+                            !disabled &&
+                            (!_isSending || _processingChoiceId != null),
                         minLines: 1,
                         maxLines: 5,
                         textInputAction: TextInputAction.send,
@@ -1720,7 +1858,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
-            if (_showsAssessmentStatus)
+            if (_showsAssessmentStatus && _assessmentState != 'awaiting_commit')
               TextButton(
                 onPressed: _isSending
                     ? null
@@ -1890,6 +2028,8 @@ class _ChatBubble extends StatelessWidget {
   final bool isActionFinished;
   final Future<void> Function(Map<String, dynamic> metadata, bool accepted)?
   onCardAction;
+  final Future<void> Function(String choiceId, String action)? onChoiceAction;
+  final String? processingChoiceId;
   final bool? isNextSameSender;
 
   const _ChatBubble({
@@ -1900,6 +2040,8 @@ class _ChatBubble extends StatelessWidget {
     this.isActionPending = false,
     this.isActionFinished = false,
     this.onCardAction,
+    this.onChoiceAction,
+    this.processingChoiceId,
     this.isNextSameSender,
   });
 
@@ -1979,6 +2121,16 @@ class _ChatBubble extends StatelessWidget {
                       height: isDrift ? 1.4 : 1.5,
                     ),
                     if (!isMe) ..._buildPresentationExtras(context),
+                    if (!isMe)
+                      ChatChoiceControls(
+                        rawChoice: metadata['choice_prompt'],
+                        processing:
+                            AyueChatChoice.tryParse(
+                              metadata['choice_prompt'],
+                            )?.id ==
+                            processingChoiceId,
+                        onSelected: onChoiceAction,
+                      ),
                   ],
                 ),
               ),

@@ -356,4 +356,76 @@ void main() {
     expect(message.riskLevel, 'warning');
     expect(message.triggeredByMsgId, 'real-msg-7');
   });
+
+  test(
+    'blocked notice identifies sender and receiver from directive targets',
+    () {
+      final payload = <String, dynamic>{
+        'message_id': 'notice-1',
+        'room_id': 'other_owner',
+        'sender_id': 'ai_assistant',
+        'content': 'system notice',
+        'message_type': 'system',
+        'timestamp': 1700000004,
+        'metadata': <String, dynamic>{
+          'event_type': 'blocked_notice',
+          'risk': <String, dynamic>{
+            'level': 'blocked',
+            'delivery': 'blocked',
+            'sender_directive': <String, dynamic>{
+              'action': 'block_message',
+              'target_user_id': 'owner',
+            },
+            'receiver_directive': <String, dynamic>{
+              'action': 'show_blocked_notice',
+              'target_user_id': 'other',
+            },
+          },
+        },
+      };
+
+      final senderView = ChatMessage.fromApiJson(
+        payload,
+        currentUserId: 'owner',
+        contactId: 'other',
+      );
+      final receiverView = ChatMessage.fromApiJson(
+        payload,
+        currentUserId: 'other',
+        contactId: 'owner',
+      );
+
+      expect(
+        senderView.blockedNoticePerspective,
+        BlockedNoticePerspective.sender,
+      );
+      expect(
+        receiverView.blockedNoticePerspective,
+        BlockedNoticePerspective.receiver,
+      );
+      expect(senderView.receiverDirective, isNull);
+      expect(receiverView.receiverDirective, isNotNull);
+    },
+  );
+
+  test('legacy blocked notice without targets stays neutral', () {
+    final message = ChatMessage.fromRealtimeEvent(
+      <String, dynamic>{
+        '\$id': 'legacy-notice',
+        'room_id': 'other_owner',
+        'sender_id': 'ai_assistant',
+        'content': 'legacy',
+        'message_type': 'system',
+        'timestamp': 1700000005,
+        'metadata': jsonEncode(<String, dynamic>{
+          'event_type': 'blocked_notice',
+          'risk': <String, dynamic>{'level': 'blocked', 'delivery': 'blocked'},
+        }),
+      },
+      currentUserId: 'owner',
+      contactId: 'other',
+    );
+
+    expect(message.blockedNoticePerspective, BlockedNoticePerspective.unknown);
+  });
 }

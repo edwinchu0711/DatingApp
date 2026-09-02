@@ -330,6 +330,78 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
   }
 }
 
+/// A receiver safety card that expires after a short presentation window.
+///
+/// Rebuilding with the same intervention id does not restart the timer, while
+/// a genuinely new event gets a fresh window.
+class TransientReceiverSafetyCard extends StatefulWidget {
+  final String interventionId;
+  final InterventionDirective directive;
+  final Duration displayDuration;
+  final VoidCallback onExpired;
+  final void Function(String feedback)? onSubmitFeedback;
+  final void Function(String text)? onSubmitReport;
+  final FutureOr<void> Function(InterventionActionOption option)? onAction;
+
+  const TransientReceiverSafetyCard({
+    super.key,
+    required this.interventionId,
+    required this.directive,
+    required this.onExpired,
+    this.displayDuration = const Duration(seconds: 3),
+    this.onSubmitFeedback,
+    this.onSubmitReport,
+    this.onAction,
+  });
+
+  @override
+  State<TransientReceiverSafetyCard> createState() =>
+      _TransientReceiverSafetyCardState();
+}
+
+class _TransientReceiverSafetyCardState
+    extends State<TransientReceiverSafetyCard> {
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleExpiry();
+  }
+
+  @override
+  void didUpdateWidget(TransientReceiverSafetyCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.interventionId != widget.interventionId ||
+        oldWidget.displayDuration != widget.displayDuration) {
+      _scheduleExpiry();
+    }
+  }
+
+  void _scheduleExpiry() {
+    _timer?.cancel();
+    _timer = Timer(widget.displayDuration, () {
+      if (mounted) widget.onExpired();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ReceiverSafetyCard(
+      directive: widget.directive,
+      onSubmitFeedback: widget.onSubmitFeedback,
+      onSubmitReport: widget.onSubmitReport,
+      onAction: widget.onAction,
+    );
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+}
+
 /// 寄件方反思 banner（warning 正常／所有已豁免級共用）。
 ///
 /// 一行高，位於輸入欄上方，不擋輸入、不需互動。

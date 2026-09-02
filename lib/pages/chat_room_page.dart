@@ -11,6 +11,7 @@ import '../services/chat_image_cache.dart';
 import '../services/chat_list_cache.dart';
 import '../services/chat_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../services/receiver_intervention_tracker.dart';
 import '../services/risk_test_controls.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/chat_gif_content.dart';
@@ -23,6 +24,75 @@ import '../widgets/relationship_date_coordination_card.dart';
 import 'ayue_calendar_page.dart';
 import 'mediator_private_chat_page.dart';
 import 'public_profile_page.dart';
+
+const String kBlockedNoticeReceiverText = '系統已攔截一則可能讓你不適的訊息。';
+const String kBlockedNoticeSenderText = '你的訊息因安全考量未送出。';
+const String kBlockedNoticeUnknownText = '系統已攔截一則未送出的訊息。';
+
+String blockedNoticeTextFor(ChatMessage message) {
+  switch (message.blockedNoticePerspective) {
+    case BlockedNoticePerspective.sender:
+      return kBlockedNoticeSenderText;
+    case BlockedNoticePerspective.receiver:
+      return kBlockedNoticeReceiverText;
+    case BlockedNoticePerspective.unknown:
+      return kBlockedNoticeUnknownText;
+  }
+}
+
+/// A shared-room system event, deliberately detached from either person's
+/// avatar or speech-bubble alignment.
+class BlockedSystemNotice extends StatelessWidget {
+  final ChatMessage message;
+
+  const BlockedSystemNotice({super.key, required this.message});
+
+  @override
+  Widget build(BuildContext context) {
+    final textColor = DreamyColors.textSubColor(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Center(
+        child: Container(
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.of(context).size.width * 0.94,
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: DreamyColors.surface2(context).withValues(alpha: 0.72),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: DreamyColors.textPrimaryColor(
+                context,
+              ).withValues(alpha: 0.1),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.shield_outlined, size: 14, color: textColor),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  blockedNoticeTextFor(message),
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: textColor,
+                    fontSize: 12.5,
+                    height: 1.2,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class ChatRoomPage extends StatefulWidget {
   final String currentUserId;
@@ -63,7 +133,8 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   RealtimeSubscription? _realtimeSubscription;
   Future<List<int>>? _otherAvatarFuture;
   ChatMessage? _receiverCardTarget;
-  final Set<String> _answeredInterventionIds = {};
+  final ReceiverInterventionTracker _receiverInterventions =
+      ReceiverInterventionTracker();
 
   String? _noticeMessage;
   bool _isNoticeError = false;
@@ -74,7 +145,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   final SenderCooldownController _senderCooldown = SenderCooldownController();
 
   // 收件方介入狀態（指令驅動）
-  // _receiverCardTarget 與 _answeredInterventionIds 已在上方取代舊 feedback 欄位。
+  // 初次載入只建立歷史基線；停留期間才顯示新收到的 receiver directive。
   // 同段對話、同 action 的前端節流：display_throttle_seconds 內不重複顯示同級介入。
   // 後端已做節流（suppressed），這裡作為降級保護，防止 cache 重放或 suppressed 漏網。
   final Map<String, DateTime> _lastInterventionShownAt = {};
@@ -122,50 +193,24 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   }
 
   ChatMessage? _nextReceiverCandidate() {
-    final candidates = <ChatMessage>[
-      for (final msg in _messages)
-        if (!msg.isPending &&
-            !msg.isFailed &&
-            msg.triggeredByMsgId.isNotEmpty &&
-            msg.receiverDirective != null &&
-            !msg.receiverDirective!.suppressed &&
-            // observation 的環境圖示不進卡片，由 _buildAmbientSlot 處理。
-            msg.receiverDirective!.action != 'show_ambient_icon' &&
-            !_answeredInterventionIds.contains(msg.triggeredByMsgId) &&
-            (msg.senderId == widget.otherUserId || msg.messageType == 'system'))
-          msg,
-    ];
-    if (candidates.isEmpty) return null;
-    candidates.sort((a, b) => a.timestamp.compareTo(b.timestamp));
-    return candidates.first;
+    return _receiverInterventions.ingest(
+      _messages,
+      otherUserId: widget.otherUserId,
+    );
   }
 
   bool _passesReceiverThrottle(InterventionDirective directive) {
     final window = directive.displayThrottleSeconds;
     if (window <= 0) return true;
-    final now = DateTime.now();
-    for (final msg in _messages) {
-      final d = msg.receiverDirective;
-      if (d == null) continue;
-      if (d.suppressed) continue;
-      if (d.action != directive.action) continue;
-      if (msg.senderId != widget.otherUserId && msg.messageType != 'system') {
-        continue;
-      }
-      final age = now.difference(msg.timestamp).inSeconds;
-      if (age < window) return false;
-    }
-    return true;
+    final lastShown = _lastInterventionShownAt[directive.action];
+    return lastShown == null ||
+        DateTime.now().difference(lastShown).inSeconds >= window;
   }
 
   void _dismissReceiverCard() {
     final target = _receiverCardTarget;
     if (target != null) {
-      _answeredInterventionIds.add(target.triggeredByMsgId);
-      final d = target.receiverDirective;
-      if (d != null) {
-        _lastInterventionShownAt[d.action] = DateTime.now();
-      }
+      _receiverInterventions.markSeen(target.triggeredByMsgId);
     }
     setState(() {
       _receiverCardTarget = null;
@@ -195,7 +240,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         receiverId: widget.currentUserId,
         reportText: text,
       );
-      _answeredInterventionIds.add(target.triggeredByMsgId);
+      _receiverInterventions.markSeen(target.triggeredByMsgId);
       _showInlineNotice('已收到你的回饋，謝謝你讓我們更安全。');
     } catch (e) {
       debugPrint('Failed to submit report: $e');
@@ -325,7 +370,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
       );
       if (!mounted) return;
       if (triggeredByMsgId != null && triggeredByMsgId.isNotEmpty) {
-        _answeredInterventionIds.add(triggeredByMsgId);
+        _receiverInterventions.markSeen(triggeredByMsgId);
         setState(() => _receiverCardTarget = null);
       }
       _showInlineNotice('檢舉已送出，將交由人工審核。');
@@ -377,7 +422,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         _isLoading = false;
       });
       final candidate = _nextReceiverCandidate();
-      if (candidate != null && _receiverCardTarget == null) {
+      if (candidate != null) {
         final d = candidate.receiverDirective!;
         if (_passesReceiverThrottle(d)) {
           setState(() {
@@ -485,7 +530,12 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
 
       if (result.isFailed) {
         final idx = _messages.indexWhere((m) => m.id == localMsg.id);
-        if (idx >= 0) {
+        final wasBlocked =
+            result.riskLevel == 'blocked' || result.riskDelivery == 'blocked';
+        if (idx >= 0 && wasBlocked) {
+          setState(() => _messages.removeAt(idx));
+          unawaited(_loadMessages());
+        } else if (idx >= 0) {
           setState(() {
             _messages[idx] = _messages[idx].copyWith(
               isPending: false,
@@ -783,8 +833,13 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           children: [
             SizedBox(height: totalHeaderHeight),
             if (_receiverCardTarget?.receiverDirective != null)
-              ReceiverSafetyCard(
+              TransientReceiverSafetyCard(
+                key: ValueKey<String>(
+                  'receiver-safety-${_receiverCardTarget!.triggeredByMsgId}',
+                ),
+                interventionId: _receiverCardTarget!.triggeredByMsgId,
                 directive: _receiverCardTarget!.receiverDirective!,
+                onExpired: _dismissReceiverCard,
                 onSubmitFeedback: _submitReceiverFeedback,
                 onSubmitReport: _submitReceiverReport,
                 onAction: _handleReceiverAction,
@@ -1028,12 +1083,16 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     Key? key,
   }) {
     final eventType = message.metadata['event_type']?.toString() ?? '';
+    if (message.messageType == 'system' && eventType == 'blocked_notice') {
+      return BlockedSystemNotice(key: key, message: message);
+    }
     if (message.messageType == 'mediator_card' &&
         const {
           'date_coordination_invite',
           'date_coordination_form',
           'date_coordination_success',
           'date_coordination_cancelled',
+          'date_coordination_expired',
         }.contains(eventType)) {
       final coordinationId =
           message.metadata['coordination_id']?.toString() ?? message.id;
@@ -1203,6 +1262,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           a.isPending != b.isPending ||
           a.isFailed != b.isFailed ||
           a.riskLevel != b.riskLevel ||
+          a.blockedNoticePerspective != b.blockedNoticePerspective ||
           a.messageType != b.messageType ||
           a.metadata.toString() != b.metadata.toString() ||
           a.media?.uri != b.media?.uri) {
