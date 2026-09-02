@@ -1,0 +1,95 @@
+import 'dart:convert';
+
+import 'package:dating_app/services/ayue_v3_api_service.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+http.Response _streamResponse(Map<String, dynamic> response) {
+  return http.Response.bytes(
+    utf8.encode('${jsonEncode({'type': 'final', 'response': response})}\n'),
+    200,
+    headers: {'content-type': 'application/x-ndjson; charset=utf-8'},
+  );
+}
+
+void main() {
+  test('final response decodes pending prompt and resolved choice', () {
+    final response = AyueV3FinalResponse.fromJson({
+      'reply': '要開始嗎？',
+      'choice_prompt': {
+        'id': 'choice-new',
+        'state': 'pending',
+        'selected': null,
+        'expires_at': 4102444800,
+      },
+      'choice_resolution': {
+        'id': 'choice-old',
+        'state': 'superseded',
+        'selected': null,
+        'expires_at': 4102444700,
+      },
+    });
+
+    expect(response.choicePrompt?.id, 'choice-new');
+    expect(response.choicePrompt?.state, 'pending');
+    expect(response.choiceResolution?.id, 'choice-old');
+    expect(response.choiceResolution?.state, 'superseded');
+  });
+
+  test(
+    'public button action sends typed fields without conversation text',
+    () async {
+      late http.Request captured;
+      final service = AyueV3ApiService(
+        baseUrl: 'http://example.test',
+        client: MockClient((request) async {
+          captured = request;
+          return _streamResponse({'reply': '已開始'});
+        }),
+      );
+
+      await service
+          .streamPublicMessage(
+            userId: 'owner',
+            message: '',
+            choiceId: 'choice-1',
+            choiceAction: 'confirm',
+          )
+          .toList();
+      final body = jsonDecode(captured.body) as Map<String, dynamic>;
+
+      expect(captured.url.path, '/api/direct_chat/stream');
+      expect(body['message'], '');
+      expect(body['choice_id'], 'choice-1');
+      expect(body['choice_action'], 'confirm');
+    },
+  );
+
+  test('private button action stays on the isolated private stream', () async {
+    late http.Request captured;
+    final service = AyueV3ApiService(
+      baseUrl: 'http://example.test',
+      client: MockClient((request) async {
+        captured = request;
+        return _streamResponse({'reply': '先不通知對方'});
+      }),
+    );
+
+    await service
+        .streamPrivateMessage(
+          userId: 'owner',
+          otherId: 'other',
+          message: '',
+          choiceId: 'choice-2',
+          choiceAction: 'cancel',
+        )
+        .toList();
+    final body = jsonDecode(captured.body) as Map<String, dynamic>;
+
+    expect(captured.url.path, '/api/mediator/private/stream');
+    expect(body['other_id'], 'other');
+    expect(body['choice_id'], 'choice-2');
+    expect(body['choice_action'], 'cancel');
+  });
+}

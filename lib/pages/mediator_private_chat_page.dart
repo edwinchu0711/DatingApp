@@ -8,6 +8,7 @@ import '../models/chat_media.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../widgets/chat_gif_content.dart';
+import '../widgets/chat_choice_controls.dart';
 import '../widgets/custom_widgets.dart';
 
 const String kMediatorDateCoordinationQuickAction = '幫我問對方要不要一起安排約會';
@@ -47,6 +48,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
 
   final StringBuffer _streamingBuffer = StringBuffer();
   int? _streamingPendingIndex;
+  String? _processingChoiceId;
 
   @override
   void initState() {
@@ -82,6 +84,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
               text: message.content,
               isMe: message.senderId == widget.currentUserId,
               media: message.media,
+              metadata: Map<String, dynamic>.from(message.metadata),
             ),
           )
           .toList();
@@ -94,7 +97,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
         for (var i = 0; i < newEntries.length; i++) {
           if (newEntries[i].text != currentConfirmed[i].text ||
               newEntries[i].isMe != currentConfirmed[i].isMe ||
-              newEntries[i].media?.uri != currentConfirmed[i].media?.uri) {
+              newEntries[i].media?.uri != currentConfirmed[i].media?.uri ||
+              newEntries[i].choiceState != currentConfirmed[i].choiceState) {
             hasChanged = true;
             break;
           }
@@ -122,17 +126,27 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
     }
   }
 
-  Future<void> _sendMessage([String? overrideText]) async {
+  Future<void> _sendMessage([
+    String? overrideText,
+    String? choiceId,
+    String? choiceAction,
+  ]) async {
     final text = (overrideText ?? _messageController.text).trim();
-    if (text.isEmpty || _isSending) return;
-    _messageController.clear();
-    final pendingIndex = _messages.length + 1;
+    final isChoiceAction =
+        choiceId?.isNotEmpty == true && choiceAction?.isNotEmpty == true;
+    if ((!isChoiceAction && text.isEmpty) || _isSending) return;
+    if (!isChoiceAction) _messageController.clear();
+    final pendingIndex = _messages.length + (isChoiceAction ? 0 : 1);
     setState(() {
-      _messages.add(_PrivateChatEntry(text: text, isMe: true));
+      if (!isChoiceAction) {
+        _markPendingChoicesAutoCancelled();
+        _messages.add(_PrivateChatEntry(text: text, isMe: true));
+      }
       _messages.add(
         const _PrivateChatEntry(text: '阿月看一下...', isMe: false, isPending: true),
       );
       _isSending = true;
+      _processingChoiceId = isChoiceAction ? choiceId : null;
     });
     _scrollToEnd();
 
@@ -142,6 +156,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
         userId: widget.currentUserId,
         otherId: widget.otherUserId,
         message: text,
+        choiceId: choiceId,
+        choiceAction: choiceAction,
       )) {
         if (!mounted) return;
         if (event.type == 'tool_started' &&
@@ -169,6 +185,13 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
         throw const AyueV3ApiException('阿月悄悄話連線中斷，請稍後再試。');
       }
       if (!mounted) return;
+      if (response.choiceResolution != null) {
+        _applyChoiceProjection(response.choiceResolution!);
+      }
+      final metadata = <String, dynamic>{
+        if (response.choicePrompt != null)
+          'choice_prompt': response.choicePrompt!.toJson(),
+      };
       setState(() {
         final shouldReplace =
             pendingIndex < _messages.length &&
@@ -177,9 +200,16 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
           _messages[pendingIndex] = _PrivateChatEntry(
             text: response!.reply,
             isMe: false,
+            metadata: metadata,
           );
         } else {
-          _messages.add(_PrivateChatEntry(text: response!.reply, isMe: false));
+          _messages.add(
+            _PrivateChatEntry(
+              text: response!.reply,
+              isMe: false,
+              metadata: metadata,
+            ),
+          );
         }
       });
       _scrollToEnd();
@@ -192,9 +222,65 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
       _streamingPendingIndex = null;
       _streamingBuffer.clear();
       if (mounted) _showError(e.toString());
+      unawaited(_loadMessages(silent: true));
     } finally {
-      if (mounted) setState(() => _isSending = false);
+      if (mounted) {
+        setState(() {
+          _isSending = false;
+          _processingChoiceId = null;
+        });
+      }
     }
+  }
+
+  Future<void> _sendChoice(String choiceId, String action) {
+    return _sendMessage('', choiceId, action);
+  }
+
+  void _markPendingChoicesAutoCancelled() {
+    for (var index = 0; index < _messages.length; index++) {
+      final message = _messages[index];
+      if (message.isMe) continue;
+      final choice = AyueChatChoice.tryParse(message.metadata['choice_prompt']);
+      if (choice == null || choice.state != 'pending' || choice.isExpired) {
+        continue;
+      }
+      final metadata = Map<String, dynamic>.from(message.metadata);
+      metadata['choice_prompt'] = <String, dynamic>{
+        ...choice.toJson(),
+        'state': 'auto_cancelled',
+        'selected': 'cancel',
+      };
+      _messages[index] = _PrivateChatEntry(
+        text: message.text,
+        isMe: message.isMe,
+        isPending: message.isPending,
+        media: message.media,
+        metadata: metadata,
+      );
+    }
+  }
+
+  void _applyChoiceProjection(AyueChatChoice projection) {
+    if (!mounted) return;
+    setState(() {
+      for (var index = 0; index < _messages.length; index++) {
+        final message = _messages[index];
+        final existing = AyueChatChoice.tryParse(
+          message.metadata['choice_prompt'],
+        );
+        if (existing?.id != projection.id) continue;
+        final metadata = Map<String, dynamic>.from(message.metadata);
+        metadata['choice_prompt'] = projection.toJson();
+        _messages[index] = _PrivateChatEntry(
+          text: message.text,
+          isMe: message.isMe,
+          isPending: message.isPending,
+          media: message.media,
+          metadata: metadata,
+        );
+      }
+    });
   }
 
   void _appendStreamingToken(String fragment, int pendingIndex) {
@@ -441,21 +527,38 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
               ),
               child: entry.isPending
                   ? const TypingIndicator(label: '阿月看一下...')
-                  : entry.media != null
-                  ? ChatGifContent(
-                      media: entry.media!,
-                      caption: text,
-                      textColor: isMe
-                          ? DreamyColors.userBubbleText(context)
-                          : DreamyColors.aiBubbleText(context),
-                    )
-                  : MarkdownMessageText(
-                      text: text,
-                      color: isMe
-                          ? DreamyColors.userBubbleText(context)
-                          : DreamyColors.aiBubbleText(context),
-                      fontSize: isDrift ? 15 : 16,
-                      height: isDrift ? 1.4 : 1.5,
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (entry.media != null)
+                          ChatGifContent(
+                            media: entry.media!,
+                            caption: text,
+                            textColor: isMe
+                                ? DreamyColors.userBubbleText(context)
+                                : DreamyColors.aiBubbleText(context),
+                          )
+                        else
+                          MarkdownMessageText(
+                            text: text,
+                            color: isMe
+                                ? DreamyColors.userBubbleText(context)
+                                : DreamyColors.aiBubbleText(context),
+                            fontSize: isDrift ? 15 : 16,
+                            height: isDrift ? 1.4 : 1.5,
+                          ),
+                        if (!isMe)
+                          ChatChoiceControls(
+                            rawChoice: entry.metadata['choice_prompt'],
+                            processing:
+                                AyueChatChoice.tryParse(
+                                  entry.metadata['choice_prompt'],
+                                )?.id ==
+                                _processingChoiceId,
+                            onSelected: _sendChoice,
+                          ),
+                      ],
                     ),
             ),
           ),
@@ -505,7 +608,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
                     controller: _messageController,
                     minLines: 1,
                     maxLines: 5,
-                    enabled: !_isSending,
+                    enabled: !_isSending || _processingChoiceId != null,
                     textInputAction: TextInputAction.send,
                     onSubmitted: (_) => _sendMessage(),
                     hint: '問阿月關於這個人...',
@@ -554,11 +657,19 @@ class _PrivateChatEntry {
   final bool isMe;
   final bool isPending;
   final ChatMedia? media;
+  final Map<String, dynamic> metadata;
 
   const _PrivateChatEntry({
     required this.text,
     required this.isMe,
     this.isPending = false,
     this.media,
+    this.metadata = const {},
   });
+
+  String get choiceState {
+    final choice = AyueChatChoice.tryParse(metadata['choice_prompt']);
+    if (choice == null) return '';
+    return '${choice.id}:${choice.isExpired ? 'expired' : choice.state}:${choice.selected ?? ''}';
+  }
 }

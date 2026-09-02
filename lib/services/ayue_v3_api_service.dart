@@ -87,6 +87,8 @@ class AyueV3FinalResponse {
   final String matchReadinessState;
   final num? matchReadinessScore;
   final String agentVersion;
+  final AyueChatChoice? choicePrompt;
+  final AyueChatChoice? choiceResolution;
 
   const AyueV3FinalResponse({
     required this.reply,
@@ -105,6 +107,8 @@ class AyueV3FinalResponse {
     required this.matchReadinessState,
     required this.matchReadinessScore,
     required this.agentVersion,
+    this.choicePrompt,
+    this.choiceResolution,
   });
 
   factory AyueV3FinalResponse.fromJson(Map<String, dynamic> json) {
@@ -133,6 +137,51 @@ class AyueV3FinalResponse {
           ? json['match_readiness_score'] as num
           : null,
       agentVersion: json['agent_version']?.toString() ?? '',
+      choicePrompt: AyueChatChoice.tryParse(json['choice_prompt']),
+      choiceResolution: AyueChatChoice.tryParse(json['choice_resolution']),
+    );
+  }
+}
+
+class AyueChatChoice {
+  final String id;
+  final String state;
+  final String? selected;
+  final double expiresAt;
+
+  const AyueChatChoice({
+    required this.id,
+    required this.state,
+    required this.selected,
+    required this.expiresAt,
+  });
+
+  bool get isExpired =>
+      state == 'expired' ||
+      (state == 'pending' &&
+          expiresAt > 0 &&
+          expiresAt <= DateTime.now().millisecondsSinceEpoch / 1000);
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'id': id,
+    'state': isExpired ? 'expired' : state,
+    'selected': selected,
+    'expires_at': expiresAt,
+  };
+
+  static AyueChatChoice? tryParse(Object? raw) {
+    if (raw is! Map) return null;
+    final json = Map<String, dynamic>.from(raw);
+    final id = json['id']?.toString().trim() ?? '';
+    if (id.isEmpty) return null;
+    final expires = json['expires_at'];
+    return AyueChatChoice(
+      id: id,
+      state: json['state']?.toString() ?? 'failed',
+      selected: json['selected']?.toString(),
+      expiresAt: expires is num
+          ? expires.toDouble()
+          : double.tryParse(expires?.toString() ?? '') ?? 0,
     );
   }
 }
@@ -623,15 +672,12 @@ class AyueV3ApiService {
     int? limit,
     double? before,
   }) async {
-    final json = await _get(
-      '/api/messages/ai_assistant',
-      <String, String>{
-        'user_id': userId,
-        'ai_room_id': aiRoomId,
-        if (limit != null && limit > 0) 'limit': '$limit',
-        if (before != null) 'before': '$before',
-      },
-    );
+    final json = await _get('/api/messages/ai_assistant', <String, String>{
+      'user_id': userId,
+      'ai_room_id': aiRoomId,
+      if (limit != null && limit > 0) 'limit': '$limit',
+      if (before != null) 'before': '$before',
+    });
     return json;
   }
 
@@ -697,6 +743,8 @@ class AyueV3ApiService {
     List<String> mentionedOtherIds = const [],
     String? assessmentAction,
     String? aiRoomId,
+    String? choiceId,
+    String? choiceAction,
   }) async* {
     final request =
         http.Request('POST', Uri.parse('$baseUrl/api/direct_chat/stream'))
@@ -709,6 +757,8 @@ class AyueV3ApiService {
             'mentioned_other_ids': mentionedOtherIds,
             'mentions_inline': false,
             'assessment_action': assessmentAction,
+            if (choiceId?.isNotEmpty == true) 'choice_id': choiceId,
+            if (choiceAction?.isNotEmpty == true) 'choice_action': choiceAction,
             if (aiRoomId != null && aiRoomId.isNotEmpty) 'ai_room_id': aiRoomId,
           });
     final response = await _client
@@ -741,6 +791,8 @@ class AyueV3ApiService {
     required String userId,
     required String otherId,
     required String message,
+    String? choiceId,
+    String? choiceAction,
   }) async* {
     final request =
         http.Request('POST', Uri.parse('$baseUrl/api/mediator/private/stream'))
@@ -749,6 +801,8 @@ class AyueV3ApiService {
             'user_id': userId,
             'other_id': otherId,
             'message': message,
+            if (choiceId?.isNotEmpty == true) 'choice_id': choiceId,
+            if (choiceAction?.isNotEmpty == true) 'choice_action': choiceAction,
           });
     final response = await _client
         .send(request)
@@ -940,7 +994,9 @@ class AyueV3ApiService {
     return json['mediator_calendar_access'] == true;
   }
 
-  Future<List<AyuePendingDate>> getPendingDates({required String userId}) async {
+  Future<List<AyuePendingDate>> getPendingDates({
+    required String userId,
+  }) async {
     final json = await _get('/api/relationship/date/pending', <String, String>{
       'user_id': userId,
     });
@@ -1081,7 +1137,9 @@ class AyueV3ApiService {
   // --- AI multi-room surface ---
 
   Future<List<Map<String, dynamic>>> listAiRooms(String userId) async {
-    final json = await _get('/api/ai_rooms', <String, String>{'user_id': userId});
+    final json = await _get('/api/ai_rooms', <String, String>{
+      'user_id': userId,
+    });
     return _mapList(json['rooms']);
   }
 
@@ -1100,10 +1158,16 @@ class AyueV3ApiService {
     );
   }
 
-  Future<void> deleteAiRoom({required String roomId, required String userId}) async {
-    final uri = Uri.parse('$baseUrl/api/ai_rooms/${Uri.encodeComponent(roomId)}')
-        .replace(queryParameters: <String, String>{'user_id': userId});
-    final response = await _client.delete(uri).timeout(const Duration(seconds: 45));
+  Future<void> deleteAiRoom({
+    required String roomId,
+    required String userId,
+  }) async {
+    final uri = Uri.parse(
+      '$baseUrl/api/ai_rooms/${Uri.encodeComponent(roomId)}',
+    ).replace(queryParameters: <String, String>{'user_id': userId});
+    final response = await _client
+        .delete(uri)
+        .timeout(const Duration(seconds: 45));
     _decodeResponse(response);
   }
 
