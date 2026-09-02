@@ -18,6 +18,14 @@ class AppwriteConfig {
   /// Appwrite Messaging FCM provider id (console → Messaging → Providers).
   static const String fcmProviderId = '6a81bf000036a6eaf5e0';
 
+  /// Browser-safe Firebase Web Push certificate public key.
+  /// Override with --dart-define when rotating the Firebase key pair.
+  static const String firebaseWebVapidKey = String.fromEnvironment(
+    'FIREBASE_WEB_VAPID_KEY',
+    defaultValue:
+        'BKpWhPTL46TN2q2_pxQCjHiUlYNWvB84fGKfRUsnPlpbLGp7UUUnq5gHEvISP8Cfo7PpyNOU_-fcEcI1___6Qac',
+  );
+
   static Client getClient() {
     Client client = Client();
     client

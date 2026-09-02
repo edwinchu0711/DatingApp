@@ -21,31 +21,45 @@ firebase.initializeApp({
 const messaging = firebase.messaging();
 
 messaging.onBackgroundMessage((payload) => {
-  const notificationTitle = payload.notification?.title ?? '新訊息';
-  const notificationOptions = {
-    body: payload.notification?.body ?? '',
-    icon: '/dating-app-pages/icons/Icon-192.png',
-    badge: '/dating-app-pages/icons/Icon-192.png',
-    data: payload.data,
-  };
-  self.registration.showNotification(notificationTitle, notificationOptions);
+  // Notification payloads are displayed automatically by FCM. Only data-only
+  // messages need a manual notification, otherwise Chrome shows duplicates.
+  if (payload.notification) return;
+  const appRoot = new URL('../', self.registration.scope);
+  self.registration.showNotification('新訊息', {
+    body: payload.data?.body ?? '',
+    icon: new URL('icons/Icon-192.png', appRoot).pathname,
+    badge: new URL('icons/Icon-192.png', appRoot).pathname,
+    data: payload.data ?? {},
+    tag: payload.data?.chat_tag,
+  });
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  // The Flutter app picks up the notification payload on startup via
-  // FirebaseMessaging.onMessageOpenedApp / getInitialMessage and navigates
-  // to the right chat room, so we just focus/open the app root.
-  const url = '/dating-app-pages/';
+  const raw = event.notification.data ?? {};
+  const data = raw.FCM_MSG?.data ?? raw.data ?? raw;
+  const appRoot = new URL('../', self.registration.scope);
+  const openUrl = new URL(appRoot);
+  for (const key of [
+    'chat_surface',
+    'chat_conversation_id',
+    'chat_contact_id',
+    'chat_contact_name',
+    'chat_ai_room_id',
+    'chat_message_kind',
+    'chat_sender_id',
+  ]) {
+    openUrl.searchParams.set(`push_${key}`, data[key] ?? '');
+  }
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
       for (const client of list) {
-        if ('focus' in client) {
-          client.navigate(url);
+        if ('focus' in client && client.url.startsWith(appRoot.href)) {
+          client.postMessage({ type: 'folks-notification-click', data });
           return client.focus();
         }
       }
-      return clients.openWindow(url);
+      return clients.openWindow(openUrl.href);
     }),
   );
 });

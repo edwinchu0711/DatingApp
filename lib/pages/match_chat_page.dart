@@ -9,6 +9,8 @@ import '../services/ai_room_cache.dart';
 import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../services/notification_api_service.dart';
+import '../services/push_notification_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import '../widgets/chat_choice_controls.dart';
@@ -66,6 +68,8 @@ class _MatchChatPageState extends State<MatchChatPage> {
   String? _userId;
   bool _isInitializing = true;
   bool _isSending = false;
+  bool _notificationsEnabled = true;
+  bool _isUpdatingNotifications = false;
   bool _showProgress = false;
   String _progressText = '阿月正在理解你的需求…';
   AyueMatchSearchState? _matchSearch;
@@ -121,6 +125,8 @@ class _MatchChatPageState extends State<MatchChatPage> {
     }
 
     setState(() => _userId = user.$id);
+    await _activatePublicAyue(user.$id);
+    unawaited(_loadNotificationPreference());
     try {
       if (widget.aiRoomId != null && widget.aiRoomId!.isNotEmpty) {
         await _initializeAiRoom(user.$id);
@@ -131,6 +137,64 @@ class _MatchChatPageState extends State<MatchChatPage> {
       if (!mounted) return;
       setState(() => _isInitializing = false);
       _showError(e.toString());
+    }
+  }
+
+  String _legacyConversationId(String userId) {
+    final ids = <String>[userId, 'ai_assistant']..sort();
+    return ids.join('_');
+  }
+
+  String? get _notificationConversationId {
+    final userId = _userId;
+    if (userId == null) return null;
+    final roomId = widget.aiRoomId;
+    return roomId == null || roomId.isEmpty
+        ? _legacyConversationId(userId)
+        : roomId;
+  }
+
+  Future<void> _activatePublicAyue(String userId) {
+    return PushNotificationService.instance.activateChat(
+      userId: userId,
+      surface: NotificationSurface.publicAyue,
+      conversationId: widget.aiRoomId == null || widget.aiRoomId!.isEmpty
+          ? _legacyConversationId(userId)
+          : widget.aiRoomId!,
+    );
+  }
+
+  Future<void> _loadNotificationPreference() async {
+    final preferences = await PushNotificationService.instance
+        .loadPreferences();
+    if (!mounted) return;
+    setState(() {
+      _notificationsEnabled = preferences.enabledFor(
+        NotificationSurface.publicAyue,
+      );
+    });
+  }
+
+  Future<void> _toggleNotifications() async {
+    if (_isUpdatingNotifications) return;
+    setState(() => _isUpdatingNotifications = true);
+    try {
+      final next = !_notificationsEnabled;
+      final preferences = await PushNotificationService.instance.setPreference(
+        scope: 'public_ayue',
+        enabled: next,
+      );
+      if (!mounted) return;
+      setState(() {
+        _notificationsEnabled = preferences.enabledFor(
+          NotificationSurface.publicAyue,
+        );
+      });
+      _showError(next ? '已開啟找阿月通知。' : '已關閉找阿月通知。');
+    } catch (_) {
+      if (mounted) _showError('通知設定更新失敗，請稍後再試。');
+    } finally {
+      if (mounted) setState(() => _isUpdatingNotifications = false);
     }
   }
 
@@ -160,6 +224,19 @@ class _MatchChatPageState extends State<MatchChatPage> {
       userId: userId,
     );
     if (!mounted) return;
+    final push = PushNotificationService.instance;
+    if (push.isExactChatActive(
+      NotificationSurface.publicAyue,
+      _legacyConversationId(userId),
+    )) {
+      unawaited(
+        push.markRead(
+          userId: userId,
+          surface: NotificationSurface.publicAyue,
+          conversationId: _legacyConversationId(userId),
+        ),
+      );
+    }
     setState(() {
       _messages
         ..clear()
@@ -207,6 +284,19 @@ class _MatchChatPageState extends State<MatchChatPage> {
         : const <String, dynamic>{};
     final rawMessages = json['messages'];
     if (!mounted) return;
+    final push = PushNotificationService.instance;
+    if (push.isExactChatActive(
+      NotificationSurface.publicAyue,
+      widget.aiRoomId!,
+    )) {
+      unawaited(
+        push.markRead(
+          userId: userId,
+          surface: NotificationSurface.publicAyue,
+          conversationId: widget.aiRoomId!,
+        ),
+      );
+    }
     setState(() {
       _currentRoomTitle = (room['title']?.toString().trim().isNotEmpty == true)
           ? room['title']!.toString()
@@ -1096,6 +1186,17 @@ class _MatchChatPageState extends State<MatchChatPage> {
       _isOpeningAcceptedChat = false;
       return;
     }
+    final conversationId = _notificationConversationId;
+    if (conversationId != null) {
+      await PushNotificationService.instance.clearActiveChat(
+        surface: NotificationSurface.publicAyue,
+        conversationId: conversationId,
+      );
+    }
+    if (!mounted) {
+      _isOpeningAcceptedChat = false;
+      return;
+    }
     await Navigator.push<void>(
       context,
       _dreamRoute<void>(
@@ -1107,6 +1208,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
         ),
       ),
     );
+    if (mounted) await _activatePublicAyue(currentUserId);
     _isOpeningAcceptedChat = false;
   }
 
@@ -1246,6 +1348,9 @@ class _MatchChatPageState extends State<MatchChatPage> {
     final roomId = room['room_id']?.toString() ?? '';
     final isLegacy = room['is_legacy'] == true;
     final isNew = room['is_new'] == true;
+    final unreadCount = room['unread_count'] is num
+        ? (room['unread_count'] as num).toInt()
+        : int.tryParse(room['unread_count']?.toString() ?? '') ?? 0;
     final title = (room['title']?.toString().trim().isNotEmpty == true)
         ? room['title']!.toString()
         : (isLegacy ? '找阿月配對' : '新對話');
@@ -1293,6 +1398,26 @@ class _MatchChatPageState extends State<MatchChatPage> {
                   fontSize: 9,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 0.3,
+                ),
+              ),
+            ),
+          ],
+          if (unreadCount > 0) ...[
+            const SizedBox(width: 6),
+            Container(
+              constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 5),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE53935),
+                borderRadius: BorderRadius.circular(kDriftRadiusFull),
+              ),
+              child: Text(
+                unreadCount > 99 ? '99+' : '$unreadCount',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
             ),
@@ -1515,6 +1640,22 @@ class _MatchChatPageState extends State<MatchChatPage> {
         .trim();
   }
 
+  Future<void> _openAyueCalendar() async {
+    final userId = _userId;
+    final conversationId = _notificationConversationId;
+    if (userId == null || conversationId == null) return;
+    await PushNotificationService.instance.clearActiveChat(
+      surface: NotificationSurface.publicAyue,
+      conversationId: conversationId,
+    );
+    if (!mounted) return;
+    await Navigator.push<void>(
+      context,
+      _dreamRoute<void>(AyueCalendarPage(userId: userId)),
+    );
+    if (mounted) await _activatePublicAyue(userId);
+  }
+
   @override
   Widget build(BuildContext context) {
     final topPadding = MediaQuery.of(context).padding.top;
@@ -1602,12 +1743,22 @@ class _MatchChatPageState extends State<MatchChatPage> {
                 IconButton(
                   tooltip: '阿月行事曆',
                   icon: const Icon(Icons.calendar_month_outlined),
-                  onPressed: _userId == null
-                      ? null
-                      : () => Navigator.push<void>(
-                          context,
-                          _dreamRoute<void>(AyueCalendarPage(userId: _userId!)),
-                        ),
+                  onPressed: _userId == null ? null : _openAyueCalendar,
+                ),
+                OtterActionMenu(
+                  tooltip: '找阿月通知選項',
+                  icon: Icons.more_vert_rounded,
+                  iconColor: DreamyColors.textSubColor(context),
+                  actions: [
+                    OtterActionMenuAction(
+                      value: 'notifications',
+                      label: _notificationsEnabled ? '關閉通知' : '開啟通知',
+                      icon: _notificationsEnabled
+                          ? Icons.notifications_off_outlined
+                          : Icons.notifications_active_outlined,
+                      onTap: () => unawaited(_toggleNotifications()),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -1990,6 +2141,15 @@ class _MatchChatPageState extends State<MatchChatPage> {
 
   @override
   void dispose() {
+    final conversationId = _notificationConversationId;
+    if (conversationId != null) {
+      unawaited(
+        PushNotificationService.instance.clearActiveChat(
+          surface: NotificationSurface.publicAyue,
+          conversationId: conversationId,
+        ),
+      );
+    }
     _contextPollGeneration += 1;
     _proactiveTimer?.cancel();
     _progressTimer?.cancel();

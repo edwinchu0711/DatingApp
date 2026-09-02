@@ -11,6 +11,8 @@ import '../services/chat_image_cache.dart';
 import '../services/chat_list_cache.dart';
 import '../services/chat_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../services/notification_api_service.dart';
+import '../services/push_notification_service.dart';
 import '../services/receiver_intervention_tracker.dart';
 import '../services/risk_test_controls.dart';
 import '../theme/ethereal_drift_tokens.dart';
@@ -129,6 +131,8 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   bool _hasMediatorUnread = false;
   bool _isSendingImage = false;
   bool _isBlockingUser = false;
+  bool _notificationsEnabled = true;
+  bool _isUpdatingNotifications = false;
   bool _showImagePicker = false;
   RealtimeSubscription? _realtimeSubscription;
   Future<List<int>>? _otherAvatarFuture;
@@ -168,6 +172,8 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   @override
   void initState() {
     super.initState();
+    unawaited(_activatePairChat());
+    unawaited(_loadNotificationPreference());
     if (widget.otherUserPhotoId != null &&
         widget.otherUserPhotoId!.isNotEmpty) {
       _otherAvatarFuture = _authService.getProfilePhotoBytes(
@@ -180,6 +186,56 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     _loadRiskState();
     _startPolling();
     _startMediatorUnreadPolling();
+  }
+
+  String get _conversationId =>
+      _chatService.getRoomId(widget.currentUserId, widget.otherUserId);
+
+  Future<void> _activatePairChat() {
+    return PushNotificationService.instance.activateChat(
+      userId: widget.currentUserId,
+      surface: NotificationSurface.pair,
+      conversationId: _conversationId,
+      otherUserId: widget.otherUserId,
+    );
+  }
+
+  Future<void> _loadNotificationPreference() async {
+    final preferences = await PushNotificationService.instance
+        .loadPreferences();
+    if (!context.mounted) return;
+    setState(() {
+      _notificationsEnabled = preferences.enabledFor(
+        NotificationSurface.pair,
+        targetId: widget.otherUserId,
+      );
+    });
+    await _activatePairChat();
+  }
+
+  Future<void> _toggleNotifications() async {
+    if (_isUpdatingNotifications) return;
+    setState(() => _isUpdatingNotifications = true);
+    try {
+      final next = !_notificationsEnabled;
+      final preferences = await PushNotificationService.instance.setPreference(
+        scope: 'peer',
+        enabled: next,
+        targetId: widget.otherUserId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _notificationsEnabled = preferences.enabledFor(
+          NotificationSurface.pair,
+          targetId: widget.otherUserId,
+        );
+      });
+      _showInlineNotice(next ? '已開啟這位使用者的通知。' : '已關閉這位使用者的通知。');
+    } catch (e) {
+      if (mounted) _showInlineNotice('通知設定更新失敗，請稍後再試。', isError: true);
+    } finally {
+      if (mounted) setState(() => _isUpdatingNotifications = false);
+    }
   }
 
   void _onScrollChanged() {
@@ -410,6 +466,16 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         contactId: widget.otherUserId,
       );
       if (!mounted) return;
+      final push = PushNotificationService.instance;
+      if (push.isExactChatActive(NotificationSurface.pair, _conversationId)) {
+        unawaited(
+          push.markRead(
+            userId: widget.currentUserId,
+            surface: NotificationSurface.pair,
+            conversationId: _conversationId,
+          ),
+        );
+      }
       final reconciled = reconcileChatMessages(_messages, messages);
       final changed = _isLoading || !_sameMessages(_messages, reconciled);
       if (!changed) return;
@@ -922,6 +988,11 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     if (_hasMediatorUnread) {
       setState(() => _hasMediatorUnread = false);
     }
+    await PushNotificationService.instance.clearActiveChat(
+      surface: NotificationSurface.pair,
+      conversationId: _conversationId,
+    );
+    if (!mounted) return;
     await Navigator.push<void>(
       context,
       PageRouteBuilder<void>(
@@ -943,11 +1014,17 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         },
       ),
     );
+    if (mounted) await _activatePairChat();
     await _refreshMediatorUnread();
   }
 
-  void _navigateToOtherUserProfile(BuildContext context) {
-    Navigator.push(
+  Future<void> _navigateToOtherUserProfile(BuildContext context) async {
+    await PushNotificationService.instance.clearActiveChat(
+      surface: NotificationSurface.pair,
+      conversationId: _conversationId,
+    );
+    if (!context.mounted) return;
+    await Navigator.push(
       context,
       _dreamRoute(
         PublicProfilePage(
@@ -957,6 +1034,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         ),
       ),
     );
+    if (mounted) await _activatePairChat();
   }
 
   void _openOtherUserProfileMenu(BuildContext avatarContext) {
@@ -969,7 +1047,8 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
       targetOffset: targetOffset,
       targetSize: targetSize,
       userName: widget.otherUserName,
-      onViewProfile: () => _navigateToOtherUserProfile(avatarContext),
+      onViewProfile: () =>
+          unawaited(_navigateToOtherUserProfile(avatarContext)),
     );
   }
 
@@ -1057,6 +1136,14 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           iconColor: DreamyColors.textSubColor(context),
           iconSize: 22,
           actions: [
+            OtterActionMenuAction(
+              value: 'notifications',
+              label: _notificationsEnabled ? '關閉通知' : '開啟通知',
+              icon: _notificationsEnabled
+                  ? Icons.notifications_off_outlined
+                  : Icons.notifications_active_outlined,
+              onTap: () => unawaited(_toggleNotifications()),
+            ),
             OtterActionMenuAction(
               value: 'block',
               label: '封鎖',
@@ -1569,6 +1656,12 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
 
   @override
   void dispose() {
+    unawaited(
+      PushNotificationService.instance.clearActiveChat(
+        surface: NotificationSurface.pair,
+        conversationId: _conversationId,
+      ),
+    );
     _noticeTimer?.cancel();
     _realtimeSubscription?.close();
     _pollingTimer?.cancel();

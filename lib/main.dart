@@ -141,6 +141,37 @@ class _AuthCheckState extends State<AuthCheck> {
       _isLoading = false;
       _isLoggedIn = isLoggedIn;
     });
+    if (isLoggedIn && _userId != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_maybeOfferNotificationPrompt());
+      });
+    }
+  }
+
+  Future<void> _maybeOfferNotificationPrompt() async {
+    final userId = _userId;
+    if (userId == null || !mounted) return;
+    final push = PushNotificationService.instance;
+    if (!await push.shouldOfferEnablePrompt(userId) || !mounted) return;
+    final enable = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('開啟訊息通知？'),
+        content: const Text('有人傳訊息、阿月悄悄話或找阿月有新回覆時，我們可以在你離開聊天室後提醒你。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('稍後再說'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('開啟通知'),
+          ),
+        ],
+      ),
+    );
+    await push.markEnablePromptShown(userId);
+    if (enable == true) await push.requestPermissionAndRegister();
   }
 
   @override

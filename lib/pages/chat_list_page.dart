@@ -151,7 +151,7 @@ class ChatListPageState extends State<ChatListPage> {
       name: name.trim().isNotEmpty ? name.trim() : contact.id,
       photoId: photoId,
       latestMessage: latestMessage,
-      unread: false,
+      unread: contact.unread,
       mediatorUnreadCount: contact.mediatorUnreadCount,
     );
   }
@@ -344,76 +344,76 @@ class ChatListPageState extends State<ChatListPage> {
                     kDriftContainerPaddingMobile,
                     108,
                   ),
-                    children: [
-                      _buildHeaderRow(context),
-                      const SizedBox(height: 14),
-                      // Recent matches strip in a tonal card.
-                      DriftCard(
-                        radius: kDriftRadiusLg,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '最近配對',
-                              style: TextStyle(
-                                color: DreamyColors.textSubColor(context),
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 0.05,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            SizedBox(
-                              height: 70,
-                              child: ListView.separated(
-                                scrollDirection: Axis.horizontal,
-                                itemCount: _contacts.length,
-                                separatorBuilder: (context, index) =>
-                                    const SizedBox(width: 12),
-                                itemBuilder: (context, index) {
-                                  final contact = _contacts[index];
-                                  return _buildDriftMatchAvatar(contact);
-                                },
-                              ),
-                            ),
-                          ],
-                        ),
+                  children: [
+                    _buildHeaderRow(context),
+                    const SizedBox(height: 14),
+                    // Recent matches strip in a tonal card.
+                    DriftCard(
+                      radius: kDriftRadiusLg,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
                       ),
-                      const SizedBox(height: 14),
-                      // Messages list inside a tonal card, with 1px dividers.
-                      DriftCard(
-                        radius: kDriftRadiusLg,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 2,
-                        ),
-                        child: Column(
-                          children: _contacts.asMap().entries.expand((entry) {
-                            final contact = entry.value;
-                            final isLast = entry.key == _contacts.length - 1;
-                            return [
-                              _buildDriftMessageRow(contact),
-                              if (!isLast)
-                                Container(
-                                  height: 1,
-                                  margin: const EdgeInsets.only(left: 54),
-                                  color: DreamyColors.surface2(
-                                    context,
-                                  ).withValues(alpha: 0.6),
-                                ),
-                            ];
-                          }).toList(),
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '最近配對',
+                            style: TextStyle(
+                              color: DreamyColors.textSubColor(context),
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.05,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            height: 70,
+                            child: ListView.separated(
+                              scrollDirection: Axis.horizontal,
+                              itemCount: _contacts.length,
+                              separatorBuilder: (context, index) =>
+                                  const SizedBox(width: 12),
+                              itemBuilder: (context, index) {
+                                final contact = _contacts[index];
+                                return _buildDriftMatchAvatar(contact);
+                              },
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
-                   ),
-         ),
-       ),
-     );
+                    ),
+                    const SizedBox(height: 14),
+                    // Messages list inside a tonal card, with 1px dividers.
+                    DriftCard(
+                      radius: kDriftRadiusLg,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 2,
+                      ),
+                      child: Column(
+                        children: _contacts.asMap().entries.expand((entry) {
+                          final contact = entry.value;
+                          final isLast = entry.key == _contacts.length - 1;
+                          return [
+                            _buildDriftMessageRow(contact),
+                            if (!isLast)
+                              Container(
+                                height: 1,
+                                margin: const EdgeInsets.only(left: 54),
+                                color: DreamyColors.surface2(
+                                  context,
+                                ).withValues(alpha: 0.6),
+                              ),
+                          ];
+                        }).toList(),
+                      ),
+                    ),
+                  ],
+                ),
+        ),
+      ),
+    );
   }
 
   Widget _buildHeaderRow(BuildContext context) {

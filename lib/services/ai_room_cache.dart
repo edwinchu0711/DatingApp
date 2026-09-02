@@ -11,6 +11,7 @@ class CachedAiRoom {
   final double updatedAt;
   final double latestMessage;
   final bool isNew;
+  final int unreadCount;
   final String assessmentState;
   final String assessmentKind;
   final int? assessmentRevision;
@@ -23,6 +24,7 @@ class CachedAiRoom {
     required this.updatedAt,
     required this.latestMessage,
     this.isNew = false,
+    this.unreadCount = 0,
     this.assessmentState = '',
     this.assessmentKind = '',
     this.assessmentRevision,
@@ -37,6 +39,7 @@ class CachedAiRoom {
       updatedAt: _doubleFrom(room['updated_at']),
       latestMessage: _doubleFrom(room['latest_message']),
       isNew: room['is_new'] == true,
+      unreadCount: _intFrom(room['unread_count']),
       assessmentState: room['assessment_state']?.toString() ?? '',
       assessmentKind: room['assessment_kind']?.toString() ?? '',
       assessmentRevision: _nullableInt(room['assessment_revision']),
@@ -51,6 +54,7 @@ class CachedAiRoom {
     'updated_at': updatedAt,
     'latest_message': latestMessage,
     'is_new': isNew,
+    'unread_count': unreadCount,
     'assessment_state': assessmentState,
     'assessment_kind': assessmentKind,
     'assessment_revision': assessmentRevision,
@@ -66,6 +70,7 @@ class CachedAiRoom {
       updatedAt: _doubleFrom(json['updated_at']),
       latestMessage: _doubleFrom(json['latest_message']),
       isNew: json['is_new'] == true,
+      unreadCount: _intFrom(json['unread_count']),
       assessmentState: json['assessment_state']?.toString() ?? '',
       assessmentKind: json['assessment_kind']?.toString() ?? '',
       assessmentRevision: _nullableInt(json['assessment_revision']),
@@ -80,6 +85,11 @@ class CachedAiRoom {
   static int? _nullableInt(dynamic value) {
     if (value is int) return value;
     return int.tryParse(value?.toString() ?? '');
+  }
+
+  static int _intFrom(dynamic value) {
+    if (value is num) return value.toInt();
+    return int.tryParse(value?.toString() ?? '') ?? 0;
   }
 }
 
