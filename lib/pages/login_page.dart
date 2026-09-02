@@ -53,6 +53,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
         _emailController.text.trim(),
         _passwordController.text,
       );
+      await _maybeOfferNotificationPrompt();
       unawaited(PushNotificationService.instance.registerCurrentUser());
       if (mounted) await _navigateAfterLogin();
     } catch (e) {
@@ -60,6 +61,32 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  Future<void> _maybeOfferNotificationPrompt() async {
+    final user = await _authService.getCurrentUser();
+    if (user == null || !mounted) return;
+    final push = PushNotificationService.instance;
+    if (!await push.shouldOfferEnablePrompt(user.$id) || !mounted) return;
+    final enable = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('開啟訊息通知？'),
+        content: const Text('有人傳訊息、阿月悄悄話或找阿月有新回覆時，我們可以在你離開聊天室後提醒你。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('稍後再說'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('開啟通知'),
+          ),
+        ],
+      ),
+    );
+    await push.markEnablePromptShown(user.$id);
+    if (enable == true) await push.requestPermissionAndRegister();
   }
 
   Future<void> _navigateAfterLogin() async {

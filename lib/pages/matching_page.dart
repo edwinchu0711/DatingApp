@@ -44,6 +44,7 @@ class _MatchingPageState extends State<MatchingPage>
   final Set<String> _pendingInvitationActions = {};
   bool _isLoadingAnalysis = true;
   bool _reduceMotion = false;
+  int _ayueUnreadCount = 0;
 
   // 「最近消息」：尚未確認的約會訊息（pending_partner 待回覆 / active 待確認）。
   List<AyuePendingDate> _pendingDates = const [];
@@ -179,6 +180,16 @@ class _MatchingPageState extends State<MatchingPage>
     try {
       final analysis = await _matchmakingService.getMatchingAnalysis(user.$id);
       final invitations = await _matchmakingService.getNotifications(user.$id);
+      final aiRooms = await _ayueV3Service
+          .listAiRooms(user.$id)
+          .catchError((_) => <Map<String, dynamic>>[]);
+      final ayueUnreadCount = aiRooms.fold<int>(0, (total, room) {
+        final raw = room['unread_count'];
+        final count = raw is num
+            ? raw.toInt()
+            : int.tryParse(raw?.toString() ?? '') ?? 0;
+        return total + count;
+      });
       final displayNames = <String, String>{};
       for (final invitation in invitations) {
         displayNames[invitation.fromUserId] = await _resolveDisplayName(
@@ -191,6 +202,7 @@ class _MatchingPageState extends State<MatchingPage>
         _analysis = analysis;
         _invitations = invitations;
         _invitationDisplayNames = displayNames;
+        _ayueUnreadCount = ayueUnreadCount;
         _isLoadingAnalysis = false;
       });
     } catch (e) {
@@ -320,6 +332,7 @@ class _MatchingPageState extends State<MatchingPage>
                 icon: Icons.auto_awesome,
                 title: '找阿月配對',
                 subtitle: '聊聊你的此刻',
+                badgeCount: _ayueUnreadCount,
                 onTap: _openAiChat,
               ),
               if (!_isLoadingAnalysis && _invitations.isNotEmpty) ...[
@@ -555,6 +568,41 @@ class _MatchingPageState extends State<MatchingPage>
                             ),
                           ),
                         ),
+                        if (_ayueUnreadCount > 0)
+                          Positioned(
+                            top: 2,
+                            right: 2,
+                            child: Container(
+                              constraints: const BoxConstraints(
+                                minWidth: 24,
+                                minHeight: 24,
+                              ),
+                              alignment: Alignment.center,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFE53935),
+                                borderRadius: BorderRadius.circular(
+                                  kDriftRadiusFull,
+                                ),
+                                border: Border.all(
+                                  color: DreamyColors.surface(context),
+                                  width: 2,
+                                ),
+                              ),
+                              child: Text(
+                                _ayueUnreadCount > 99
+                                    ? '99+'
+                                    : '$_ayueUnreadCount',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
                         // 找阿月 標籤：貼在圓緣下方，與圓盤一體點擊，
                         // 文字放大並強化玻璃感。
                         Positioned(
@@ -877,8 +925,9 @@ class _MatchingPageState extends State<MatchingPage>
       final profile = await _authService.getUserProfile(date.otherId);
       final profileName = profile.data['name']?.toString().trim();
       final profilePhotoId = profile.data['photo_id']?.toString().trim();
-      if (profileName != null && profileName.isNotEmpty)
+      if (profileName != null && profileName.isNotEmpty) {
         otherName = profileName;
+      }
       if (profilePhotoId != null && profilePhotoId.isNotEmpty) {
         photoId = profilePhotoId;
       }
@@ -1078,6 +1127,7 @@ class _MatchingPageState extends State<MatchingPage>
     required String title,
     required String subtitle,
     required VoidCallback onTap,
+    int badgeCount = 0,
   }) {
     return GlassCard(
       radius: 28,
@@ -1101,6 +1151,26 @@ class _MatchingPageState extends State<MatchingPage>
               ],
             ),
           ),
+          if (badgeCount > 0) ...[
+            Container(
+              constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE53935),
+                borderRadius: BorderRadius.circular(kDriftRadiusFull),
+              ),
+              child: Text(
+                badgeCount > 99 ? '99+' : '$badgeCount',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+          ],
           TweenAnimationBuilder<double>(
             tween: Tween(begin: 0, end: 1),
             duration: const Duration(milliseconds: 900),

@@ -446,6 +446,8 @@ class MatchContact {
   final bool isLocked;
   final int mediatorUnreadCount;
   final String latestMessage;
+  final bool unread;
+  final int unreadCount;
 
   const MatchContact({
     required this.id,
@@ -455,6 +457,8 @@ class MatchContact {
     required this.isLocked,
     this.mediatorUnreadCount = 0,
     this.latestMessage = '',
+    this.unread = false,
+    this.unreadCount = 0,
   });
 
   factory MatchContact.fromJson(Map<String, dynamic> json) {
@@ -468,6 +472,8 @@ class MatchContact {
         json['mediator_unread_count'] ?? json['private_unread_count'],
       ),
       latestMessage: json['latest_message']?.toString() ?? '',
+      unread: json['unread'] == true || _intFromJson(json['unread_count']) > 0,
+      unreadCount: _intFromJson(json['unread_count']),
     );
   }
 }

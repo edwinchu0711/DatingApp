@@ -11,6 +11,8 @@ import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../services/post_service.dart';
+import '../services/notification_api_service.dart';
+import '../services/push_notification_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
@@ -58,12 +60,20 @@ class _SettingsPageState extends State<SettingsPage> {
   final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
   final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
+  final PushNotificationService _pushService = PushNotificationService.instance;
 
   bool _isLoading = true;
   bool _isSavingFrequency = false;
+  bool _isSavingNotifications = false;
   Map<String, dynamic>? _userData;
   String? _userId;
   String _proactiveFrequency = 'none';
+  NotificationPreferences _notificationPreferences =
+      const NotificationPreferences();
+  PushHealth _pushHealth = const PushHealth(
+    PushHealthStatus.permissionRequired,
+    '尚未開啟通知',
+  );
 
   final PostService _postService = PostService();
   final ScrollController _postsScrollController = ScrollController();
@@ -76,8 +86,17 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    _pushService.addListener(_onPushStateChanged);
     _loadUserData();
     _postsScrollController.addListener(_onPostsScroll);
+  }
+
+  void _onPushStateChanged() {
+    if (!mounted) return;
+    setState(() {
+      _notificationPreferences = _pushService.preferences;
+      _pushHealth = _pushService.health;
+    });
   }
 
   Future<void> _loadPosts() async {
@@ -155,15 +174,22 @@ class _SettingsPageState extends State<SettingsPage> {
         _matchmakingService
             .getMatchingAnalysis(user.$id)
             .then<Object?>((analysis) => analysis, onError: (Object _) => null),
+        _pushService.loadPreferences(notify: false),
       ]);
+      await _pushService.refreshHealth();
       if (!mounted) return;
       final profile = results[1] as models.Document?;
       final analysis = results[2] as MatchingAnalysis?;
+      final notificationPreferences =
+          results[3] as NotificationPreferences? ??
+          const NotificationPreferences();
       setState(() {
         _userData = profile?.data;
         _proactiveFrequency = _normalizeFrequency(
           analysis?.proactiveFrequency ?? 'none',
         );
+        _notificationPreferences = notificationPreferences;
+        _pushHealth = _pushService.health;
         _isLoading = false;
       });
     } catch (_) {
@@ -178,6 +204,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _logout() async {
+    await _pushService.unregisterCurrentUser();
     await _authService.logout();
     if (mounted) {
       Navigator.pushAndRemoveUntil(
@@ -186,6 +213,42 @@ class _SettingsPageState extends State<SettingsPage> {
         (route) => false,
       );
     }
+  }
+
+  Future<void> _updateGlobalNotifications(bool enabled) async {
+    if (_isSavingNotifications) return;
+    setState(() => _isSavingNotifications = true);
+    try {
+      _notificationPreferences = await _pushService.setPreference(
+        scope: 'global',
+        enabled: enabled,
+      );
+      if (enabled && !_pushService.health.ready) {
+        await _pushService.requestPermissionAndRegister();
+      }
+      if (!mounted) return;
+      setState(() => _pushHealth = _pushService.health);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(enabled ? '訊息通知已開啟。' : '訊息通知已關閉。')),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('通知設定更新失敗：$e')));
+      }
+    } finally {
+      if (mounted) setState(() => _isSavingNotifications = false);
+    }
+  }
+
+  Future<void> _repairNotifications() async {
+    await _pushService.requestPermissionAndRegister();
+    if (!mounted) return;
+    setState(() => _pushHealth = _pushService.health);
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(_pushService.health.detail)));
   }
 
   String _normalizeFrequency(String value) {
@@ -261,7 +324,12 @@ class _SettingsPageState extends State<SettingsPage> {
         userId: _userId,
         proactiveFrequency: _proactiveFrequency,
         isSavingFrequency: _isSavingFrequency,
+        notificationPreferences: _notificationPreferences,
+        pushHealth: _pushHealth,
+        isSavingNotifications: _isSavingNotifications,
         onUpdateProactiveFrequency: _updateProactiveFrequency,
+        onUpdateGlobalNotifications: _updateGlobalNotifications,
+        onRepairNotifications: _repairNotifications,
         onProfileUpdated: _loadUserData,
         onLogout: _logout,
       ).buildTab(context);
@@ -797,6 +865,32 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
           ),
           _settingTile(
+            icon: Icons.notifications_outlined,
+            title: '訊息通知',
+            subtitle: _pushHealth.detail,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_notificationPreferences.globalEnabled &&
+                    !_pushHealth.ready)
+                  IconButton(
+                    tooltip: '重新授權或註冊通知',
+                    onPressed: _isSavingNotifications
+                        ? null
+                        : _repairNotifications,
+                    icon: const Icon(Icons.refresh_rounded),
+                  ),
+                Switch(
+                  value: _notificationPreferences.globalEnabled,
+                  onChanged: _isSavingNotifications
+                      ? null
+                      : _updateGlobalNotifications,
+                  activeThumbColor: DreamyColors.brand(context),
+                ),
+              ],
+            ),
+          ),
+          _settingTile(
             icon: Icons.notifications_active_outlined,
             title: 'AI 主動關心',
             subtitle: 'AI 主動關心：${_frequencyLabel(_proactiveFrequency)}',
@@ -1033,6 +1127,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   void dispose() {
+    _pushService.removeListener(_onPushStateChanged);
     _matchmakingService.dispose();
     _ayueV3Service.dispose();
     _postsScrollController.removeListener(_onPostsScroll);
@@ -1546,7 +1641,12 @@ class DriftSettingsPage extends StatelessWidget {
   final String? userId;
   final String proactiveFrequency;
   final bool isSavingFrequency;
+  final NotificationPreferences notificationPreferences;
+  final PushHealth pushHealth;
+  final bool isSavingNotifications;
   final Function(String) onUpdateProactiveFrequency;
+  final ValueChanged<bool> onUpdateGlobalNotifications;
+  final VoidCallback onRepairNotifications;
   final VoidCallback onProfileUpdated;
   final VoidCallback onLogout;
 
@@ -1556,7 +1656,12 @@ class DriftSettingsPage extends StatelessWidget {
     required this.userId,
     required this.proactiveFrequency,
     required this.isSavingFrequency,
+    required this.notificationPreferences,
+    required this.pushHealth,
+    required this.isSavingNotifications,
     required this.onUpdateProactiveFrequency,
+    required this.onUpdateGlobalNotifications,
+    required this.onRepairNotifications,
     required this.onProfileUpdated,
     required this.onLogout,
   });
@@ -1756,6 +1861,34 @@ class DriftSettingsPage extends StatelessWidget {
                       builder: (_) => AyueMemoryPage(userId: userId!),
                     ),
                   ),
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.notifications_outlined,
+            title: '訊息通知',
+            subtitle: pushHealth.detail,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (notificationPreferences.globalEnabled && !pushHealth.ready)
+                  IconButton(
+                    tooltip: '重新授權或註冊通知',
+                    onPressed: isSavingNotifications
+                        ? null
+                        : onRepairNotifications,
+                    icon: const Icon(Icons.refresh_rounded),
+                  ),
+                Switch(
+                  value: notificationPreferences.globalEnabled,
+                  onChanged: isSavingNotifications
+                      ? null
+                      : onUpdateGlobalNotifications,
+                  activeThumbColor: DreamyColors.brand(context),
+                  activeTrackColor: DreamyColors.bubbleUser(context),
+                ),
+              ],
+            ),
           ),
           _driftDivider(context),
           _driftTile(

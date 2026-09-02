@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import '../models/chat_media.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../services/notification_api_service.dart';
+import '../services/push_notification_service.dart';
 import '../widgets/chat_gif_content.dart';
 import '../widgets/chat_choice_controls.dart';
 import '../widgets/custom_widgets.dart';
@@ -39,6 +41,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
   final List<_PrivateChatEntry> _messages = [];
   bool _isLoading = true;
   bool _isSending = false;
+  bool _notificationsEnabled = true;
+  bool _isUpdatingNotifications = false;
   Timer? _pollingTimer;
 
   static const List<String> _quickActions = [
@@ -53,8 +57,62 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
   @override
   void initState() {
     super.initState();
+    unawaited(_activatePrivateChat());
+    unawaited(_loadNotificationPreference());
     _loadMessages();
     _startPolling();
+  }
+
+  String get _conversationId =>
+      'mediator_private::${widget.currentUserId}::${widget.otherUserId}';
+
+  Future<void> _activatePrivateChat() {
+    return PushNotificationService.instance.activateChat(
+      userId: widget.currentUserId,
+      surface: NotificationSurface.mediatorPrivate,
+      conversationId: _conversationId,
+      otherUserId: widget.otherUserId,
+    );
+  }
+
+  Future<void> _loadNotificationPreference() async {
+    final preferences = await PushNotificationService.instance
+        .loadPreferences();
+    if (!mounted) return;
+    setState(() {
+      _notificationsEnabled = preferences.enabledFor(
+        NotificationSurface.mediatorPrivate,
+        targetId: widget.otherUserId,
+      );
+    });
+    await _activatePrivateChat();
+  }
+
+  Future<void> _toggleNotifications() async {
+    if (_isUpdatingNotifications) return;
+    setState(() => _isUpdatingNotifications = true);
+    try {
+      final next = !_notificationsEnabled;
+      final preferences = await PushNotificationService.instance.setPreference(
+        scope: 'mediator_private',
+        enabled: next,
+        targetId: widget.otherUserId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _notificationsEnabled = preferences.enabledFor(
+          NotificationSurface.mediatorPrivate,
+          targetId: widget.otherUserId,
+        );
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(next ? '已開啟這段悄悄話的通知。' : '已關閉這段悄悄話的通知。')),
+      );
+    } catch (_) {
+      if (mounted) _showError('通知設定更新失敗，請稍後再試。');
+    } finally {
+      if (mounted) setState(() => _isUpdatingNotifications = false);
+    }
   }
 
   void _startPolling() {
@@ -77,6 +135,19 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
         otherId: widget.otherUserId,
       );
       if (!mounted) return;
+      final push = PushNotificationService.instance;
+      if (push.isExactChatActive(
+        NotificationSurface.mediatorPrivate,
+        _conversationId,
+      )) {
+        unawaited(
+          push.markRead(
+            userId: widget.currentUserId,
+            surface: NotificationSurface.mediatorPrivate,
+            conversationId: _conversationId,
+          ),
+        );
+      }
 
       final newEntries = messages
           .map(
@@ -368,6 +439,21 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
                     ],
                   ),
                 ),
+                OtterActionMenu(
+                  tooltip: '悄悄話通知選項',
+                  icon: Icons.more_vert_rounded,
+                  iconColor: DreamyColors.textSubColor(context),
+                  actions: [
+                    OtterActionMenuAction(
+                      value: 'notifications',
+                      label: _notificationsEnabled ? '關閉通知' : '開啟通知',
+                      icon: _notificationsEnabled
+                          ? Icons.notifications_off_outlined
+                          : Icons.notifications_active_outlined,
+                      onTap: () => unawaited(_toggleNotifications()),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -643,6 +729,12 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
 
   @override
   void dispose() {
+    unawaited(
+      PushNotificationService.instance.clearActiveChat(
+        surface: NotificationSurface.mediatorPrivate,
+        conversationId: _conversationId,
+      ),
+    );
     _pollingTimer?.cancel();
     _matchmakingService.dispose();
     _ayueV3Service.dispose();

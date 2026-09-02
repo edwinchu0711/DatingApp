@@ -94,7 +94,7 @@ class SenderCooldownController extends ChangeNotifier {
 /// 完全由後端 directive 驅動，不寫死文案。
 class ReceiverSafetyCard extends StatefulWidget {
   final InterventionDirective directive;
-  final void Function(String feedback)? onSubmitFeedback;
+  final FutureOr<void> Function(String feedback)? onSubmitFeedback;
   final void Function(String text)? onSubmitReport;
   final FutureOr<void> Function(InterventionActionOption option)? onAction;
 
@@ -114,6 +114,7 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
   late bool _expanded;
   bool _submittingFeedback = false;
   bool _submittingReport = false;
+  bool _feedbackSubmitted = false;
   String _feedbackChoice = '';
   final TextEditingController _reportController = TextEditingController();
 
@@ -138,10 +139,14 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
       _submittingFeedback = true;
     });
     try {
-      handler(choice);
-      if (choice == 'uncomfortable' && mounted) {
-        setState(() => _expanded = true);
-      }
+      await handler(choice);
+      if (!mounted) return;
+      setState(() {
+        _feedbackSubmitted = true;
+        _expanded = choice == 'uncomfortable';
+      });
+    } catch (_) {
+      if (mounted) setState(() => _feedbackChoice = '');
     } finally {
       if (mounted) setState(() => _submittingFeedback = false);
     }
@@ -231,7 +236,7 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
                 ),
               ],
             ),
-            if (d.showFeedbackButtons && !_expanded) ...[
+            if (d.showFeedbackButtons && !_feedbackSubmitted) ...[
               const SizedBox(height: 8),
               Row(
                 children: [
@@ -253,14 +258,28 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
                 ],
               ),
             ],
+            if (_feedbackSubmitted) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Icon(
+                    Icons.check_circle_outline,
+                    size: 18,
+                    color: DreamyColors.brand(context),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '已收到你的回覆',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: DreamyColors.textSubColor(context),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ],
             if (_expanded) ...[
               const SizedBox(height: 6),
-              Text(
-                '已記錄',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: DreamyColors.textSubColor(context),
-                ),
-              ),
               if (d.showOptions &&
                   d.actionOptions.isNotEmpty &&
                   widget.onAction != null) ...[
@@ -330,16 +349,17 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
   }
 }
 
-/// A receiver safety card that expires after a short presentation window.
+/// A receiver safety card that stays visible until feedback is submitted.
 ///
-/// Rebuilding with the same intervention id does not restart the timer, while
-/// a genuinely new event gets a fresh window.
+/// A successful response shows its receipt state for [displayDuration] before
+/// expiring. A genuinely new intervention replaces the unanswered card and
+/// starts with no expiry timer.
 class TransientReceiverSafetyCard extends StatefulWidget {
   final String interventionId;
   final InterventionDirective directive;
   final Duration displayDuration;
   final VoidCallback onExpired;
-  final void Function(String feedback)? onSubmitFeedback;
+  final FutureOr<void> Function(String feedback)? onSubmitFeedback;
   final void Function(String text)? onSubmitReport;
   final FutureOr<void> Function(InterventionActionOption option)? onAction;
 
@@ -362,6 +382,7 @@ class TransientReceiverSafetyCard extends StatefulWidget {
 class _TransientReceiverSafetyCardState
     extends State<TransientReceiverSafetyCard> {
   Timer? _timer;
+  bool _feedbackSubmitted = false;
 
   @override
   void initState() {
@@ -372,7 +393,10 @@ class _TransientReceiverSafetyCardState
   @override
   void didUpdateWidget(TransientReceiverSafetyCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.interventionId != widget.interventionId ||
+    final interventionChanged =
+        oldWidget.interventionId != widget.interventionId;
+    if (interventionChanged) _feedbackSubmitted = false;
+    if (interventionChanged ||
         oldWidget.displayDuration != widget.displayDuration) {
       _scheduleExpiry();
     }
@@ -380,16 +404,30 @@ class _TransientReceiverSafetyCardState
 
   void _scheduleExpiry() {
     _timer?.cancel();
+    _timer = null;
+    if (!_feedbackSubmitted) return;
     _timer = Timer(widget.displayDuration, () {
       if (mounted) widget.onExpired();
     });
   }
 
+  Future<void> _submitFeedback(String feedback) async {
+    final handler = widget.onSubmitFeedback;
+    if (handler == null) return;
+    await handler(feedback);
+    if (!mounted) return;
+    _feedbackSubmitted = true;
+    _scheduleExpiry();
+  }
+
   @override
   Widget build(BuildContext context) {
     return ReceiverSafetyCard(
+      key: ValueKey<String>('receiver-card-${widget.interventionId}'),
       directive: widget.directive,
-      onSubmitFeedback: widget.onSubmitFeedback,
+      onSubmitFeedback: widget.onSubmitFeedback == null
+          ? null
+          : _submitFeedback,
       onSubmitReport: widget.onSubmitReport,
       onAction: widget.onAction,
     );
@@ -404,11 +442,16 @@ class _TransientReceiverSafetyCardState
 
 /// 寄件方反思 banner（warning 正常／所有已豁免級共用）。
 ///
-/// 一行高，位於輸入欄上方，不擋輸入、不需互動。
+/// 一行高，位於輸入欄上方且不擋輸入；已豁免提示可由呼叫端提供關閉按鈕。
 class SenderReflectionBanner extends StatelessWidget {
   final InterventionDirective directive;
+  final VoidCallback? onDismiss;
 
-  const SenderReflectionBanner({super.key, required this.directive});
+  const SenderReflectionBanner({
+    super.key,
+    required this.directive,
+    this.onDismiss,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -453,6 +496,17 @@ class SenderReflectionBanner extends StatelessWidget {
               ),
             ),
           ),
+          if (onDismiss != null)
+            IconButton(
+              tooltip: '關閉提示',
+              onPressed: onDismiss,
+              icon: const Icon(Icons.close_rounded),
+              iconSize: 18,
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+              color: DreamyColors.textSubColor(context),
+            ),
         ],
       ),
     );
