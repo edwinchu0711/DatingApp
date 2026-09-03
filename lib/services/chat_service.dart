@@ -1,3 +1,4 @@
+import 'app_session.dart';
 import 'dart:convert';
 
 import 'package:appwrite/appwrite.dart';
@@ -13,6 +14,31 @@ import 'appwrite_config.dart';
 /// 由 risk_backend 的 `intervention_command` 產生，經 social server
 /// `public_projection()` 整包 passthrough。前端不做語意解讀，
 /// 只依旗標渲染。任何缺漏欄位都以「不顯示 / 0」為安全預設。
+const Set<String> kAllowedInterventionActions = <String>{
+  'dismiss',
+  'leave_conversation',
+  'block_user',
+  'report_user',
+};
+
+class InterventionActionOption {
+  final String action;
+  final String label;
+
+  const InterventionActionOption({required this.action, required this.label});
+
+  static InterventionActionOption? tryParse(Object? raw) {
+    if (raw is! Map) return null;
+    final map = Map<String, dynamic>.from(raw);
+    final action = map['action']?.toString().trim() ?? '';
+    final label = map['label']?.toString().trim() ?? '';
+    if (!kAllowedInterventionActions.contains(action) || label.isEmpty) {
+      return null;
+    }
+    return InterventionActionOption(action: action, label: label);
+  }
+}
+
 class InterventionDirective {
   final String action;
   final String? title;
@@ -27,6 +53,8 @@ class InterventionDirective {
   final int displayThrottleSeconds;
   final bool sanctionExempted;
   final bool suppressed;
+  final String? targetUserId;
+  final List<InterventionActionOption> actionOptions;
   final Map<String, dynamic> throttled;
 
   const InterventionDirective({
@@ -43,6 +71,8 @@ class InterventionDirective {
     this.displayThrottleSeconds = 0,
     this.sanctionExempted = false,
     this.suppressed = false,
+    this.targetUserId,
+    this.actionOptions = const <InterventionActionOption>[],
     this.throttled = const <String, dynamic>{},
   });
 
@@ -61,6 +91,18 @@ class InterventionDirective {
 
     bool asBool(Object? v) => v == true || v?.toString() == 'true';
 
+    final rawTarget = map['target_user_id']?.toString().trim() ?? '';
+    final actionOptions = <InterventionActionOption>[];
+    final rawActions = map['action_options'];
+    if (rawActions is List) {
+      for (final rawAction in rawActions) {
+        final parsed = InterventionActionOption.tryParse(rawAction);
+        if (parsed == null) continue;
+        actionOptions.add(parsed);
+        if (actionOptions.length == 4) break;
+      }
+    }
+
     return InterventionDirective(
       action: action,
       title: content['title']?.toString(),
@@ -75,6 +117,8 @@ class InterventionDirective {
       displayThrottleSeconds: asInt(map['display_throttle_seconds']),
       sanctionExempted: asBool(map['sanction_exempted']),
       suppressed: action == 'suppressed',
+      targetUserId: rawTarget.isEmpty ? null : rawTarget,
+      actionOptions: List<InterventionActionOption>.unmodifiable(actionOptions),
       throttled: map['throttled'] is Map
           ? Map<String, dynamic>.from(map['throttled'] as Map)
           : const <String, dynamic>{},
@@ -98,12 +142,25 @@ class SenderRiskReceipt {
     this.sanctionExempted = false,
   });
 
-  factory SenderRiskReceipt.fromRiskMap(Map<String, dynamic> risk) {
+  factory SenderRiskReceipt.fromRiskMap(
+    Map<String, dynamic> risk, {
+    String? currentUserId,
+  }) {
+    final parsedDirective = InterventionDirective.tryParse(
+      risk['sender_directive'],
+    );
+    final senderDirective =
+        parsedDirective == null ||
+            currentUserId == null ||
+            parsedDirective.targetUserId == null ||
+            parsedDirective.targetUserId == currentUserId
+        ? parsedDirective
+        : null;
     return SenderRiskReceipt(
       level: risk['level']?.toString() ?? 'safe',
       delivery: risk['delivery']?.toString() ?? 'delivered',
       triggeredByMsgId: risk['triggered_by_msg_id']?.toString() ?? '',
-      senderDirective: InterventionDirective.tryParse(risk['sender_directive']),
+      senderDirective: senderDirective,
       sanctionExempted: risk['sanction_exempted'] == true,
     );
   }
@@ -115,6 +172,12 @@ const SenderRiskReceipt kSafeRiskReceipt = SenderRiskReceipt(
   triggeredByMsgId: '',
 );
 
+/// The role of the current viewer for one persisted blocked-message notice.
+///
+/// New risk directives carry explicit target user ids. Historical notices that
+/// predate that contract remain [unknown] so the UI can use neutral copy rather
+/// than incorrectly implying that the other person sent the blocked message.
+enum BlockedNoticePerspective { sender, receiver, unknown }
 
 class ChatMessage {
   final String id;
@@ -133,6 +196,7 @@ class ChatMessage {
   final String triggeredByMsgId;
   final InterventionDirective? receiverDirective;
   final SenderRiskReceipt? senderReceipt;
+  final BlockedNoticePerspective blockedNoticePerspective;
 
   ChatMessage({
     required this.id,
@@ -151,6 +215,7 @@ class ChatMessage {
     this.triggeredByMsgId = '',
     this.receiverDirective,
     this.senderReceipt,
+    this.blockedNoticePerspective = BlockedNoticePerspective.unknown,
   });
 
   ChatMessage copyWith({
@@ -163,6 +228,7 @@ class ChatMessage {
     String? triggeredByMsgId,
     InterventionDirective? receiverDirective,
     SenderRiskReceipt? senderReceipt,
+    BlockedNoticePerspective? blockedNoticePerspective,
   }) {
     return ChatMessage(
       id: id ?? this.id,
@@ -181,6 +247,8 @@ class ChatMessage {
       triggeredByMsgId: triggeredByMsgId ?? this.triggeredByMsgId,
       receiverDirective: receiverDirective ?? this.receiverDirective,
       senderReceipt: senderReceipt ?? this.senderReceipt,
+      blockedNoticePerspective:
+          blockedNoticePerspective ?? this.blockedNoticePerspective,
     );
   }
 
@@ -224,7 +292,18 @@ class ChatMessage {
         messageType: messageType,
         metadata: rawMetadata,
       ),
-      receiverDirective: _receiverDirectiveFrom(metadata, risk),
+      receiverDirective: _receiverDirectiveFrom(
+        metadata,
+        risk,
+        currentUserId: currentUserId,
+        senderId: senderId,
+        messageType: messageType,
+      ),
+      blockedNoticePerspective: _blockedNoticePerspectiveFrom(
+        metadata,
+        risk,
+        currentUserId: currentUserId,
+      ),
     );
   }
 
@@ -328,19 +407,101 @@ class ChatMessage {
         messageType: messageType,
         metadata: rawMetadata,
       ),
-      receiverDirective: _receiverDirectiveFrom(metadata, risk),
+      receiverDirective: _receiverDirectiveFrom(
+        metadata,
+        risk,
+        currentUserId: currentUserId,
+        senderId: senderId,
+        messageType: messageType,
+      ),
+      blockedNoticePerspective: _blockedNoticePerspectiveFrom(
+        metadata,
+        risk,
+        currentUserId: currentUserId,
+      ),
     );
   }
+}
+
+BlockedNoticePerspective _blockedNoticePerspectiveFrom(
+  Map<String, dynamic> metadata,
+  Map<String, dynamic> risk, {
+  required String currentUserId,
+}) {
+  if (metadata['event_type']?.toString() != 'blocked_notice') {
+    return BlockedNoticePerspective.unknown;
+  }
+  final sender = InterventionDirective.tryParse(risk['sender_directive']);
+  final receiver = InterventionDirective.tryParse(
+    metadata['receiver_directive'] ?? risk['receiver_directive'],
+  );
+  final senderMatches = sender?.targetUserId == currentUserId;
+  final receiverMatches = receiver?.targetUserId == currentUserId;
+  if (senderMatches && !receiverMatches) {
+    return BlockedNoticePerspective.sender;
+  }
+  if (receiverMatches && !senderMatches) {
+    return BlockedNoticePerspective.receiver;
+  }
+  return BlockedNoticePerspective.unknown;
 }
 
 /// 收件方指令只出現在訊息 metadata 裡（blocked_notice 系統卡或
 /// 一般訊息的 risk.receiver_directive），寄件方指令永不入庫。
 InterventionDirective? _receiverDirectiveFrom(
   Map<String, dynamic> metadata,
-  Map<String, dynamic> risk,
-) {
-  return InterventionDirective.tryParse(metadata['receiver_directive']) ??
-      InterventionDirective.tryParse(risk['receiver_directive']);
+  Map<String, dynamic> risk, {
+  required String currentUserId,
+  required String senderId,
+  required String messageType,
+}) {
+  final allowLegacy = senderId != currentUserId || messageType == 'system';
+  for (final raw in <Object?>[
+    metadata['receiver_directive'],
+    risk['receiver_directive'],
+  ]) {
+    final directive = InterventionDirective.tryParse(raw);
+    if (directive == null) continue;
+    final target = directive.targetUserId;
+    if ((target != null && target == currentUserId) ||
+        (target == null && allowLegacy)) {
+      return directive;
+    }
+  }
+  return null;
+}
+
+class ChatServiceException implements Exception {
+  final int statusCode;
+  final String message;
+
+  const ChatServiceException(this.statusCode, this.message);
+
+  @override
+  String toString() => message;
+}
+
+class RiskStateSnapshot {
+  final String riskLevel;
+  final int remainingCooldown;
+
+  const RiskStateSnapshot({
+    required this.riskLevel,
+    required this.remainingCooldown,
+  });
+}
+
+class BlockUserResult {
+  final bool already;
+
+  const BlockUserResult({required this.already});
+}
+
+class UserReportResult {
+  final String reportId;
+  final String reviewStatus;
+
+  const UserReportResult({required this.reportId, required this.reviewStatus});
 }
 
 class ChatService {
@@ -353,13 +514,37 @@ class ChatService {
   late final Realtime _realtime = Realtime(AppwriteConfig.getClient());
   final http.Client _client;
 
-  ChatService({http.Client? client}) : _client = client ?? http.Client();
+  ChatService({http.Client? client}) : _client = client ?? SessionHttpClient();
 
   static String get _baseUrl {
     if (configuredBaseUrl.isNotEmpty) {
       return configuredBaseUrl.replaceFirst(RegExp(r'/$'), '');
     }
     return 'https://service.misproject.us.ci';
+  }
+
+  static Map<String, dynamic> _decodeResponseMap(http.Response response) {
+    if (response.bodyBytes.isEmpty) return const <String, dynamic>{};
+    try {
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      return decoded is Map
+          ? Map<String, dynamic>.from(decoded)
+          : const <String, dynamic>{};
+    } catch (_) {
+      return const <String, dynamic>{};
+    }
+  }
+
+  static Never _throwResponseError(
+    http.Response response,
+    String fallbackMessage,
+  ) {
+    final body = _decodeResponseMap(response);
+    final detail = body['detail']?.toString().trim();
+    throw ChatServiceException(
+      response.statusCode,
+      detail == null || detail.isEmpty ? fallbackMessage : detail,
+    );
   }
 
   String getRoomId(String currentUserId, String otherUserId) {
@@ -399,8 +584,12 @@ class ChatService {
           jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
       final rawMessages = json['messages'];
       if (rawMessages is! List) return [];
-      final messages = rawMessages
-          .whereType<Map<String, dynamic>>()
+      final projectedMessages = projectRelationshipDateHistory(
+        rawMessages,
+        canonicalEnvelopePresent: json.containsKey('date_coordination'),
+        canonicalCoordination: json['date_coordination'],
+      );
+      final messages = projectedMessages
           .map(
             (item) => ChatMessage.fromApiJson(
               item,
@@ -441,7 +630,7 @@ class ChatService {
           )
           .timeout(const Duration(seconds: 45));
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw Exception('Failed to send message (${response.statusCode})');
+        _throwResponseError(response, 'Failed to send message');
       }
       final body = response.body.isEmpty
           ? <String, dynamic>{}
@@ -450,7 +639,10 @@ class ChatService {
       final risk = rawRisk is Map
           ? Map<String, dynamic>.from(rawRisk)
           : const <String, dynamic>{};
-      final receipt = SenderRiskReceipt.fromRiskMap(risk);
+      final receipt = SenderRiskReceipt.fromRiskMap(
+        risk,
+        currentUserId: senderId,
+      );
       final riskLevel = receipt.level;
       final riskDelivery = receipt.delivery;
       final triggeredByMsgId = receipt.triggeredByMsgId;
@@ -485,6 +677,11 @@ class ChatService {
           roomId: roomId,
           fileId: fileId,
           id: localId,
+        ).copyWith(
+          riskLevel: riskLevel,
+          riskDelivery: riskDelivery,
+          triggeredByMsgId: triggeredByMsgId,
+          senderReceipt: receipt,
         );
       }
       return ChatMessage.local(
@@ -548,6 +745,152 @@ class ChatService {
     }
   }
 
+  /// Submit the protected receiver's free-form intervention report.
+  ///
+  /// This is intentionally separate from person reports and feedback.
+  Future<void> submitReceiverReport({
+    required String triggeredByMsgId,
+    required String receiverId,
+    required String reportText,
+  }) async {
+    final response = await _client
+        .post(
+          Uri.parse('$_baseUrl/api/pair/risk_report'),
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'triggered_by_msg_id': triggeredByMsgId,
+            'receiver_id': receiverId,
+            'report_text': reportText.trim(),
+          }),
+        )
+        .timeout(const Duration(seconds: 45));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwResponseError(response, 'Failed to submit receiver report');
+    }
+  }
+
+  Future<RiskStateSnapshot> getRiskState({
+    required String conversationId,
+    required String userId,
+  }) async {
+    final uri = Uri.parse('$_baseUrl/api/pair/risk_state').replace(
+      queryParameters: <String, String>{
+        'conversation_id': conversationId,
+        'user_id': userId,
+      },
+    );
+    final response = await _client
+        .get(uri)
+        .timeout(const Duration(seconds: 45));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwResponseError(response, 'Failed to load risk state');
+    }
+    final body = _decodeResponseMap(response);
+    final rawRemaining = body['remaining_cooldown'];
+    final remaining = rawRemaining is num
+        ? rawRemaining.toInt()
+        : int.tryParse(rawRemaining?.toString() ?? '') ?? 0;
+    return RiskStateSnapshot(
+      riskLevel: body['risk_level']?.toString() ?? 'safe',
+      remainingCooldown: remaining < 0 ? 0 : remaining,
+    );
+  }
+
+  Future<BlockUserResult> blockUser({
+    required String blockerId,
+    required String blockedId,
+    String? conversationId,
+    String source = 'manual',
+  }) async {
+    final response = await _client
+        .post(
+          Uri.parse('$_baseUrl/api/pair/risk_block'),
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'blocker_id': blockerId,
+            'blocked_id': blockedId,
+            if (conversationId != null && conversationId.isNotEmpty)
+              'conversation_id': conversationId,
+            'source': source,
+          }),
+        )
+        .timeout(const Duration(seconds: 45));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwResponseError(response, 'Failed to block user');
+    }
+    final body = _decodeResponseMap(response);
+    return BlockUserResult(already: body['already'] == true);
+  }
+
+  Future<void> unblockUser({
+    required String blockerId,
+    required String blockedId,
+  }) async {
+    final response = await _client
+        .post(
+          Uri.parse('$_baseUrl/api/pair/risk_unblock'),
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode({'blocker_id': blockerId, 'blocked_id': blockedId}),
+        )
+        .timeout(const Duration(seconds: 45));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwResponseError(response, 'Failed to unblock user');
+    }
+  }
+
+  Future<List<String>> getBlockedUserIds(String userId) async {
+    final uri = Uri.parse(
+      '$_baseUrl/api/pair/risk_blocks',
+    ).replace(queryParameters: <String, String>{'user_id': userId});
+    final response = await _client
+        .get(uri)
+        .timeout(const Duration(seconds: 45));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwResponseError(response, 'Failed to load blocked users');
+    }
+    final rawIds = _decodeResponseMap(response)['blocked_user_ids'];
+    if (rawIds is! List) return const <String>[];
+    return <String>[
+      for (final raw in rawIds)
+        if (raw.toString().trim().isNotEmpty) raw.toString(),
+    ];
+  }
+
+  Future<UserReportResult> reportUser({
+    required String reporterId,
+    required String reportedId,
+    required String reasonCategory,
+    String? conversationId,
+    String? detailText,
+    String? triggeredByMsgId,
+  }) async {
+    final detail = detailText?.trim() ?? '';
+    final trigger = triggeredByMsgId?.trim() ?? '';
+    final response = await _client
+        .post(
+          Uri.parse('$_baseUrl/api/pair/risk_report_user'),
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'reporter_id': reporterId,
+            'reported_id': reportedId,
+            if (conversationId != null && conversationId.isNotEmpty)
+              'conversation_id': conversationId,
+            'reason_category': reasonCategory,
+            if (detail.isNotEmpty) 'detail_text': detail,
+            if (trigger.isNotEmpty) 'triggered_by_msg_id': trigger,
+          }),
+        )
+        .timeout(const Duration(seconds: 45));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwResponseError(response, 'Failed to report user');
+    }
+    final body = _decodeResponseMap(response);
+    return UserReportResult(
+      reportId: body['report_id']?.toString() ?? '',
+      reviewStatus: body['review_status']?.toString() ?? 'pending',
+    );
+  }
+
   /// Submit a sender appeal for one intervention.
   ///
   /// The appeal text is kept for manual review and never affects risk scores.
@@ -597,13 +940,159 @@ class ChatService {
   }
 }
 
+const Set<String> _dateCoordinationEventTypes = <String>{
+  'date_coordination_invite',
+  'date_coordination_form',
+  'date_coordination_success',
+  'date_coordination_cancelled',
+  'date_coordination_expired',
+};
+
+const Set<String> _liveDateCoordinationStatuses = <String>{
+  'pending_partner',
+  'active',
+};
+
+const List<String> _canonicalDateCoordinationFields = <String>[
+  'coordination_id',
+  'status',
+  'initiator_id',
+  'invitee_id',
+  'revision',
+  'form',
+  'confirmations',
+  'calendar_event_id',
+];
+
+/// Reconcile persisted date cards with the canonical coordination included in
+/// the message-history envelope.
+///
+/// Message cards are durable history and can lag behind the match document.
+/// Only the newest card for the canonical coordination is made actionable;
+/// orphaned live-looking cards become an inert `expired` projection. If an old
+/// server omits the envelope entirely, history is left untouched.
+List<Map<String, dynamic>> projectRelationshipDateHistory(
+  List<dynamic> rawMessages, {
+  required bool canonicalEnvelopePresent,
+  Object? canonicalCoordination,
+}) {
+  final messages = rawMessages
+      .whereType<Map>()
+      .map((item) => Map<String, dynamic>.from(item))
+      .toList();
+  if (!canonicalEnvelopePresent) return messages;
+
+  final canonical = canonicalCoordination is Map
+      ? Map<String, dynamic>.from(canonicalCoordination)
+      : const <String, dynamic>{};
+  final canonicalId = canonical['coordination_id']?.toString() ?? '';
+
+  int? canonicalCardIndex;
+  double canonicalCardTimestamp = double.negativeInfinity;
+  if (canonicalId.isNotEmpty) {
+    for (var index = 0; index < messages.length; index++) {
+      final item = messages[index];
+      if (!_isDateCoordinationCard(item)) continue;
+      final metadata = _metadataMap(item);
+      if (metadata['coordination_id']?.toString() != canonicalId) continue;
+      final timestamp = _timestampSortValue(item['timestamp']);
+      if (canonicalCardIndex == null || timestamp >= canonicalCardTimestamp) {
+        canonicalCardIndex = index;
+        canonicalCardTimestamp = timestamp;
+      }
+    }
+  }
+
+  for (var index = 0; index < messages.length; index++) {
+    final item = messages[index];
+    if (!_isDateCoordinationCard(item)) continue;
+    final metadata = _metadataMap(item);
+    final storedStatus = metadata['status']?.toString() ?? '';
+
+    if (index == canonicalCardIndex) {
+      for (final field in _canonicalDateCoordinationFields) {
+        if (canonical.containsKey(field)) metadata[field] = canonical[field];
+      }
+      final canonicalStatus = metadata['status']?.toString() ?? storedStatus;
+      metadata['event_type'] = _dateCoordinationEventType(canonicalStatus);
+      item['content'] = _dateCoordinationContent(canonicalStatus);
+      item['metadata'] = metadata;
+      continue;
+    }
+
+    if (_liveDateCoordinationStatuses.contains(storedStatus)) {
+      metadata['status'] = 'expired';
+      metadata['event_type'] = 'date_coordination_expired';
+      item['content'] = _dateCoordinationContent('expired');
+      item['metadata'] = metadata;
+    }
+  }
+  return messages;
+}
+
+bool _isDateCoordinationCard(Map<String, dynamic> item) {
+  if (item['message_type']?.toString() != 'mediator_card') return false;
+  final eventType = _metadataMap(item)['event_type']?.toString() ?? '';
+  return _dateCoordinationEventTypes.contains(eventType);
+}
+
+Map<String, dynamic> _metadataMap(Map<String, dynamic> item) {
+  final raw = item['metadata'];
+  return raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+}
+
+double _timestampSortValue(Object? raw) {
+  if (raw is num) return raw.toDouble();
+  final parsed = DateTime.tryParse(raw?.toString() ?? '');
+  return parsed?.microsecondsSinceEpoch.toDouble() ?? double.negativeInfinity;
+}
+
+String _dateCoordinationEventType(String status) {
+  switch (status) {
+    case 'pending_partner':
+      return 'date_coordination_invite';
+    case 'active':
+      return 'date_coordination_form';
+    case 'completed':
+      return 'date_coordination_success';
+    case 'expired':
+      return 'date_coordination_expired';
+    default:
+      return 'date_coordination_cancelled';
+  }
+}
+
+String _dateCoordinationContent(String status) {
+  switch (status) {
+    case 'pending_partner':
+      return '阿月收到約會提議，正在等對方決定要不要一起協調。';
+    case 'active':
+      return '阿月幫你們保留了一張共享約會表單；修改後請雙方重新確認。';
+    case 'completed':
+      return '🎉 約會已成立，已加入雙方行事曆。';
+    case 'declined':
+      return '這次約會協調沒有開始，先維持舒服的聊天節奏吧。';
+    case 'cancelled':
+      return '這次約會已取消，行事曆會保留取消紀錄。';
+    case 'expired':
+      return '這張約會邀請已失效，無法再接受或拒絕。';
+    default:
+      return '約會協調狀態已更新。';
+  }
+}
+
 List<ChatMessage> reconcileChatMessages(
   List<ChatMessage> current,
   List<ChatMessage> server,
 ) {
   final remainingLocal = current.where((message) {
     if (!message.id.startsWith('local_')) return false;
-    if (message.isFailed) return true;
+    if (message.isFailed) {
+      // A blocked attempt is represented by the durable centered system
+      // notice, never by a sender-side failed speech bubble.
+      return message.riskLevel != 'blocked' &&
+          message.riskDelivery != 'blocked';
+    }
     return !server.any(
       (remote) =>
           remote.senderId == message.senderId &&

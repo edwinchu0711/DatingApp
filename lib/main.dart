@@ -1,3 +1,5 @@
+import 'services/app_session.dart';
+import 'widgets/session_boundary.dart';
 import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
 
@@ -13,7 +15,6 @@ import 'pages/login_page.dart';
 import 'pages/main_page.dart';
 import 'pages/profile_setup_page.dart';
 import 'services/auth_service.dart';
-import 'services/chat_image_cache.dart';
 import 'services/push_notification_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/custom_widgets.dart';
@@ -24,15 +25,16 @@ void main() async {
   if (!kIsWeb) {
     await LiquidGlassWidgets.initialize();
   }
-  try {
-    await Firebase.initializeApp(
-      options: DefaultFirebaseOptions.currentPlatform,
-    );
-    unawaited(PushNotificationService.instance.initialize());
-  } catch (e) {
-    debugPrint('Firebase initialize failed (push disabled): $e');
-  }
-  unawaited(ChatImageCacheService().cleanupExpired());
+  unawaited(() async {
+    try {
+      await Firebase.initializeApp(
+        options: DefaultFirebaseOptions.currentPlatform,
+      );
+      unawaited(PushNotificationService.instance.initialize());
+    } catch (e) {
+      debugPrint('Firebase initialize failed (push disabled): $e');
+    }
+  }());
   const app = MyApp();
   runApp(kIsWeb ? app : LiquidGlassWidgets.wrap(child: app));
 }
@@ -79,7 +81,7 @@ class MyApp extends StatelessWidget {
                       ? Brightness.light
                       : Brightness.dark,
                 ),
-                child: child ?? const SizedBox.shrink(),
+                child: SessionBoundary(child: child ?? const SizedBox.shrink()),
               );
             },
             home: const AuthCheck(),
@@ -113,34 +115,71 @@ class _AuthCheckState extends State<AuthCheck> {
   }
 
   Future<void> _checkAuthStatus() async {
-    final isLoggedIn = await _authService.isLoggedIn;
-
-    if (isLoggedIn) {
+    final session = AppSession.instance;
+    await session.restore();
+    if (!mounted) return;
+    if (session.user != null && session.profileReady) {
+      setState(() {
+        _userId = session.userId;
+        _userEmail = session.user?['email']?.toString();
+        _userName = session.user?['name']?.toString();
+        _isLoggedIn = true;
+        _hasProfile = true;
+        _isLoading = false;
+      });
+    }
+    final user = await _authService.refreshCurrentUser();
+    if (!mounted) return;
+    var hasProfile = session.profileReady;
+    if (user != null && !session.readOnly) {
       try {
-        final user = await _authService.getCurrentUser();
-        if (user != null) {
-          _userId = user.$id;
-          _userEmail = user.email;
-          _userName = user.name;
-          unawaited(PushNotificationService.instance.registerCurrentUser());
-
-          try {
-            await _authService.getUserProfile(user.$id);
-            _hasProfile = true;
-          } catch (_) {
-            _hasProfile = false;
-          }
-        }
+        await _authService.getUserProfile(user.$id);
+        hasProfile = true;
       } catch (_) {
-        _hasProfile = false;
+        hasProfile = session.profileReady;
       }
     }
-
     if (!mounted) return;
     setState(() {
+      _userId = user?.$id;
+      _userEmail = user?.email;
+      _userName = user?.name;
+      _isLoggedIn = user != null;
+      _hasProfile = hasProfile;
       _isLoading = false;
-      _isLoggedIn = isLoggedIn;
     });
+    if (user != null && !session.readOnly) {
+      unawaited(PushNotificationService.instance.registerCurrentUser());
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => unawaited(_maybeOfferNotificationPrompt()),
+      );
+    }
+  }
+
+  Future<void> _maybeOfferNotificationPrompt() async {
+    final userId = _userId;
+    if (userId == null || !mounted) return;
+    final push = PushNotificationService.instance;
+    if (!await push.shouldOfferEnablePrompt(userId) || !mounted) return;
+    final enable = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('開啟訊息通知？'),
+        content: const Text('有人傳訊息、阿月悄悄話或找阿月有新回覆時，我們可以在你離開聊天室後提醒你。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('稍後再說'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('開啟通知'),
+          ),
+        ],
+      ),
+    );
+    await push.markEnablePromptShown(userId);
+    if (enable == true) await push.requestPermissionAndRegister();
   }
 
   @override

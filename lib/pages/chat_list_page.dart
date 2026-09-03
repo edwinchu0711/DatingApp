@@ -1,10 +1,9 @@
-import 'dart:typed_data';
+import '../services/app_session.dart';
+import '../widgets/cached_app_image.dart';
 
 import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
-import '../services/appwrite_config.dart';
-import '../services/chat_image_cache.dart';
 import '../services/chat_list_cache.dart';
 import '../services/matchmaking_api_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
@@ -28,23 +27,12 @@ class ChatListPageState extends State<ChatListPage> {
   bool _isLoading = true;
   List<_ChatListContact> _contacts = [];
   String? _currentUserId;
-  final Map<String, Future<List<int>>> _avatarCache = {};
 
   /// Public refresh trigger so the parent tab bar can reload the list without
   /// recreating this page (which would re-show the loading spinner).
   void refreshFromParent() {
     if (_isLoading) return;
     _refreshFromNetwork();
-  }
-
-  Future<List<int>> _getAvatar(String photoId) {
-    return _avatarCache.putIfAbsent(
-      photoId,
-      () => ChatImageCacheService().getImageBytes(
-        photoId,
-        bucketId: AppwriteConfig.bucketId,
-      ),
-    );
   }
 
   @override
@@ -59,7 +47,7 @@ class ChatListPageState extends State<ChatListPage> {
   }
 
   Future<void> _showCachedList() async {
-    final userId = await _chatListCache.loadUserId();
+    final userId = AppSession.instance.userId;
     if (userId == null) return;
     final cached = await _chatListCache.load(userId);
     if (cached == null) return;
@@ -105,6 +93,7 @@ class ChatListPageState extends State<ChatListPage> {
           _isLoading = false;
         });
       }
+      if (!mounted || AppSession.instance.userId != currentUser.$id) return;
       await _chatListCache.save(
         currentUser.$id,
         items
@@ -151,7 +140,7 @@ class ChatListPageState extends State<ChatListPage> {
       name: name.trim().isNotEmpty ? name.trim() : contact.id,
       photoId: photoId,
       latestMessage: latestMessage,
-      unread: false,
+      unread: contact.unread,
       mediatorUnreadCount: contact.mediatorUnreadCount,
     );
   }
@@ -344,76 +333,76 @@ class ChatListPageState extends State<ChatListPage> {
                     kDriftContainerPaddingMobile,
                     108,
                   ),
-                    children: [
-                      _buildHeaderRow(context),
-                      const SizedBox(height: 14),
-                      // Recent matches strip in a tonal card.
-                      DriftCard(
-                        radius: kDriftRadiusLg,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '最近配對',
-                              style: TextStyle(
-                                color: DreamyColors.textSubColor(context),
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 0.05,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            SizedBox(
-                              height: 70,
-                              child: ListView.separated(
-                                scrollDirection: Axis.horizontal,
-                                itemCount: _contacts.length,
-                                separatorBuilder: (context, index) =>
-                                    const SizedBox(width: 12),
-                                itemBuilder: (context, index) {
-                                  final contact = _contacts[index];
-                                  return _buildDriftMatchAvatar(contact);
-                                },
-                              ),
-                            ),
-                          ],
-                        ),
+                  children: [
+                    _buildHeaderRow(context),
+                    const SizedBox(height: 14),
+                    // Recent matches strip in a tonal card.
+                    DriftCard(
+                      radius: kDriftRadiusLg,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
                       ),
-                      const SizedBox(height: 14),
-                      // Messages list inside a tonal card, with 1px dividers.
-                      DriftCard(
-                        radius: kDriftRadiusLg,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 2,
-                        ),
-                        child: Column(
-                          children: _contacts.asMap().entries.expand((entry) {
-                            final contact = entry.value;
-                            final isLast = entry.key == _contacts.length - 1;
-                            return [
-                              _buildDriftMessageRow(contact),
-                              if (!isLast)
-                                Container(
-                                  height: 1,
-                                  margin: const EdgeInsets.only(left: 54),
-                                  color: DreamyColors.surface2(
-                                    context,
-                                  ).withValues(alpha: 0.6),
-                                ),
-                            ];
-                          }).toList(),
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '最近配對',
+                            style: TextStyle(
+                              color: DreamyColors.textSubColor(context),
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.05,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            height: 70,
+                            child: ListView.separated(
+                              scrollDirection: Axis.horizontal,
+                              itemCount: _contacts.length,
+                              separatorBuilder: (context, index) =>
+                                  const SizedBox(width: 12),
+                              itemBuilder: (context, index) {
+                                final contact = _contacts[index];
+                                return _buildDriftMatchAvatar(contact);
+                              },
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
-                   ),
-         ),
-       ),
-     );
+                    ),
+                    const SizedBox(height: 14),
+                    // Messages list inside a tonal card, with 1px dividers.
+                    DriftCard(
+                      radius: kDriftRadiusLg,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 2,
+                      ),
+                      child: Column(
+                        children: _contacts.asMap().entries.expand((entry) {
+                          final contact = entry.value;
+                          final isLast = entry.key == _contacts.length - 1;
+                          return [
+                            _buildDriftMessageRow(contact),
+                            if (!isLast)
+                              Container(
+                                height: 1,
+                                margin: const EdgeInsets.only(left: 54),
+                                color: DreamyColors.surface2(
+                                  context,
+                                ).withValues(alpha: 0.6),
+                              ),
+                          ];
+                        }).toList(),
+                      ),
+                    ),
+                  ],
+                ),
+        ),
+      ),
+    );
   }
 
   Widget _buildHeaderRow(BuildContext context) {
@@ -646,24 +635,11 @@ class ChatListPageState extends State<ChatListPage> {
         height: size,
       );
     }
-    return FutureBuilder<List<int>>(
-      future: _getAvatar(photoId),
-      builder: (context, snapshot) {
-        if (snapshot.hasData) {
-          return Image.memory(
-            Uint8List.fromList(snapshot.data!),
-            fit: BoxFit.cover,
-            width: size,
-            height: size,
-          );
-        }
-        return Image.asset(
-          'assets/images/NavBar 使用者主頁.webp',
-          fit: BoxFit.cover,
-          width: size,
-          height: size,
-        );
-      },
+    return CachedAppImage(
+      id: photoId,
+      fit: BoxFit.cover,
+      width: size,
+      height: size,
     );
   }
 
@@ -691,22 +667,10 @@ class ChatListPageState extends State<ChatListPage> {
         useOtterMascot: true,
       );
     }
-    return FutureBuilder<List<int>>(
-      future: _getAvatar(photoId),
-      builder: (context, snapshot) {
-        if (snapshot.hasData) {
-          return GlowAvatar(
-            size: 56,
-            image: MemoryImage(Uint8List.fromList(snapshot.data!)),
-            useOtterMascot: true,
-          );
-        }
-        return const GlowAvatar(
-          size: 56,
-          fallbackIcon: Icons.person,
-          useOtterMascot: true,
-        );
-      },
+    return GlowAvatar(
+      size: 56,
+      image: AppImageProvider(photoId),
+      useOtterMascot: true,
     );
   }
 

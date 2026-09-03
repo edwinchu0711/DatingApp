@@ -1,12 +1,15 @@
+import '../services/app_session.dart';
+import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../services/ai_room_cache.dart';
 import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../services/visible_refresh_controller.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import '../widgets/decline_reason_dialog.dart';
@@ -21,7 +24,7 @@ class MatchingPage extends StatefulWidget {
 }
 
 class _MatchingPageState extends State<MatchingPage>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _radarController;
   final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
@@ -41,10 +44,13 @@ class _MatchingPageState extends State<MatchingPage>
   final Set<String> _pendingInvitationActions = {};
   bool _isLoadingAnalysis = true;
   bool _reduceMotion = false;
+  int _ayueUnreadCount = 0;
 
   // 「最近消息」：尚未確認的約會訊息（pending_partner 待回覆 / active 待確認）。
   List<AyuePendingDate> _pendingDates = const [];
   bool _isLoadingPendingDates = true;
+  bool _pendingDatesRequestInFlight = false;
+  late final VisibleRefreshController _pendingDatesRefresh;
 
   // 雷達常速/加速持續時間；長按圓盤時切到加速檔。
   static const Duration _radarDurationNormal = Duration(seconds: 5);
@@ -66,9 +72,10 @@ class _MatchingPageState extends State<MatchingPage>
       final bottomRight = box.localToGlobal(
         Offset(box.size.width, box.size.height),
       );
-      if (Rect.fromPoints(topLeft, bottomRight)
-          .inflate(10)
-          .contains(globalPosition)) {
+      if (Rect.fromPoints(
+        topLeft,
+        bottomRight,
+      ).inflate(10).contains(globalPosition)) {
         return true;
       }
     }
@@ -76,11 +83,9 @@ class _MatchingPageState extends State<MatchingPage>
   }
 
   void _onAyueTapUp() {
-    // 先觸發縮小→放大的復原動畫，待動畫播完再導航，避免點擊無視覺回饋。
+    // 同時恢復按壓動畫與導航，畫面切換不等待動畫或網路。
     if (mounted) setState(() => _ayuePressed = false);
-    Future<void>.delayed(const Duration(milliseconds: 160), () {
-      if (mounted) _openAiChat();
-    });
+    unawaited(_openAiChat());
   }
 
   void _onAyueTapCancel() {
@@ -104,11 +109,16 @@ class _MatchingPageState extends State<MatchingPage>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _radarController = AnimationController(
       vsync: this,
       duration: _radarDurationNormal,
     )..repeat();
-    _loadAnalysis();
+    _pendingDatesRefresh = VisibleRefreshController(
+      interval: const Duration(seconds: 5),
+      onRefresh: _refreshPendingDates,
+    );
+    unawaited(_loadAnalysis());
   }
 
   /// 切換雷達速度。長按開始時加速，放開時恢復常速。
@@ -132,6 +142,7 @@ class _MatchingPageState extends State<MatchingPage>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _pendingDatesRefresh.setVisible(TickerMode.valuesOf(context).enabled);
     final reduceMotion =
         MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     if (reduceMotion == _reduceMotion) return;
@@ -146,16 +157,37 @@ class _MatchingPageState extends State<MatchingPage>
     }
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _pendingDatesRefresh.handleAppResumed();
+    }
+  }
+
   Future<void> _loadAnalysis() async {
     final user = await _authService.getCurrentUser();
     if (!mounted) return;
     if (user == null) {
-      setState(() => _isLoadingAnalysis = false);
+      setState(() {
+        _isLoadingAnalysis = false;
+        _isLoadingPendingDates = false;
+      });
       return;
     }
+    _userId = user.$id;
     try {
       final analysis = await _matchmakingService.getMatchingAnalysis(user.$id);
       final invitations = await _matchmakingService.getNotifications(user.$id);
+      final aiRooms = await _ayueV3Service
+          .listAiRooms(user.$id)
+          .catchError((_) => <Map<String, dynamic>>[]);
+      final ayueUnreadCount = aiRooms.fold<int>(0, (total, room) {
+        final raw = room['unread_count'];
+        final count = raw is num
+            ? raw.toInt()
+            : int.tryParse(raw?.toString() ?? '') ?? 0;
+        return total + count;
+      });
       final displayNames = <String, String>{};
       for (final invitation in invitations) {
         displayNames[invitation.fromUserId] = await _resolveDisplayName(
@@ -163,30 +195,48 @@ class _MatchingPageState extends State<MatchingPage>
           invitation.fromUserName,
         );
       }
-      // 「最近消息」的未確認約會訊息；載入失敗不影響邀請與分析區塊。
-      List<AyuePendingDate> pendingDates = const [];
-      try {
-        pendingDates = await _ayueV3Service.getPendingDates(userId: user.$id);
-      } catch (e) {
-        debugPrint('Failed to load pending dates: $e');
-      }
       if (!mounted) return;
       setState(() {
-        _userId = user.$id;
         _analysis = analysis;
         _invitations = invitations;
         _invitationDisplayNames = displayNames;
+        _ayueUnreadCount = ayueUnreadCount;
         _isLoadingAnalysis = false;
-        _pendingDates = pendingDates;
-        _isLoadingPendingDates = false;
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _isLoadingAnalysis = false;
-        _isLoadingPendingDates = false;
-      });
+      setState(() => _isLoadingAnalysis = false);
       _showError(e.toString());
+    }
+    await _refreshPendingDates(markLoadingComplete: true);
+  }
+
+  Future<void> _refreshPendingDates({bool markLoadingComplete = false}) async {
+    final userId = _userId;
+    if (userId == null || _pendingDatesRequestInFlight) {
+      if (markLoadingComplete && mounted && _isLoadingPendingDates) {
+        setState(() => _isLoadingPendingDates = false);
+      }
+      return;
+    }
+    _pendingDatesRequestInFlight = true;
+    try {
+      final dates = await _ayueV3Service.getPendingDates(userId: userId);
+      if (!mounted) return;
+      final changed = !pendingDateListsEqual(_pendingDates, dates);
+      if (changed || _isLoadingPendingDates) {
+        setState(() {
+          _pendingDates = dates;
+          _isLoadingPendingDates = false;
+        });
+      }
+    } catch (e) {
+      debugPrint('Failed to refresh pending dates: $e');
+      if (mounted && markLoadingComplete && _isLoadingPendingDates) {
+        setState(() => _isLoadingPendingDates = false);
+      }
+    } finally {
+      _pendingDatesRequestInFlight = false;
     }
   }
 
@@ -213,33 +263,29 @@ class _MatchingPageState extends State<MatchingPage>
   /// 「找阿月配對」是完整配對與性格探索的固定入口；其他 AI 房仍可在
   /// 聊天室內切換，但不應取代這個永久 legacy 房。
   ///
-  /// 進入時優先重開上一次拜訪的聊天室：切換房時 `MatchChatPage` 已把房號
-  /// 寫進 `last_ai_room_<userId>` 快取；先用本地房間快取驗證該房仍然存在
-  /// （避免跳到已刪除的房），再決定要開哪一個。
+  /// 從本機讀取上次房間直接開啟；目的頁只有在伺服器明確回報
+  /// 房間不存在時才降級到固定房，斷網時仍可閱讀該房快取。
+  bool _openingAiChat = false;
   Future<void> _openAiChat() async {
-    String? lastRoomId;
+    if (_openingAiChat) return;
+    _openingAiChat = true;
     try {
-      final user = await _authService.getCurrentUser();
-      if (user != null) {
-        final prefs = await SharedPreferences.getInstance();
-        lastRoomId = prefs.getString('last_ai_room_${user.$id}');
-        if (lastRoomId != null && lastRoomId.isNotEmpty) {
-          final cached = await AiRoomCacheService().load(user.$id);
-          final stillExists = (cached ?? const <CachedAiRoom>[]).any(
-            (room) => room.roomId == lastRoomId && !room.isLegacy,
-          );
-          if (!stillExists) lastRoomId = null;
-        }
-      }
-    } catch (_) {
-      // Best-effort resume; any failure falls back to the legacy room.
-      lastRoomId = null;
+      final userId = AppSession.instance.userId;
+      final prefs = await SharedPreferences.getInstance();
+      final lastRoomId = userId == null
+          ? null
+          : prefs.getString('last_ai_room_$userId');
+      if (!mounted) return;
+      await _openPage(
+        MatchChatPage(
+          aiRoomId: lastRoomId == null || lastRoomId.isEmpty
+              ? null
+              : lastRoomId,
+        ),
+      );
+    } finally {
+      _openingAiChat = false;
     }
-    if (!mounted) return;
-    final roomId = (lastRoomId == null || lastRoomId.isEmpty)
-        ? null
-        : lastRoomId;
-    await _openPage(MatchChatPage(aiRoomId: roomId));
   }
 
   Route<T> _dreamRoute<T>(Widget page) {
@@ -280,6 +326,7 @@ class _MatchingPageState extends State<MatchingPage>
                 icon: Icons.auto_awesome,
                 title: '找阿月配對',
                 subtitle: '聊聊你的此刻',
+                badgeCount: _ayueUnreadCount,
                 onTap: _openAiChat,
               ),
               if (!_isLoadingAnalysis && _invitations.isNotEmpty) ...[
@@ -327,8 +374,11 @@ class _MatchingPageState extends State<MatchingPage>
               final sectionGap = (42 * scale).clamp(42.0, 70.0);
               final optimGap = (30 * scale).clamp(30.0, 47.0);
               // 最近消息固定貼底，與導覽列保留一段空隙（不碰導覽列）。
-              final navBarClear = 60.0 + 10.0 +
-                  MediaQuery.of(context).padding.bottom + 18 * scale;
+              final navBarClear =
+                  60.0 +
+                  10.0 +
+                  MediaQuery.of(context).padding.bottom +
+                  18 * scale;
 
               return Padding(
                 padding: EdgeInsets.symmetric(
@@ -512,6 +562,41 @@ class _MatchingPageState extends State<MatchingPage>
                             ),
                           ),
                         ),
+                        if (_ayueUnreadCount > 0)
+                          Positioned(
+                            top: 2,
+                            right: 2,
+                            child: Container(
+                              constraints: const BoxConstraints(
+                                minWidth: 24,
+                                minHeight: 24,
+                              ),
+                              alignment: Alignment.center,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFE53935),
+                                borderRadius: BorderRadius.circular(
+                                  kDriftRadiusFull,
+                                ),
+                                border: Border.all(
+                                  color: DreamyColors.surface(context),
+                                  width: 2,
+                                ),
+                              ),
+                              child: Text(
+                                _ayueUnreadCount > 99
+                                    ? '99+'
+                                    : '$_ayueUnreadCount',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
                         // 找阿月 標籤：貼在圓緣下方，與圓盤一體點擊，
                         // 文字放大並強化玻璃感。
                         Positioned(
@@ -523,8 +608,9 @@ class _MatchingPageState extends State<MatchingPage>
                               vertical: 9,
                             ),
                             decoration: BoxDecoration(
-                              borderRadius:
-                                  BorderRadius.circular(kDriftRadiusFull),
+                              borderRadius: BorderRadius.circular(
+                                kDriftRadiusFull,
+                              ),
                               color: tokens.surfaceContainerHighest.withValues(
                                 alpha: isDark ? 0.55 : 0.7,
                               ),
@@ -580,9 +666,7 @@ class _MatchingPageState extends State<MatchingPage>
     final heightForScreen = (totalHeight - navBarClear - 60.0) * 0.55;
     final maxHeight = heightForScreen.clamp(150.0, 460.0 * scale);
     final double cardHeight = hasDates
-        ? (_pendingDates.length * 92.0)
-            .clamp(150.0, maxHeight)
-            .toDouble()
+        ? (_pendingDates.length * 92.0).clamp(150.0, maxHeight).toDouble()
         : (160.0 * scale).clamp(130.0, maxHeight);
 
     return Column(
@@ -603,14 +687,9 @@ class _MatchingPageState extends State<MatchingPage>
           height: cardHeight,
           child: DriftCard(
             radius: kDriftRadiusLg,
-            padding: const EdgeInsets.symmetric(
-              horizontal: 10,
-              vertical: 8,
-            ),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             child: showLoading
-                ? const Center(
-                    child: TypingIndicator(label: '正在讀取最近消息'),
-                  )
+                ? const Center(child: TypingIndicator(label: '正在讀取最近消息'))
                 : showEmpty
                 ? _buildRecentEmpty()
                 : ListView.separated(
@@ -620,8 +699,9 @@ class _MatchingPageState extends State<MatchingPage>
                     separatorBuilder: (context, index) => Divider(
                       height: 1,
                       thickness: 1,
-                      color: DreamyColors.surface2(context)
-                          .withValues(alpha: 0.5),
+                      color: DreamyColors.surface2(
+                        context,
+                      ).withValues(alpha: 0.5),
                     ),
                     itemBuilder: (context, index) =>
                         _buildPendingDateCard(_pendingDates[index]),
@@ -675,9 +755,7 @@ class _MatchingPageState extends State<MatchingPage>
     final location = form['location']?.toString() ?? '';
     final isInvite = date.needsInviteResponse;
     final statusLabel = isInvite ? '等待回覆' : '待你確認';
-    final statusColor = isInvite
-        ? DreamyColors.brand(context)
-        : tertiary;
+    final statusColor = isInvite ? DreamyColors.brand(context) : tertiary;
 
     return InkWell(
       onTap: () => _openDateChat(date),
@@ -735,9 +813,7 @@ class _MatchingPageState extends State<MatchingPage>
                         ),
                         decoration: BoxDecoration(
                           color: statusColor.withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(
-                            kDriftRadiusFull,
-                          ),
+                          borderRadius: BorderRadius.circular(kDriftRadiusFull),
                         ),
                         child: Text(
                           statusLabel,
@@ -770,8 +846,9 @@ class _MatchingPageState extends State<MatchingPage>
                           Icon(
                             Icons.calendar_today_outlined,
                             size: 13,
-                            color: DreamyColors.textSubColor(context)
-                                .withValues(alpha: 0.8),
+                            color: DreamyColors.textSubColor(
+                              context,
+                            ).withValues(alpha: 0.8),
                           ),
                           const SizedBox(width: 4),
                           Flexible(
@@ -794,8 +871,9 @@ class _MatchingPageState extends State<MatchingPage>
                           Icon(
                             Icons.place_outlined,
                             size: 13,
-                            color: DreamyColors.textSubColor(context)
-                                .withValues(alpha: 0.8),
+                            color: DreamyColors.textSubColor(
+                              context,
+                            ).withValues(alpha: 0.8),
                           ),
                           const SizedBox(width: 4),
                           Flexible(
@@ -841,7 +919,9 @@ class _MatchingPageState extends State<MatchingPage>
       final profile = await _authService.getUserProfile(date.otherId);
       final profileName = profile.data['name']?.toString().trim();
       final profilePhotoId = profile.data['photo_id']?.toString().trim();
-      if (profileName != null && profileName.isNotEmpty) otherName = profileName;
+      if (profileName != null && profileName.isNotEmpty) {
+        otherName = profileName;
+      }
       if (profilePhotoId != null && profilePhotoId.isNotEmpty) {
         photoId = profilePhotoId;
       }
@@ -1041,6 +1121,7 @@ class _MatchingPageState extends State<MatchingPage>
     required String title,
     required String subtitle,
     required VoidCallback onTap,
+    int badgeCount = 0,
   }) {
     return GlassCard(
       radius: 28,
@@ -1064,6 +1145,26 @@ class _MatchingPageState extends State<MatchingPage>
               ],
             ),
           ),
+          if (badgeCount > 0) ...[
+            Container(
+              constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE53935),
+                borderRadius: BorderRadius.circular(kDriftRadiusFull),
+              ),
+              child: Text(
+                badgeCount > 99 ? '99+' : '$badgeCount',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+          ],
           TweenAnimationBuilder<double>(
             tween: Tween(begin: 0, end: 1),
             duration: const Duration(milliseconds: 900),
@@ -1404,11 +1505,37 @@ class _MatchingPageState extends State<MatchingPage>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _pendingDatesRefresh.dispose();
     _radarController.dispose();
     _matchmakingService.dispose();
     _ayueV3Service.dispose();
     super.dispose();
   }
+}
+
+@visibleForTesting
+bool pendingDateListsEqual(
+  List<AyuePendingDate> left,
+  List<AyuePendingDate> right,
+) {
+  if (left.length != right.length) return false;
+  for (var index = 0; index < left.length; index++) {
+    final a = left[index];
+    final b = right[index];
+    if (a.coordinationId != b.coordinationId ||
+        a.otherId != b.otherId ||
+        a.otherName != b.otherName ||
+        a.status != b.status ||
+        a.revision != b.revision ||
+        a.initiatorId != b.initiatorId ||
+        a.inviteeId != b.inviteeId ||
+        !mapEquals(a.form, b.form) ||
+        !mapEquals(a.confirmations, b.confirmations)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /// 以畫布中心為圓心、持續旋轉的雷達掃描背景。

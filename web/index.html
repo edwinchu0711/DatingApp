@@ -87,22 +87,163 @@
     For more details:
     * https://docs.flutter.dev/platform-integration/web/initialization
   -->
-  <script src="flutter_bootstrap.js" async></script>
-
-  <!--
-    Register the Firebase Cloud Messaging service worker for web push
-    notifications. firebase_messaging_web also registers it lazily when
-    getToken() is called; registering it here up front avoids a race and
-    makes sure background notifications work from the first visit.
-  -->
+  <script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging-compat.js"></script>
   <script>
-    if ('serviceWorker' in navigator) {
-      window.addEventListener('load', function () {
-        navigator.serviceWorker.register('firebase-messaging-sw.js').catch(function (error) {
-          console.warn('FCM service worker registration failed:', error);
+    // FlutterFire's current Web getToken API cannot pass a custom service
+    // worker registration. This bridge does so explicitly, which is required
+    // when the deployed app lives below /dating-app-pages/ instead of /.
+    window.folksWebPush = (function () {
+      const firebaseConfig = {
+        apiKey: 'AIzaSyAlDuYjKw2NvMNUAGbG_lEEMdYqckZFm4k',
+        appId: '1:646275855157:web:e0de223894b88e5f7e927c',
+        messagingSenderId: '646275855157',
+        projectId: 'mis-project-753b3',
+        authDomain: 'mis-project-753b3.firebaseapp.com',
+        storageBucket: 'mis-project-753b3.firebasestorage.app',
+        measurementId: 'G-69FVLMD7CW',
+      };
+      let messaging = null;
+      let registration = null;
+      let currentToken = null;
+      let messageHandler = null;
+      let clickHandler = null;
+      let pendingClick = null;
+      let visibilityHandler = null;
+      let foregroundBound = false;
+
+      function appBase() {
+        return new URL(document.baseURI);
+      }
+
+      function waitForActive(workerRegistration) {
+        if (workerRegistration.active) return Promise.resolve(workerRegistration);
+        const worker = workerRegistration.installing || workerRegistration.waiting;
+        if (!worker) return Promise.resolve(workerRegistration);
+        return new Promise(function (resolve, reject) {
+          const timeout = setTimeout(function () {
+            reject(new Error('FCM service worker activation timed out'));
+          }, 10000);
+          worker.addEventListener('statechange', function () {
+            if (worker.state === 'activated') {
+              clearTimeout(timeout);
+              resolve(workerRegistration);
+            }
+          });
         });
+      }
+
+      async function ensureMessaging() {
+        if (!('serviceWorker' in navigator) || !('Notification' in window)) {
+          throw new Error('Web Push is not supported by this browser');
+        }
+        if (!registration) {
+          const base = appBase();
+          const scriptUrl = new URL('firebase-messaging-sw.js', base);
+          const scopeUrl = new URL('firebase-cloud-messaging-push-scope/', base);
+          registration = await navigator.serviceWorker.register(scriptUrl, {
+            scope: scopeUrl.pathname,
+          });
+          await waitForActive(registration);
+        }
+        if (!messaging) {
+          let app;
+          try {
+            app = firebase.app('folks-web-push');
+          } catch (_) {
+            app = firebase.initializeApp(firebaseConfig, 'folks-web-push');
+          }
+          messaging = app.messaging();
+        }
+        if (!foregroundBound) {
+          foregroundBound = true;
+          messaging.onMessage(function (payload) {
+            if (messageHandler) messageHandler(JSON.stringify(payload || {}));
+          });
+        }
+        return messaging;
+      }
+
+      navigator.serviceWorker?.addEventListener('message', function (event) {
+        if (event.data?.type !== 'folks-notification-click') return;
+        const payload = event.data.data || {};
+        if (clickHandler) clickHandler(JSON.stringify(payload));
+        else pendingClick = payload;
       });
-    }
+      function publishVisibility(visible) {
+        if (visibilityHandler) visibilityHandler(visible);
+      }
+      document.addEventListener('visibilitychange', function () {
+        publishVisibility(document.visibilityState === 'visible');
+      });
+      // Some embedded browsers do not update document.visibilityState when
+      // another tab or window receives focus. Blur/focus keeps exact-chat
+      // suppression honest in those environments as well.
+      window.addEventListener('blur', function () {
+        publishVisibility(false);
+      });
+      window.addEventListener('focus', function () {
+        publishVisibility(document.visibilityState === 'visible');
+      });
+
+      const initialParams = new URL(window.location.href).searchParams;
+      if (initialParams.has('push_chat_surface')) {
+        pendingClick = {};
+        for (const key of [
+          'chat_surface',
+          'chat_conversation_id',
+          'chat_contact_id',
+          'chat_contact_name',
+          'chat_ai_room_id',
+          'chat_message_kind',
+          'chat_sender_id',
+        ]) {
+          pendingClick[key] = initialParams.get('push_' + key) || '';
+        }
+        for (const key of Array.from(initialParams.keys())) {
+          if (key.startsWith('push_')) initialParams.delete(key);
+        }
+        const clean = new URL(window.location.href);
+        clean.search = initialParams.toString();
+        window.history.replaceState({}, '', clean.toString());
+      }
+
+      return {
+        getToken: async function (vapidKey) {
+          const instance = await ensureMessaging();
+          currentToken = await instance.getToken({
+            vapidKey: vapidKey,
+            serviceWorkerRegistration: registration,
+          });
+          return currentToken || '';
+        },
+        deleteToken: async function () {
+          if (!messaging) return;
+          try {
+            await messaging.deleteToken();
+          } catch (_) {
+            if (currentToken) await messaging.deleteToken(currentToken);
+          }
+          currentToken = null;
+        },
+        setMessageHandler: function (handler) {
+          messageHandler = handler;
+        },
+        setClickHandler: function (handler) {
+          clickHandler = handler;
+          if (pendingClick) {
+            clickHandler(JSON.stringify(pendingClick));
+            pendingClick = null;
+          }
+        },
+        setVisibilityHandler: function (handler) {
+          visibilityHandler = handler;
+          publishVisibility(document.visibilityState === 'visible');
+        },
+      };
+    })();
   </script>
+  <script src="cache_bridge.js"></script>
+  <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

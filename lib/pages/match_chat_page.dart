@@ -1,3 +1,8 @@
+import '../widgets/adaptive_chat_title.dart';
+import '../widgets/chat_composer_input.dart';
+import '../services/app_session.dart';
+import '../services/cache/app_cache.dart';
+import '../services/cache/room_cache_mixin.dart';
 import 'dart:async';
 import 'dart:ui';
 
@@ -9,11 +14,37 @@ import '../services/ai_room_cache.dart';
 import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../services/notification_api_service.dart';
+import '../services/push_notification_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
+import '../widgets/chat_choice_controls.dart';
 import '../widgets/decline_reason_dialog.dart';
 import 'ayue_calendar_page.dart';
 import 'chat_room_page.dart';
+
+String composeMentionedMessageText({
+  required String text,
+  required Iterable<String> mentionedIds,
+  required List<Map<String, dynamic>> contacts,
+}) {
+  final labels = <String>[];
+  for (final id in mentionedIds) {
+    final contact = contacts.cast<Map<String, dynamic>?>().firstWhere(
+      (item) => item?['id']?.toString() == id,
+      orElse: () => null,
+    );
+    final name = contact?['name']?.toString().trim() ?? '';
+    if (name.isNotEmpty) labels.add('@$name');
+  }
+  return labels.isEmpty ? text : '${labels.join(' ')} $text';
+}
+
+int? parseProposalRevision(Object? value) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  return int.tryParse(value?.toString() ?? '');
+}
 
 class MatchChatPage extends StatefulWidget {
   /// Optional AI room id for the multi-room surface. When null the page opens
@@ -28,7 +59,8 @@ class MatchChatPage extends StatefulWidget {
   State<MatchChatPage> createState() => _MatchChatPageState();
 }
 
-class _MatchChatPageState extends State<MatchChatPage> {
+class _MatchChatPageState extends State<MatchChatPage>
+    with RoomCacheMixin<MatchChatPage> {
   final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
   final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
@@ -42,6 +74,8 @@ class _MatchChatPageState extends State<MatchChatPage> {
   String? _userId;
   bool _isInitializing = true;
   bool _isSending = false;
+  bool _notificationsEnabled = true;
+  bool _isUpdatingNotifications = false;
   bool _showProgress = false;
   String _progressText = '阿月正在理解你的需求…';
   AyueMatchSearchState? _matchSearch;
@@ -61,6 +95,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
   int _contextPollGeneration = 0;
   int? _streamingEntryIndex;
   final StringBuffer _streamingBuffer = StringBuffer();
+  String? _processingChoiceId;
 
   // Multi-room surface: the title of the current room and the cached room list
   // shown in the header dropdown. Only used when widget.aiRoomId is set.
@@ -73,7 +108,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
 
   // History pagination: only the most recent page is loaded up front so the
   // chat opens at the bottom instantly; older messages load on scroll-up.
-  static const int _initialMessagePageSize = 30;
+  static const int _initialMessagePageSize = 50;
   static const int _olderMessagePageSize = 30;
   bool _hasMoreHistory = false;
   bool _isLoadingHistory = false;
@@ -86,6 +121,62 @@ class _MatchChatPageState extends State<MatchChatPage> {
     _initializeUser();
   }
 
+  @override
+  Map<String, dynamic>? exportRoomSnapshot() => _isInitializing || _isSending
+      ? null
+      : {
+          'title': _currentRoomTitle,
+          'has_more': _hasMoreHistory,
+          'assessment_state': _assessmentState,
+          'assessment_kind': _assessmentKind,
+          'assessment_revision': _assessmentRevision,
+          'recent_context': _recentContext,
+          'recent_context_revision': _recentContextRevision,
+          'messages': _messages
+              .map(
+                (m) => <String, dynamic>{
+                  'message_id': m.id,
+                  'content': m.text,
+                  'is_me': m.isMe,
+                  'mediator_card': m.isMediatorCard,
+                  'metadata': m.metadata,
+                  'timestamp': m.timestamp,
+                },
+              )
+              .toList(),
+        };
+  @override
+  void applyRoomSnapshot(Map<String, dynamic> snapshot) {
+    _currentRoomTitle = snapshot['title']?.toString() ?? '新對話';
+    _hasMoreHistory = snapshot['has_more'] == true;
+    _assessmentState = snapshot['assessment_state']?.toString() ?? '';
+    _assessmentKind = snapshot['assessment_kind']?.toString() ?? '';
+    _assessmentRevision = snapshot['assessment_revision'] as int?;
+    _recentContext = snapshot['recent_context']?.toString() ?? '';
+    _recentContextRevision = snapshot['recent_context_revision'] as int? ?? 0;
+    _messages
+      ..clear()
+      ..addAll(
+        (snapshot['messages'] as List? ?? []).whereType<Map>().map(
+          (m) => _ChatEntry(
+            id: m['message_id']?.toString() ?? '',
+            text: m['content']?.toString() ?? '',
+            isMe: m['is_me'] == true,
+            isMediatorCard: m['mediator_card'] == true,
+            metadata: Map<String, dynamic>.from(m['metadata'] as Map? ?? {}),
+            timestamp: _doubleFrom(m['timestamp']),
+          ),
+        ),
+      );
+    _oldestMessageTimestamp = _messages.isEmpty
+        ? null
+        : _messages.first.timestamp;
+    _isInitializing = false;
+  }
+
+  @override
+  Future<void> refreshCachedRoom() => _initializeUser();
+
   Future<void> _initializeUser() async {
     final user = await _authService.getCurrentUser();
     if (!mounted) return;
@@ -96,6 +187,14 @@ class _MatchChatPageState extends State<MatchChatPage> {
     }
 
     setState(() => _userId = user.$id);
+    await bindRoomCache(user.$id, 'public:${widget.aiRoomId ?? 'legacy'}');
+    if (!mounted) return;
+    if (AppSession.instance.readOnly) {
+      setState(() => _isInitializing = false);
+      return;
+    }
+    unawaited(_activatePublicAyue(user.$id));
+    unawaited(_loadNotificationPreference());
     try {
       if (widget.aiRoomId != null && widget.aiRoomId!.isNotEmpty) {
         await _initializeAiRoom(user.$id);
@@ -104,13 +203,93 @@ class _MatchChatPageState extends State<MatchChatPage> {
       }
     } catch (e) {
       if (!mounted) return;
+      if (e is AyueV3ApiException &&
+          e.statusCode == 404 &&
+          widget.aiRoomId != null) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('last_ai_room_${user.$id}');
+        await AppCache.instance.remove(
+          user.$id,
+          'messages',
+          'public:${widget.aiRoomId}',
+        );
+        if (!mounted) return;
+        Navigator.pushReplacement<void, void>(
+          context,
+          _dreamRoute<void>(const MatchChatPage()),
+        );
+        return;
+      }
       setState(() => _isInitializing = false);
       _showError(e.toString());
     }
   }
 
+  String _legacyConversationId(String userId) {
+    final ids = <String>[userId, 'ai_assistant']..sort();
+    return ids.join('_');
+  }
+
+  String? get _notificationConversationId {
+    final userId = _userId;
+    if (userId == null) return null;
+    final roomId = widget.aiRoomId;
+    return roomId == null || roomId.isEmpty
+        ? _legacyConversationId(userId)
+        : roomId;
+  }
+
+  Future<void> _activatePublicAyue(String userId) {
+    return PushNotificationService.instance.activateChat(
+      userId: userId,
+      surface: NotificationSurface.publicAyue,
+      conversationId: widget.aiRoomId == null || widget.aiRoomId!.isEmpty
+          ? _legacyConversationId(userId)
+          : widget.aiRoomId!,
+    );
+  }
+
+  Future<void> _loadNotificationPreference() async {
+    final preferences = await PushNotificationService.instance
+        .loadPreferences();
+    if (!mounted) return;
+    setState(() {
+      _notificationsEnabled = preferences.enabledFor(
+        NotificationSurface.publicAyue,
+      );
+    });
+  }
+
+  Future<void> _toggleNotifications() async {
+    if (_isUpdatingNotifications) return;
+    setState(() => _isUpdatingNotifications = true);
+    try {
+      final next = !_notificationsEnabled;
+      final preferences = await PushNotificationService.instance.setPreference(
+        scope: 'public_ayue',
+        enabled: next,
+      );
+      if (!mounted) return;
+      setState(() {
+        _notificationsEnabled = preferences.enabledFor(
+          NotificationSurface.publicAyue,
+        );
+      });
+      _showError(next ? '已開啟找阿月通知。' : '已關閉找阿月通知。');
+    } catch (_) {
+      if (mounted) _showError('通知設定更新失敗，請稍後再試。');
+    } finally {
+      if (mounted) setState(() => _isUpdatingNotifications = false);
+    }
+  }
+
   _ChatEntry _entryFromMessage(Map<String, dynamic> message, String userId) {
     return _ChatEntry(
+      id:
+          message['message_id']?.toString() ??
+          message['_id']?.toString() ??
+          message['id']?.toString() ??
+          '',
       text: _softenAiCopy(message['content']?.toString() ?? ''),
       isMe: message['sender_id']?.toString() == userId,
       isMediatorCard: message['message_type']?.toString() == 'mediator_card',
@@ -126,23 +305,73 @@ class _MatchChatPageState extends State<MatchChatPage> {
     return double.tryParse(value?.toString() ?? '') ?? 0;
   }
 
+  void _replaceRecentHistory(
+    Iterable<_ChatEntry> entries, {
+    required bool hasMore,
+  }) {
+    final recent = entries.toList();
+    final oldest = recent.isEmpty ? 0.0 : recent.first.timestamp;
+    final ids = recent.where((m) => m.id.isNotEmpty).map((m) => m.id).toSet();
+    final older = _messages
+        .where(
+          (m) =>
+              hasMore &&
+              m.timestamp > 0 &&
+              m.timestamp < oldest &&
+              (m.id.isEmpty || !ids.contains(m.id)),
+        )
+        .toList();
+    _messages
+      ..clear()
+      ..addAll(older)
+      ..addAll(recent);
+  }
+
+  Future<void> _refreshInitialContext(String userId) async {
+    try {
+      final state = await _ayueV3Service.getRecentContextStatus(userId: userId);
+      if (mounted) {
+        setState(() {
+          _recentContext = state.currentContext;
+          _recentContextRevision = state.revision;
+        });
+      }
+    } catch (_) {}
+  }
+
   Future<void> _initializeLegacyRoom(String userId) async {
+    final jumpAfterLoad =
+        _messages.isEmpty ||
+        !_scrollController.hasClients ||
+        _scrollController.offset < 120;
+    final restoreScroll = preserveChatScroll(_scrollController, reverse: true);
     final conversation = await _ayueV3Service.getPublicConversationState(
       userId,
       limit: _initialMessagePageSize,
     );
-    final contextState = await _ayueV3Service.getRecentContextStatus(
-      userId: userId,
-    );
+    unawaited(_refreshInitialContext(userId));
     if (!mounted) return;
+    final push = PushNotificationService.instance;
+    if (push.isExactChatActive(
+      NotificationSurface.publicAyue,
+      _legacyConversationId(userId),
+    )) {
+      unawaited(
+        push.markRead(
+          userId: userId,
+          surface: NotificationSurface.publicAyue,
+          conversationId: _legacyConversationId(userId),
+        ),
+      );
+    }
     setState(() {
-      _messages
-        ..clear()
-        ..addAll(
-          conversation.messages.map(
-            (message) => _entryFromMessage(message, userId),
-          ),
-        );
+      markRoomSynced();
+      _replaceRecentHistory(
+        conversation.messages.map(
+          (message) => _entryFromMessage(message, userId),
+        ),
+        hasMore: conversation.hasMore,
+      );
       if (_messages.isEmpty) {
         _messages.add(
           const _ChatEntry(
@@ -158,12 +387,15 @@ class _MatchChatPageState extends State<MatchChatPage> {
       _assessmentState = conversation.assessmentState;
       _assessmentKind = conversation.assessmentKind;
       _assessmentRevision = conversation.assessmentRevision;
-      _recentContext = contextState.currentContext;
-      _recentContextRevision = contextState.revision;
+
       _isInitializing = false;
     });
     unawaited(_loadMentionContacts(userId));
-    _jumpToBottom();
+    if (jumpAfterLoad) {
+      _jumpToBottom();
+    } else {
+      restoreScroll();
+    }
     await _hydrateProposalCards();
     if (!mounted) return;
     _startProactivePolling();
@@ -172,6 +404,11 @@ class _MatchChatPageState extends State<MatchChatPage> {
   }
 
   Future<void> _initializeAiRoom(String userId) async {
+    final jumpAfterLoad =
+        _messages.isEmpty ||
+        !_scrollController.hasClients ||
+        _scrollController.offset < 120;
+    final restoreScroll = preserveChatScroll(_scrollController, reverse: true);
     final json = await _ayueV3Service.getAiRoomMessages(
       userId: userId,
       aiRoomId: widget.aiRoomId!,
@@ -182,17 +419,30 @@ class _MatchChatPageState extends State<MatchChatPage> {
         : const <String, dynamic>{};
     final rawMessages = json['messages'];
     if (!mounted) return;
+    final push = PushNotificationService.instance;
+    if (push.isExactChatActive(
+      NotificationSurface.publicAyue,
+      widget.aiRoomId!,
+    )) {
+      unawaited(
+        push.markRead(
+          userId: userId,
+          surface: NotificationSurface.publicAyue,
+          conversationId: widget.aiRoomId!,
+        ),
+      );
+    }
     setState(() {
+      markRoomSynced();
       _currentRoomTitle = (room['title']?.toString().trim().isNotEmpty == true)
           ? room['title']!.toString()
           : '新對話';
-      _messages
-        ..clear()
-        ..addAll(
-          (rawMessages is List ? rawMessages : const [])
-              .whereType<Map<String, dynamic>>()
-              .map((message) => _entryFromMessage(message, userId)),
-        );
+      _replaceRecentHistory(
+        (rawMessages is List ? rawMessages : const [])
+            .whereType<Map<String, dynamic>>()
+            .map((message) => _entryFromMessage(message, userId)),
+        hasMore: json['has_more'] == true,
+      );
       _hasMoreHistory = json['has_more'] == true;
       _oldestMessageTimestamp = _messages.isEmpty
           ? null
@@ -205,8 +455,12 @@ class _MatchChatPageState extends State<MatchChatPage> {
       _isInitializing = false;
     });
     unawaited(_loadMentionContacts(userId));
-    await _loadAiRooms();
-    _jumpToBottom();
+    unawaited(_loadAiRooms());
+    if (jumpAfterLoad) {
+      _jumpToBottom();
+    } else {
+      restoreScroll();
+    }
     // Matchmaking and proactive care remain legacy-room features. Assessment
     // state is room-scoped and is restored above for the room that started it.
   }
@@ -227,17 +481,33 @@ class _MatchChatPageState extends State<MatchChatPage> {
   Future<void> _sendMessage({
     String? overrideText,
     String? assessmentAction,
+    String? choiceId,
+    String? choiceAction,
   }) async {
+    if (!roomActionsEnabled) return;
     final userId = _userId;
     final text = (overrideText ?? _messageController.text).trim();
-    if (userId == null || text.isEmpty || _isSending) return;
+    final isChoiceAction =
+        choiceId?.isNotEmpty == true && choiceAction?.isNotEmpty == true;
+    if (userId == null || (!isChoiceAction && text.isEmpty) || _isSending) {
+      return;
+    }
 
-    if (overrideText == null) _messageController.clear();
+    if (!isChoiceAction && overrideText == null) _messageController.clear();
     final mentionedOtherIds = _selectedMentionIds.take(3).toList();
+    final displayText = composeMentionedMessageText(
+      text: text,
+      mentionedIds: mentionedOtherIds,
+      contacts: _mentionContacts,
+    );
     setState(() {
-      _messages.add(_ChatEntry(text: text, isMe: true));
-      _selectedMentionIds.clear();
+      if (!isChoiceAction) {
+        _markPendingChoicesAutoCancelled();
+        _messages.add(_ChatEntry(text: displayText, isMe: true));
+        _selectedMentionIds.clear();
+      }
       _isSending = true;
+      _processingChoiceId = isChoiceAction ? choiceId : null;
       _showProgress = false;
       _progressText = '阿月正在理解你的需求…';
     });
@@ -259,6 +529,8 @@ class _MatchChatPageState extends State<MatchChatPage> {
         mentionedOtherIds: mentionedOtherIds,
         assessmentAction: assessmentAction,
         aiRoomId: widget.aiRoomId,
+        choiceId: choiceId,
+        choiceAction: choiceAction,
       )) {
         if (!mounted) return;
         if (event.type == 'run_started') {
@@ -293,6 +565,12 @@ class _MatchChatPageState extends State<MatchChatPage> {
       if (!mounted) return;
       _clearProgress();
       _applyFinalState(response);
+      if (response.calendarStateChanged) {
+        AppSession.instance.calendarRevision.value++;
+      }
+      if (response.choiceResolution != null) {
+        _applyChoiceProjection(response.choiceResolution!);
+      }
       final presentationMetadata = <String, dynamic>{
         'presentation_blocks': response.presentationBlocks,
         'place_cards': response.placeCards,
@@ -304,6 +582,8 @@ class _MatchChatPageState extends State<MatchChatPage> {
         'calendar_state_changed': response.calendarStateChanged,
         'match_readiness_state': response.matchReadinessState,
         'match_readiness_score': response.matchReadinessScore,
+        if (response.choicePrompt != null)
+          'choice_prompt': response.choicePrompt!.toJson(),
       };
       final replies = response.messages.isNotEmpty
           ? response.messages
@@ -360,17 +640,132 @@ class _MatchChatPageState extends State<MatchChatPage> {
       }
     } catch (e) {
       if (mounted) _showError(e.toString());
+      unawaited(_refreshChoiceStates());
     } finally {
       _clearProgress();
       _streamingEntryIndex = null;
       _streamingBuffer.clear();
-      if (mounted) setState(() => _isSending = false);
+      if (mounted) {
+        setState(() {
+          _isSending = false;
+          _processingChoiceId = null;
+        });
+      }
       // The backend generates the room title from the first message
       // The backend generates the room title from the first message in the
       // background; poll until it lands so the header reflects it.
       if (mounted && widget.aiRoomId != null) {
         _refreshCurrentRoomTitle();
       }
+    }
+  }
+
+  Future<void> _sendChoice(String choiceId, String action) {
+    return _sendMessage(
+      overrideText: '',
+      choiceId: choiceId,
+      choiceAction: action,
+    );
+  }
+
+  void _markPendingChoicesAutoCancelled() {
+    for (var index = 0; index < _messages.length; index++) {
+      final message = _messages[index];
+      if (message.isMe || message.isMediatorCard) continue;
+      final choice = AyueChatChoice.tryParse(message.metadata['choice_prompt']);
+      if (choice == null || choice.state != 'pending' || choice.isExpired) {
+        continue;
+      }
+      final metadata = Map<String, dynamic>.from(message.metadata);
+      metadata['choice_prompt'] = <String, dynamic>{
+        ...choice.toJson(),
+        'state': 'auto_cancelled',
+        'selected': 'cancel',
+      };
+      _messages[index] = _ChatEntry(
+        text: message.text,
+        isMe: message.isMe,
+        isMediatorCard: message.isMediatorCard,
+        metadata: metadata,
+        timestamp: message.timestamp,
+      );
+    }
+  }
+
+  void _applyChoiceProjection(AyueChatChoice projection) {
+    if (!mounted) return;
+    setState(() {
+      for (var index = 0; index < _messages.length; index++) {
+        final message = _messages[index];
+        final existing = AyueChatChoice.tryParse(
+          message.metadata['choice_prompt'],
+        );
+        if (existing?.id != projection.id) continue;
+        final metadata = Map<String, dynamic>.from(message.metadata);
+        metadata['choice_prompt'] = projection.toJson();
+        _messages[index] = _ChatEntry(
+          text: message.text,
+          isMe: message.isMe,
+          isMediatorCard: message.isMediatorCard,
+          metadata: metadata,
+          timestamp: message.timestamp,
+        );
+      }
+    });
+  }
+
+  Future<void> _refreshChoiceStates() async {
+    final userId = _userId;
+    if (userId == null) return;
+    try {
+      final List<Map<String, dynamic>> latest;
+      if (widget.aiRoomId != null && widget.aiRoomId!.isNotEmpty) {
+        final json = await _ayueV3Service.getAiRoomMessages(
+          userId: userId,
+          aiRoomId: widget.aiRoomId!,
+          limit: _initialMessagePageSize,
+        );
+        latest = (json['messages'] is List)
+            ? (json['messages'] as List)
+                  .whereType<Map>()
+                  .map((item) => Map<String, dynamic>.from(item))
+                  .toList()
+            : const [];
+      } else {
+        latest = (await _ayueV3Service.getPublicConversationState(
+          userId,
+          limit: _initialMessagePageSize,
+        )).messages;
+      }
+      final projections = <String, AyueChatChoice>{};
+      for (final item in latest) {
+        final metadata = item['metadata'];
+        if (metadata is! Map) continue;
+        final choice = AyueChatChoice.tryParse(metadata['choice_prompt']);
+        if (choice != null) projections[choice.id] = choice;
+      }
+      if (!mounted || projections.isEmpty) return;
+      setState(() {
+        for (var index = 0; index < _messages.length; index++) {
+          final message = _messages[index];
+          final existing = AyueChatChoice.tryParse(
+            message.metadata['choice_prompt'],
+          );
+          final projection = existing == null ? null : projections[existing.id];
+          if (projection == null) continue;
+          final metadata = Map<String, dynamic>.from(message.metadata);
+          metadata['choice_prompt'] = projection.toJson();
+          _messages[index] = _ChatEntry(
+            text: message.text,
+            isMe: message.isMe,
+            isMediatorCard: message.isMediatorCard,
+            metadata: metadata,
+            timestamp: message.timestamp,
+          );
+        }
+      });
+    } catch (_) {
+      // Reconciliation is best-effort; the next history load retries it.
     }
   }
 
@@ -577,6 +972,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
         status: state['status']?.toString() ?? '',
         stage: state['stage']?.toString() ?? '',
         viewerReason: state['viewer_reason']?.toString() ?? '',
+        revision: parseProposalRevision(state['proposal_revision']),
       );
     } catch (_) {
       // A historical or expired proposal must not interrupt the chat surface.
@@ -601,6 +997,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
     required String status,
     required String stage,
     String viewerReason = '',
+    int? revision,
   }) {
     if (!mounted) return;
     final isTerminal = AyueMatchProposalProjection.isTerminal(status);
@@ -620,6 +1017,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
         final metadata = Map<String, dynamic>.from(message.metadata);
         if (status.isNotEmpty) metadata['canonical_status'] = status;
         if (stage.isNotEmpty) metadata['stage'] = stage;
+        if (revision != null) metadata['proposal_revision'] = revision;
         if (viewerReason.trim().isNotEmpty) {
           metadata['viewer_reason'] = viewerReason.trim();
         }
@@ -652,6 +1050,16 @@ class _MatchChatPageState extends State<MatchChatPage> {
       final response = await _matchmakingService.proactiveCheck(userId);
       if (!mounted || !response.hasNew || response.message.isEmpty) return;
       if (response.type == 'match_connected' && response.otherId.isNotEmpty) {
+        final matchId = _matchIdFromMetadata(response.metadata);
+        if (matchId.isNotEmpty) {
+          _applyProposalState(matchId, status: 'accepted', stage: 'completed');
+          setState(() {
+            _messages.add(
+              const _ChatEntry(text: '雙方都已接受，配對成功！聊天室已經開好了。', isMe: false),
+            );
+          });
+          _scrollToEnd();
+        }
         await _openAcceptedChatFromEvent(response.otherId);
         return;
       }
@@ -767,6 +1175,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
           matchId,
           status: response.newStatus,
           stage: nextStage,
+          revision: response.revision,
         );
         setState(() {
           _messages.add(
@@ -788,12 +1197,27 @@ class _MatchChatPageState extends State<MatchChatPage> {
           matchId,
           status: response.newStatus,
           stage: response.newStatus,
+          revision: response.revision,
         );
         setState(() {
           _messages.add(
             _ChatEntry(
               text: action == 'cancel' ? '邀請已取消，可以再找下一位。' : '已婉拒這張牽線提案。',
               isMe: false,
+              metadata: action == 'decline'
+                  ? <String, dynamic>{
+                      'presentation_blocks': <Map<String, dynamic>>[
+                        <String, dynamic>{
+                          'title': '已記下婉拒原因',
+                          'text': explicitReasons.isEmpty
+                              ? '這次沒有勾選原因，不會影響婉拒結果。'
+                              : explicitReasons
+                                    .map((reason) => '• $reason')
+                                    .join('\n'),
+                        },
+                      ],
+                    }
+                  : const <String, dynamic>{},
             ),
           );
         });
@@ -814,6 +1238,9 @@ class _MatchChatPageState extends State<MatchChatPage> {
             status: currentStatus,
             stage: state['stage']?.toString() ?? '',
             viewerReason: state['viewer_reason']?.toString() ?? '',
+            revision:
+                parseProposalRevision(state['proposal_revision']) ??
+                error.currentRevision,
           );
           setState(() {
             _messages.add(
@@ -902,6 +1329,17 @@ class _MatchChatPageState extends State<MatchChatPage> {
       _isOpeningAcceptedChat = false;
       return;
     }
+    final conversationId = _notificationConversationId;
+    if (conversationId != null) {
+      await PushNotificationService.instance.clearActiveChat(
+        surface: NotificationSurface.publicAyue,
+        conversationId: conversationId,
+      );
+    }
+    if (!mounted) {
+      _isOpeningAcceptedChat = false;
+      return;
+    }
     await Navigator.push<void>(
       context,
       _dreamRoute<void>(
@@ -913,6 +1351,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
         ),
       ),
     );
+    if (mounted) await _activatePublicAyue(currentUserId);
     _isOpeningAcceptedChat = false;
   }
 
@@ -1052,6 +1491,9 @@ class _MatchChatPageState extends State<MatchChatPage> {
     final roomId = room['room_id']?.toString() ?? '';
     final isLegacy = room['is_legacy'] == true;
     final isNew = room['is_new'] == true;
+    final unreadCount = room['unread_count'] is num
+        ? (room['unread_count'] as num).toInt()
+        : int.tryParse(room['unread_count']?.toString() ?? '') ?? 0;
     final title = (room['title']?.toString().trim().isNotEmpty == true)
         ? room['title']!.toString()
         : (isLegacy ? '找阿月配對' : '新對話');
@@ -1099,6 +1541,26 @@ class _MatchChatPageState extends State<MatchChatPage> {
                   fontSize: 9,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 0.3,
+                ),
+              ),
+            ),
+          ],
+          if (unreadCount > 0) ...[
+            const SizedBox(width: 6),
+            Container(
+              constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 5),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE53935),
+                borderRadius: BorderRadius.circular(kDriftRadiusFull),
+              ),
+              child: Text(
+                unreadCount > 99 ? '99+' : '$unreadCount',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
             ),
@@ -1213,6 +1675,15 @@ class _MatchChatPageState extends State<MatchChatPage> {
     if (confirmed != true) return;
     try {
       await _ayueV3Service.deleteAiRoom(roomId: roomId, userId: userId);
+      if (roomId == widget.aiRoomId) {
+        await forgetRoomCache();
+      } else {
+        await AppCache.instance.remove(userId, 'messages', 'public:$roomId');
+      }
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getString('last_ai_room_$userId') == roomId) {
+        await prefs.remove('last_ai_room_$userId');
+      }
       await _loadAiRooms();
       // If the deleted room was the active one, fall back to the legacy room.
       if (roomId == widget.aiRoomId && mounted) {
@@ -1321,6 +1792,24 @@ class _MatchChatPageState extends State<MatchChatPage> {
         .trim();
   }
 
+  Future<void> _openAyueCalendar() async {
+    final userId = _userId;
+    final conversationId = _notificationConversationId;
+    if (userId == null || conversationId == null) return;
+    unawaited(
+      PushNotificationService.instance.clearActiveChat(
+        surface: NotificationSurface.publicAyue,
+        conversationId: conversationId,
+      ),
+    );
+    if (!mounted) return;
+    await Navigator.push<void>(
+      context,
+      _dreamRoute<void>(AyueCalendarPage(userId: userId)),
+    );
+    if (mounted) unawaited(_activatePublicAyue(userId));
+  }
+
   @override
   Widget build(BuildContext context) {
     final topPadding = MediaQuery.of(context).padding.top;
@@ -1385,11 +1874,8 @@ class _MatchChatPageState extends State<MatchChatPage> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           Flexible(
-                            child: Text(
-                              _currentHeaderTitle,
-                              style: Theme.of(context).textTheme.titleMedium,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            child: AdaptiveChatTitle(
+                              title: _currentHeaderTitle,
                             ),
                           ),
                           const SizedBox(width: 6),
@@ -1405,15 +1891,26 @@ class _MatchChatPageState extends State<MatchChatPage> {
                     ),
                   ),
                 ),
-                IconButton(
-                  tooltip: '阿月行事曆',
-                  icon: const Icon(Icons.calendar_month_outlined),
-                  onPressed: _userId == null
-                      ? null
-                      : () => Navigator.push<void>(
-                          context,
-                          _dreamRoute<void>(AyueCalendarPage(userId: _userId!)),
-                        ),
+                OtterActionMenu(
+                  tooltip: '找阿月選項',
+                  icon: Icons.more_vert_rounded,
+                  iconColor: DreamyColors.textSubColor(context),
+                  actions: [
+                    OtterActionMenuAction(
+                      value: 'calendar',
+                      label: '阿月行事曆',
+                      icon: Icons.calendar_month_outlined,
+                      onTap: () => unawaited(_openAyueCalendar()),
+                    ),
+                    OtterActionMenuAction(
+                      value: 'notifications',
+                      label: _notificationsEnabled ? '關閉通知' : '開啟通知',
+                      icon: _notificationsEnabled
+                          ? Icons.notifications_off_outlined
+                          : Icons.notifications_active_outlined,
+                      onTap: () => unawaited(_toggleNotifications()),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -1482,6 +1979,9 @@ class _MatchChatPageState extends State<MatchChatPage> {
                         if (currentIndex < messageCount) {
                           final arrayIndex = messageCount - 1 - currentIndex;
                           final message = _messages[arrayIndex];
+                          final cardMatchId = _matchIdFromMetadata(
+                            message.metadata,
+                          );
                           final bool? nextIsMe = (arrayIndex + 1 < messageCount)
                               ? _messages[arrayIndex + 1].isMe
                               : (_showProgress ? false : null);
@@ -1494,12 +1994,14 @@ class _MatchChatPageState extends State<MatchChatPage> {
                             isMediatorCard: message.isMediatorCard,
                             metadata: message.metadata,
                             isActionPending: _pendingCardActions.contains(
-                              message.metadata['match_id']?.toString() ?? '',
+                              cardMatchId,
                             ),
                             isActionFinished: _finishedCardActions.contains(
-                              message.metadata['match_id']?.toString() ?? '',
+                              cardMatchId,
                             ),
                             onCardAction: _respondToMediatorCard,
+                            onChoiceAction: _sendChoice,
+                            processingChoiceId: _processingChoiceId,
                             isNextSameSender: isNextSameSender,
                           );
                         }
@@ -1516,7 +2018,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
   }
 
   Widget _buildInputArea() {
-    final disabled = _isInitializing || _userId == null;
+    final disabled = _isInitializing || _userId == null || !roomActionsEnabled;
     final isDrift = DreamyColors.isEtherealDrift(context);
     final double radius = isDrift ? 20.0 : 28.0;
     return CustomPaint(
@@ -1577,6 +2079,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
                   ),
                 if (_selectedMentionIds.isNotEmpty) const SizedBox(height: 6),
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     if (_mentionContacts.isNotEmpty) ...[
                       IconButton(
@@ -1589,12 +2092,11 @@ class _MatchChatPageState extends State<MatchChatPage> {
                       const SizedBox(width: 2),
                     ],
                     Expanded(
-                      child: SystemInputField(
+                      child: ChatComposerInput(
                         controller: _messageController,
-                        enabled: !disabled && !_isSending,
-                        minLines: 1,
-                        maxLines: 5,
-                        textInputAction: TextInputAction.send,
+                        enabled:
+                            !disabled &&
+                            (!_isSending || _processingChoiceId != null),
                         onSubmitted: (_) => _sendMessage(),
                         hint: '說一點最近的你...',
                         fontSize: isDrift ? 15 : 16,
@@ -1657,7 +2159,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
-            if (_showsAssessmentStatus)
+            if (_showsAssessmentStatus && _assessmentState != 'awaiting_commit')
               TextButton(
                 onPressed: _isSending
                     ? null
@@ -1789,6 +2291,15 @@ class _MatchChatPageState extends State<MatchChatPage> {
 
   @override
   void dispose() {
+    final conversationId = _notificationConversationId;
+    if (conversationId != null) {
+      unawaited(
+        PushNotificationService.instance.clearActiveChat(
+          surface: NotificationSurface.publicAyue,
+          conversationId: conversationId,
+        ),
+      );
+    }
     _contextPollGeneration += 1;
     _proactiveTimer?.cancel();
     _progressTimer?.cancel();
@@ -1803,6 +2314,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
 }
 
 class _ChatEntry {
+  final String id;
   final String text;
   final bool isMe;
   final bool isMediatorCard;
@@ -1810,6 +2322,7 @@ class _ChatEntry {
   final double timestamp;
 
   const _ChatEntry({
+    this.id = '',
     required this.text,
     required this.isMe,
     this.isMediatorCard = false,
@@ -1827,6 +2340,8 @@ class _ChatBubble extends StatelessWidget {
   final bool isActionFinished;
   final Future<void> Function(Map<String, dynamic> metadata, bool accepted)?
   onCardAction;
+  final Future<void> Function(String choiceId, String action)? onChoiceAction;
+  final String? processingChoiceId;
   final bool? isNextSameSender;
 
   const _ChatBubble({
@@ -1837,6 +2352,8 @@ class _ChatBubble extends StatelessWidget {
     this.isActionPending = false,
     this.isActionFinished = false,
     this.onCardAction,
+    this.onChoiceAction,
+    this.processingChoiceId,
     this.isNextSameSender,
   });
 
@@ -1916,6 +2433,16 @@ class _ChatBubble extends StatelessWidget {
                       height: isDrift ? 1.4 : 1.5,
                     ),
                     if (!isMe) ..._buildPresentationExtras(context),
+                    if (!isMe)
+                      ChatChoiceControls(
+                        rawChoice: metadata['choice_prompt'],
+                        processing:
+                            AyueChatChoice.tryParse(
+                              metadata['choice_prompt'],
+                            )?.id ==
+                            processingChoiceId,
+                        onSelected: onChoiceAction,
+                      ),
                   ],
                 ),
               ),

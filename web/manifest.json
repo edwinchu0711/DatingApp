@@ -1,8 +1,8 @@
 {
     "name": "Folks 深夜配對",
     "short_name": "Folks",
-    "start_url": "/dating-app-pages/",
-    "scope": "/dating-app-pages/",
+    "start_url": "./",
+    "scope": "./",
     "display": "standalone",
     "display_override": ["window-controls-overlay", "fullscreen", "standalone", "minimal-ui"],
     "background_color": "#FFF8F0",

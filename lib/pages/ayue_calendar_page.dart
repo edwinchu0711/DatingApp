@@ -1,3 +1,7 @@
+import 'dart:async';
+import '../services/app_session.dart';
+import '../services/calendar_cache.dart';
+import '../services/cache/app_cache.dart';
 import 'package:flutter/material.dart';
 
 import '../services/ayue_v3_api_service.dart';
@@ -18,15 +22,68 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
   bool _loading = true;
   bool _saving = false;
   bool _mediatorAccess = true;
+  bool _refreshing = false;
+  bool _synced = false;
+  bool _wasReadOnly = false;
+  bool get _canEdit => _synced && !AppSession.instance.readOnly && !_saving;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _wasReadOnly = AppSession.instance.readOnly;
+    AppSession.instance.addListener(_sessionChanged);
+    AppSession.instance.calendarRevision.addListener(_calendarChanged);
+    _restoreAndLoad();
+  }
+
+  void _sessionChanged() {
+    if (!mounted) return;
+    final readOnly = AppSession.instance.readOnly;
+    if (readOnly) _synced = false;
+    final reconnect = _wasReadOnly && !readOnly;
+    _wasReadOnly = readOnly;
+    setState(() {});
+    if (reconnect) unawaited(_load());
+  }
+
+  void _calendarChanged() {
+    if (mounted) unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    AppSession.instance.removeListener(_sessionChanged);
+    AppSession.instance.calendarRevision.removeListener(_calendarChanged);
+    _service.dispose();
+    super.dispose();
+  }
+
+  Future<void> _restoreAndLoad() async {
+    final saved = await CalendarCache().load(widget.userId);
+    if (!mounted) return;
+    if (saved != null) {
+      setState(() {
+        _events = (saved['events'] as List? ?? [])
+            .whereType<Map>()
+            .map(
+              (e) => AyueCalendarEvent.fromJson(Map<String, dynamic>.from(e)),
+            )
+            .toList();
+        _mediatorAccess = saved['mediator_access'] == true;
+        _loading = false;
+      });
+    }
+    if (AppSession.instance.readOnly) {
+      setState(() => _loading = false);
+      return;
+    }
+    await _load();
   }
 
   Future<void> _load() async {
-    if (mounted) setState(() => _loading = true);
+    if (_refreshing || AppSession.instance.readOnly) return;
+    _refreshing = true;
+    final ticket = AppCache.instance.generation(widget.userId);
     final now = DateTime.now();
     try {
       final results = await Future.wait<dynamic>([
@@ -37,19 +94,30 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
         ),
         _service.getMediatorCalendarAccess(widget.userId),
       ]);
-      if (!mounted) return;
+      if (!mounted || !AppCache.instance.isCurrent(widget.userId, ticket)) {
+        return;
+      }
       setState(() {
+        _synced = true;
         _events = results[0] as List<AyueCalendarEvent>;
         _mediatorAccess = results[1] as bool;
       });
+      await CalendarCache().save(
+        widget.userId,
+        _events,
+        _mediatorAccess,
+        ticket,
+      );
     } catch (error) {
       if (mounted) _showError(error.toString());
     } finally {
+      _refreshing = false;
       if (mounted) setState(() => _loading = false);
     }
   }
 
   Future<void> _toggleMediatorAccess(bool enabled) async {
+    if (!_canEdit) return;
     final previous = _mediatorAccess;
     setState(() => _mediatorAccess = enabled);
     try {
@@ -194,7 +262,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: _saving ? null : _createEvent,
+        onPressed: _canEdit ? _createEvent : null,
         icon: const Icon(Icons.add, size: 18),
         label: const Text('新增行程', style: TextStyle(fontSize: 13)),
       ),
@@ -225,7 +293,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
                 ),
               ),
               value: _mediatorAccess,
-              onChanged: _toggleMediatorAccess,
+              onChanged: _canEdit ? _toggleMediatorAccess : null,
             ),
           ),
           const SizedBox(height: 12),
@@ -266,15 +334,18 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
                 child: _CalendarEventCard(
                   event: event,
                   onReschedule:
-                      event.sourceType == 'date' && event.status == 'confirmed'
+                      _canEdit &&
+                          event.sourceType == 'date' &&
+                          event.status == 'confirmed'
                       ? () => _rescheduleEvent(event)
                       : null,
                   onWithdraw:
-                      event.sourceType == 'date' &&
+                      _canEdit &&
+                          event.sourceType == 'date' &&
                           event.status == 'pending_reconfirmation'
                       ? () => _withdrawReschedule(event)
                       : null,
-                  onCancel: event.status == 'cancelled'
+                  onCancel: !_canEdit || event.status == 'cancelled'
                       ? null
                       : () => _cancelEvent(event),
                 ),
@@ -284,12 +355,6 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
         ],
       ),
     );
-  }
-
-  @override
-  void dispose() {
-    _service.dispose();
-    super.dispose();
   }
 }
 

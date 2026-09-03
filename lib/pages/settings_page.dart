@@ -1,9 +1,11 @@
+import '../services/appwrite_config.dart';
+import '../widgets/cached_app_image.dart';
+import '../widgets/avatar_image_picker.dart';
 import 'dart:io';
 
 import 'package:appwrite/models.dart' as models;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import '../models/post_model.dart';
@@ -11,12 +13,15 @@ import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../services/post_service.dart';
+import '../services/notification_api_service.dart';
+import '../services/push_notification_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import '../widgets/post_detail_modal.dart';
 import 'create_post_page.dart';
 import 'ayue_memory_page.dart';
+import 'blocked_users_page.dart';
 import 'login_page.dart';
 
 const List<String> _taiwanCities = [
@@ -57,12 +62,20 @@ class _SettingsPageState extends State<SettingsPage> {
   final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
   final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
+  final PushNotificationService _pushService = PushNotificationService.instance;
 
   bool _isLoading = true;
   bool _isSavingFrequency = false;
+  bool _isSavingNotifications = false;
   Map<String, dynamic>? _userData;
   String? _userId;
   String _proactiveFrequency = 'none';
+  NotificationPreferences _notificationPreferences =
+      const NotificationPreferences();
+  PushHealth _pushHealth = const PushHealth(
+    PushHealthStatus.permissionRequired,
+    '尚未開啟通知',
+  );
 
   final PostService _postService = PostService();
   final ScrollController _postsScrollController = ScrollController();
@@ -75,8 +88,17 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    _pushService.addListener(_onPushStateChanged);
     _loadUserData();
     _postsScrollController.addListener(_onPostsScroll);
+  }
+
+  void _onPushStateChanged() {
+    if (!mounted) return;
+    setState(() {
+      _notificationPreferences = _pushService.preferences;
+      _pushHealth = _pushService.health;
+    });
   }
 
   Future<void> _loadPosts() async {
@@ -151,19 +173,25 @@ class _SettingsPageState extends State<SettingsPage> {
       final results = await Future.wait<Object?>([
         _loadPosts(),
         _authService.getUserProfile(user.$id),
-        _matchmakingService.getMatchingAnalysis(user.$id).then<Object?>(
-          (analysis) => analysis,
-          onError: (Object _) => null,
-        ),
+        _matchmakingService
+            .getMatchingAnalysis(user.$id)
+            .then<Object?>((analysis) => analysis, onError: (Object _) => null),
+        _pushService.loadPreferences(notify: false),
       ]);
+      await _pushService.refreshHealth();
       if (!mounted) return;
       final profile = results[1] as models.Document?;
       final analysis = results[2] as MatchingAnalysis?;
+      final notificationPreferences =
+          results[3] as NotificationPreferences? ??
+          const NotificationPreferences();
       setState(() {
         _userData = profile?.data;
         _proactiveFrequency = _normalizeFrequency(
           analysis?.proactiveFrequency ?? 'none',
         );
+        _notificationPreferences = notificationPreferences;
+        _pushHealth = _pushService.health;
         _isLoading = false;
       });
     } catch (_) {
@@ -178,6 +206,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _logout() async {
+    await _pushService.unregisterCurrentUser();
     await _authService.logout();
     if (mounted) {
       Navigator.pushAndRemoveUntil(
@@ -186,6 +215,42 @@ class _SettingsPageState extends State<SettingsPage> {
         (route) => false,
       );
     }
+  }
+
+  Future<void> _updateGlobalNotifications(bool enabled) async {
+    if (_isSavingNotifications) return;
+    setState(() => _isSavingNotifications = true);
+    try {
+      _notificationPreferences = await _pushService.setPreference(
+        scope: 'global',
+        enabled: enabled,
+      );
+      if (enabled && !_pushService.health.ready) {
+        await _pushService.requestPermissionAndRegister();
+      }
+      if (!mounted) return;
+      setState(() => _pushHealth = _pushService.health);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(enabled ? '訊息通知已開啟。' : '訊息通知已關閉。')),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('通知設定更新失敗：$e')));
+      }
+    } finally {
+      if (mounted) setState(() => _isSavingNotifications = false);
+    }
+  }
+
+  Future<void> _repairNotifications() async {
+    await _pushService.requestPermissionAndRegister();
+    if (!mounted) return;
+    setState(() => _pushHealth = _pushService.health);
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(_pushService.health.detail)));
   }
 
   String _normalizeFrequency(String value) {
@@ -236,9 +301,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: ListView(
                   physics: const ClampingScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(16, 76, 16, 108),
-                  children: [
-                    _buildProfileCard(),
-                  ],
+                  children: [_buildProfileCard()],
                 ),
               ),
       ),
@@ -263,7 +326,12 @@ class _SettingsPageState extends State<SettingsPage> {
         userId: _userId,
         proactiveFrequency: _proactiveFrequency,
         isSavingFrequency: _isSavingFrequency,
+        notificationPreferences: _notificationPreferences,
+        pushHealth: _pushHealth,
+        isSavingNotifications: _isSavingNotifications,
         onUpdateProactiveFrequency: _updateProactiveFrequency,
+        onUpdateGlobalNotifications: _updateGlobalNotifications,
+        onRepairNotifications: _repairNotifications,
         onProfileUpdated: _loadUserData,
         onLogout: _logout,
       ).buildTab(context);
@@ -359,19 +427,11 @@ class _SettingsPageState extends State<SettingsPage> {
                       color: Colors.white,
                     ),
                   )
-                : FutureBuilder<List<int>>(
-                    future: _authService.getProfilePhotoBytes(photoId),
-                    builder: (context, snapshot) {
-                      if (snapshot.hasData) {
-                        return Image.memory(
-                          Uint8List.fromList(snapshot.data!),
-                          fit: BoxFit.cover,
-                          width: double.infinity,
-                          height: double.infinity,
-                        );
-                      }
-                      return Container(color: DreamyColors.surface2(context));
-                    },
+                : CachedAppImage(
+                    id: photoId,
+                    fit: BoxFit.cover,
+                    width: double.infinity,
+                    height: double.infinity,
                   ),
           ),
           // Top scrim for status bar readability.
@@ -672,34 +732,15 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _buildPostTile(BuildContext context, PostModel post) {
     return GestureDetector(
       onTap: () => _openPostDetail(post),
-      child: FutureBuilder<List<int>>(
-        future: _postService.getImageBytes(post.imageIds.first),
-        builder: (ctx, snap) {
-          if (snap.hasData) {
-            return ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Image.memory(
-                Uint8List.fromList(snap.data!),
-                fit: BoxFit.cover,
-                width: double.infinity,
-                height: double.infinity,
-              ),
-            );
-          }
-          return Container(
-            decoration: BoxDecoration(
-              color: DreamyColors.surface2(context),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: const Center(
-              child: SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-            ),
-          );
-        },
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: CachedAppImage(
+          id: post.imageIds.first,
+          bucket: AppwriteConfig.postsBucketId,
+          fit: BoxFit.cover,
+          width: double.infinity,
+          height: double.infinity,
+        ),
       ),
     );
   }
@@ -799,6 +840,32 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
           ),
           _settingTile(
+            icon: Icons.notifications_outlined,
+            title: '訊息通知',
+            subtitle: _pushHealth.detail,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_notificationPreferences.globalEnabled &&
+                    !_pushHealth.ready)
+                  IconButton(
+                    tooltip: '重新授權或註冊通知',
+                    onPressed: _isSavingNotifications
+                        ? null
+                        : _repairNotifications,
+                    icon: const Icon(Icons.refresh_rounded),
+                  ),
+                Switch(
+                  value: _notificationPreferences.globalEnabled,
+                  onChanged: _isSavingNotifications
+                      ? null
+                      : _updateGlobalNotifications,
+                  activeThumbColor: DreamyColors.brand(context),
+                ),
+              ],
+            ),
+          ),
+          _settingTile(
             icon: Icons.notifications_active_outlined,
             title: 'AI 主動關心',
             subtitle: 'AI 主動關心：${_frequencyLabel(_proactiveFrequency)}',
@@ -876,7 +943,14 @@ class _SettingsPageState extends State<SettingsPage> {
               Icons.chevron_right,
               color: DreamyColors.textSubColor(context),
             ),
-            onTap: () {},
+            onTap: _userId == null
+                ? null
+                : () => Navigator.push<void>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => BlockedUsersPage(userId: _userId!),
+                    ),
+                  ),
           ),
           _settingTile(
             icon: Icons.help_outline,
@@ -993,22 +1067,10 @@ class _SettingsPageState extends State<SettingsPage> {
         useOtterMascot: false,
       );
     }
-    return FutureBuilder<List<int>>(
-      future: _authService.getProfilePhotoBytes(photoId),
-      builder: (context, snapshot) {
-        if (snapshot.hasData) {
-          return GlowAvatar(
-            size: 92,
-            image: MemoryImage(Uint8List.fromList(snapshot.data!)),
-            useOtterMascot: false,
-          );
-        }
-        return const GlowAvatar(
-          size: 92,
-          fallbackIcon: Icons.person,
-          useOtterMascot: false,
-        );
-      },
+    return GlowAvatar(
+      size: 92,
+      image: AppImageProvider(photoId),
+      useOtterMascot: false,
     );
   }
 
@@ -1028,6 +1090,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   void dispose() {
+    _pushService.removeListener(_onPushStateChanged);
     _matchmakingService.dispose();
     _ayueV3Service.dispose();
     _postsScrollController.removeListener(_onPostsScroll);
@@ -1055,7 +1118,6 @@ class ProfileEditPage extends StatefulWidget {
 class _ProfileEditPageState extends State<ProfileEditPage> {
   final AuthService _authService = AuthService();
   final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
-  final ImagePicker _picker = ImagePicker();
   bool _isLoading = false;
   bool _isLoadingLocation = true;
   bool _locationLoaded = false;
@@ -1124,12 +1186,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   }
 
   Future<void> _pickImage() async {
-    final pickedFile = await _picker.pickImage(
-      source: ImageSource.gallery,
-      maxWidth: 800,
-      maxHeight: 800,
-      imageQuality: 85,
-    );
+    final pickedFile = await pickAvatarImage(context);
 
     if (pickedFile != null && mounted) {
       if (kIsWeb) {
@@ -1324,22 +1381,10 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
         useOtterMascot: false,
       );
     }
-    return FutureBuilder<List<int>>(
-      future: _authService.getProfilePhotoBytes(photoId.toString()),
-      builder: (context, snapshot) {
-        if (snapshot.hasData) {
-          return GlowAvatar(
-            size: 124,
-            image: MemoryImage(Uint8List.fromList(snapshot.data!)),
-            useOtterMascot: false,
-          );
-        }
-        return const GlowAvatar(
-          size: 124,
-          fallbackIcon: Icons.person,
-          useOtterMascot: false,
-        );
-      },
+    return GlowAvatar(
+      size: 124,
+      image: AppImageProvider(photoId.toString()),
+      useOtterMascot: false,
     );
   }
 
@@ -1541,7 +1586,12 @@ class DriftSettingsPage extends StatelessWidget {
   final String? userId;
   final String proactiveFrequency;
   final bool isSavingFrequency;
+  final NotificationPreferences notificationPreferences;
+  final PushHealth pushHealth;
+  final bool isSavingNotifications;
   final Function(String) onUpdateProactiveFrequency;
+  final ValueChanged<bool> onUpdateGlobalNotifications;
+  final VoidCallback onRepairNotifications;
   final VoidCallback onProfileUpdated;
   final VoidCallback onLogout;
 
@@ -1551,7 +1601,12 @@ class DriftSettingsPage extends StatelessWidget {
     required this.userId,
     required this.proactiveFrequency,
     required this.isSavingFrequency,
+    required this.notificationPreferences,
+    required this.pushHealth,
+    required this.isSavingNotifications,
     required this.onUpdateProactiveFrequency,
+    required this.onUpdateGlobalNotifications,
+    required this.onRepairNotifications,
     required this.onProfileUpdated,
     required this.onLogout,
   });
@@ -1641,10 +1696,7 @@ class DriftSettingsPage extends StatelessWidget {
   Widget _buildDriftTitle(BuildContext context) {
     return ShaderMask(
       shaderCallback: (bounds) => LinearGradient(
-        colors: [
-          DreamyColors.brand(context),
-          DreamyColors.tertiary(context),
-        ],
+        colors: [DreamyColors.brand(context), DreamyColors.tertiary(context)],
       ).createShader(bounds),
       child: const Text(
         '設定',
@@ -1685,10 +1737,7 @@ class DriftSettingsPage extends StatelessWidget {
           decoration: BoxDecoration(
             borderRadius: shape,
             color: subtleErrorBg,
-            border: Border.all(
-              color: subtleErrorBorder,
-              width: 1,
-            ),
+            border: Border.all(color: subtleErrorBorder, width: 1),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -1719,157 +1768,176 @@ class DriftSettingsPage extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
       child: Column(
         children: [
-                    _driftTile(
-                      context,
-                      icon: Icons.person_outline_rounded,
-                      title: '編輯個人資料',
-                      subtitle: '讓 AI 看見更立體的你',
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        color: DreamyColors.brand(context),
-                      ),
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => ProfileEditPage(
-                            userData: userData,
-                            userId: userId,
-                            onProfileUpdated: onProfileUpdated,
-                          ),
-                        ),
-                      ),
+          _driftTile(
+            context,
+            icon: Icons.person_outline_rounded,
+            title: '編輯個人資料',
+            subtitle: '讓 AI 看見更立體的你',
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              color: DreamyColors.brand(context),
+            ),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => ProfileEditPage(
+                  userData: userData,
+                  userId: userId,
+                  onProfileUpdated: onProfileUpdated,
+                ),
+              ),
+            ),
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.psychology_alt_outlined,
+            title: '阿月記住的事',
+            subtitle: '查看並撤銷不正確的長期偏好',
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              color: DreamyColors.brand(context),
+            ),
+            onTap: userId == null
+                ? null
+                : () => Navigator.push<void>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => AyueMemoryPage(userId: userId!),
                     ),
-                    _driftDivider(context),
-                    _driftTile(
-                      context,
-                      icon: Icons.psychology_alt_outlined,
-                      title: '阿月記住的事',
-                      subtitle: '查看並撤銷不正確的長期偏好',
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        color: DreamyColors.brand(context),
-                      ),
-                      onTap: userId == null
-                          ? null
-                          : () => Navigator.push<void>(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => AyueMemoryPage(userId: userId!),
-                              ),
-                            ),
+                  ),
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.notifications_outlined,
+            title: '訊息通知',
+            subtitle: pushHealth.detail,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (notificationPreferences.globalEnabled && !pushHealth.ready)
+                  IconButton(
+                    tooltip: '重新授權或註冊通知',
+                    onPressed: isSavingNotifications
+                        ? null
+                        : onRepairNotifications,
+                    icon: const Icon(Icons.refresh_rounded),
+                  ),
+                Switch(
+                  value: notificationPreferences.globalEnabled,
+                  onChanged: isSavingNotifications
+                      ? null
+                      : onUpdateGlobalNotifications,
+                  activeThumbColor: DreamyColors.brand(context),
+                  activeTrackColor: DreamyColors.bubbleUser(context),
+                ),
+              ],
+            ),
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.notifications_active_outlined,
+            title: 'AI 主動關心',
+            subtitle: 'AI 主動關心：${_frequencyLabel(proactiveFrequency)}',
+            trailing: isSavingFrequency
+                ? SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: DreamyColors.brand(context),
                     ),
-                    _driftDivider(context),
-                    _driftTile(
-                      context,
-                      icon: Icons.notifications_active_outlined,
-                      title: 'AI 主動關心',
-                      subtitle:
-                          'AI 主動關心：${_frequencyLabel(proactiveFrequency)}',
-                      trailing: isSavingFrequency
-                          ? SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: DreamyColors.brand(context),
-                              ),
-                            )
-                          : OtterDropdownField<String>(
-                              inline: true,
-                              value: proactiveFrequency,
-                              items: const [
-                                DropdownMenuItem(
-                                  value: 'none',
-                                  child: Text('已暫停'),
-                                ),
-                                DropdownMenuItem(
-                                  value: '60',
-                                  child: Text('1 分鐘'),
-                                ),
-                                DropdownMenuItem(
-                                  value: '3600',
-                                  child: Text('1 小時'),
-                                ),
-                                DropdownMenuItem(
-                                  value: '86400',
-                                  child: Text('每天'),
-                                ),
-                              ],
-                              onChanged: (value) {
-                                if (value != null)
-                                  onUpdateProactiveFrequency(value);
-                              },
-                            ),
+                  )
+                : OtterDropdownField<String>(
+                    inline: true,
+                    value: proactiveFrequency,
+                    items: const [
+                      DropdownMenuItem(value: 'none', child: Text('已暫停')),
+                      DropdownMenuItem(value: '60', child: Text('1 分鐘')),
+                      DropdownMenuItem(value: '3600', child: Text('1 小時')),
+                      DropdownMenuItem(value: '86400', child: Text('每天')),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) onUpdateProactiveFrequency(value);
+                    },
+                  ),
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.blur_on_outlined,
+            title: '流體玻璃導覽列',
+            subtitle: '啟用毛玻璃背景與果凍滑動效果',
+            trailing: Switch(
+              value: themeProvider.enableLiquidGlass,
+              onChanged: (value) => themeProvider.setLiquidGlassEnabled(value),
+              activeThumbColor: DreamyColors.brand(context),
+              activeTrackColor: DreamyColors.bubbleUser(context),
+            ),
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.dark_mode_outlined,
+            title: '深色模式',
+            subtitle: themeProvider.otterDarkMode
+                ? '深夜療癒（Midnight Navy）'
+                : '日間水彩（暖米色）',
+            trailing: Switch(
+              value: themeProvider.otterDarkMode,
+              onChanged: (value) => themeProvider.setOtterDarkMode(value),
+              activeThumbColor: DreamyColors.brand(context),
+              activeTrackColor: DreamyColors.bubbleUser(context),
+            ),
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.warning_amber_outlined,
+            title: '安全與隱私',
+            subtitle: '管理帳號與互動安全',
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              color: DreamyColors.brand(context),
+            ),
+            onTap: userId == null
+                ? null
+                : () => Navigator.push<void>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => BlockedUsersPage(userId: userId!),
                     ),
-                    _driftDivider(context),
-                    _driftTile(
-                      context,
-                      icon: Icons.blur_on_outlined,
-                      title: '流體玻璃導覽列',
-                      subtitle: '啟用毛玻璃背景與果凍滑動效果',
-                      trailing: Switch(
-                        value: themeProvider.enableLiquidGlass,
-                        onChanged: (value) =>
-                            themeProvider.setLiquidGlassEnabled(value),
-                        activeThumbColor: DreamyColors.brand(context),
-                        activeTrackColor: DreamyColors.bubbleUser(context),
-                      ),
-                    ),
-                    _driftDivider(context),
-                    _driftTile(
-                      context,
-                      icon: Icons.dark_mode_outlined,
-                      title: '深色模式',
-                      subtitle: themeProvider.otterDarkMode
-                          ? '深夜療癒（Midnight Navy）'
-                          : '日間水彩（暖米色）',
-                      trailing: Switch(
-                        value: themeProvider.otterDarkMode,
-                        onChanged: (value) =>
-                            themeProvider.setOtterDarkMode(value),
-                        activeThumbColor: DreamyColors.brand(context),
-                        activeTrackColor: DreamyColors.bubbleUser(context),
-                      ),
-                    ),
-                    _driftDivider(context),
-                    _driftTile(
-                      context,
-                      icon: Icons.warning_amber_outlined,
-                      title: '安全與隱私',
-                      subtitle: '管理帳號與互動安全',
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        color: DreamyColors.brand(context),
-                      ),
-                      onTap: () {},
-                    ),
-                    _driftDivider(context),
-                    _driftTile(
-                      context,
-                      icon: Icons.help_outline_rounded,
-                      title: '使用說明',
-                      subtitle: '了解 AI 如何校準推薦',
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        color: DreamyColors.brand(context),
-                      ),
-                      onTap: () {},
-                    ),
-                    _driftDivider(context),
-                    _driftTile(
-                      context,
-                      icon: Icons.info_outline_rounded,
-                      title: '關於 App',
-                      subtitle: 'AI 深夜配對',
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        color: DreamyColors.brand(context),
-                      ),
-                      onTap: () {},
-                    ),
-                  ],
-        ),
-      );
+                  ),
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.help_outline_rounded,
+            title: '使用說明',
+            subtitle: '了解 AI 如何校準推薦',
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              color: DreamyColors.brand(context),
+            ),
+            onTap: () {},
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.info_outline_rounded,
+            title: '關於 App',
+            subtitle: 'AI 深夜配對',
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              color: DreamyColors.brand(context),
+            ),
+            onTap: () {},
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _driftTile(
@@ -1920,7 +1988,7 @@ class DriftSettingsPage extends StatelessWidget {
                 ],
               ),
             ),
-            if (trailing != null) trailing,
+            ?trailing,
           ],
         ),
       ),

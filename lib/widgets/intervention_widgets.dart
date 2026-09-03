@@ -40,6 +40,12 @@ class SenderCooldownController extends ChangeNotifier {
     return '冷卻中 $mm:$ss';
   }
 
+  @visibleForTesting
+  static int secondsRemainingBetween(DateTime until, DateTime now) {
+    final millisecondsLeft = until.difference(now).inMilliseconds;
+    return millisecondsLeft <= 0 ? 0 : (millisecondsLeft + 999) ~/ 1000;
+  }
+
   void start(int seconds) {
     _timer?.cancel();
     if (seconds <= 0) {
@@ -57,7 +63,7 @@ class SenderCooldownController extends ChangeNotifier {
         stop();
         return;
       }
-      final left = until.difference(DateTime.now()).inSeconds;
+      final left = secondsRemainingBetween(until, DateTime.now());
       if (left <= 0) {
         stop();
       } else {
@@ -88,24 +94,16 @@ class SenderCooldownController extends ChangeNotifier {
 /// 完全由後端 directive 驅動，不寫死文案。
 class ReceiverSafetyCard extends StatefulWidget {
   final InterventionDirective directive;
-  final void Function(String feedback)? onSubmitFeedback;
+  final FutureOr<void> Function(String feedback)? onSubmitFeedback;
   final void Function(String text)? onSubmitReport;
-  final VoidCallback? onBlock;
-  final VoidCallback? onReport;
-  final VoidCallback? onEndChat;
-  final VoidCallback? onContinueChat;
-  final VoidCallback? onDismiss;
+  final FutureOr<void> Function(InterventionActionOption option)? onAction;
 
   const ReceiverSafetyCard({
     super.key,
     required this.directive,
     this.onSubmitFeedback,
     this.onSubmitReport,
-    this.onBlock,
-    this.onReport,
-    this.onEndChat,
-    this.onContinueChat,
-    this.onDismiss,
+    this.onAction,
   });
 
   @override
@@ -116,6 +114,7 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
   late bool _expanded;
   bool _submittingFeedback = false;
   bool _submittingReport = false;
+  bool _feedbackSubmitted = false;
   String _feedbackChoice = '';
   final TextEditingController _reportController = TextEditingController();
 
@@ -140,10 +139,14 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
       _submittingFeedback = true;
     });
     try {
-      handler(choice);
-      if (choice == 'uncomfortable' && mounted) {
-        setState(() => _expanded = true);
-      }
+      await handler(choice);
+      if (!mounted) return;
+      setState(() {
+        _feedbackSubmitted = true;
+        _expanded = choice == 'uncomfortable';
+      });
+    } catch (_) {
+      if (mounted) setState(() => _feedbackChoice = '');
     } finally {
       if (mounted) setState(() => _submittingFeedback = false);
     }
@@ -193,12 +196,11 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
                         width: 36,
                         height: 36,
                         fit: BoxFit.contain,
-                        errorBuilder: (context, error, stackTrace) =>
-                            Icon(
-                              Icons.shield_outlined,
-                              size: 24,
-                              color: DreamyColors.brand(context),
-                            ),
+                        errorBuilder: (context, error, stackTrace) => Icon(
+                          Icons.shield_outlined,
+                          size: 24,
+                          color: DreamyColors.brand(context),
+                        ),
                       ),
                     ),
                   )
@@ -232,16 +234,9 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
                     ],
                   ),
                 ),
-                if (widget.onDismiss != null)
-                  IconButton(
-                    tooltip: '關閉',
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.close, size: 18),
-                    onPressed: widget.onDismiss,
-                  ),
               ],
             ),
-            if (d.showFeedbackButtons && !_expanded) ...[
+            if (d.showFeedbackButtons && !_feedbackSubmitted) ...[
               const SizedBox(height: 8),
               Row(
                 children: [
@@ -263,28 +258,43 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
                 ],
               ),
             ],
+            if (_feedbackSubmitted) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Icon(
+                    Icons.check_circle_outline,
+                    size: 18,
+                    color: DreamyColors.brand(context),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '已收到你的回覆',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: DreamyColors.textSubColor(context),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ],
             if (_expanded) ...[
               const SizedBox(height: 6),
-              Text(
-                '已記錄',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: DreamyColors.textSubColor(context),
-                    ),
-              ),
-              if (d.showOptions) ...[
+              if (d.showOptions &&
+                  d.actionOptions.isNotEmpty &&
+                  widget.onAction != null) ...[
                 const SizedBox(height: 6),
                 Wrap(
                   spacing: 8,
                   runSpacing: 6,
                   children: [
-                    if (widget.onContinueChat != null)
-                      _ActionChip(label: '繼續對話', onTap: widget.onContinueChat!),
-                    if (widget.onBlock != null)
-                      _ActionChip(label: '封鎖', onTap: widget.onBlock!),
-                    if (widget.onReport != null)
-                      _ActionChip(label: '檢舉', onTap: widget.onReport!),
-                    if (widget.onEndChat != null)
-                      _ActionChip(label: '停止對話', onTap: widget.onEndChat!),
+                    for (final option in d.actionOptions)
+                      _ActionChip(
+                        label: option.label,
+                        onTap: () {
+                          widget.onAction!(option);
+                        },
+                      ),
                   ],
                 ),
               ],
@@ -312,8 +322,7 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
                     Padding(
                       padding: const EdgeInsets.only(top: 6),
                       child: GlowButton(
-                        onPressed:
-                            _submittingReport ? null : _submitReport,
+                        onPressed: _submittingReport ? null : _submitReport,
                         height: 34,
                         radius: 16,
                         padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -326,10 +335,7 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
                                   color: Colors.white,
                                 ),
                               )
-                            : const Text(
-                                '送出',
-                                style: TextStyle(fontSize: 13),
-                              ),
+                            : const Text('送出', style: TextStyle(fontSize: 13)),
                       ),
                     ),
                   ],
@@ -343,13 +349,109 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
   }
 }
 
+/// A receiver safety card that stays visible until feedback is submitted.
+///
+/// A successful response shows its receipt state for [displayDuration] before
+/// expiring. A genuinely new intervention replaces the unanswered card and
+/// starts with no expiry timer.
+class TransientReceiverSafetyCard extends StatefulWidget {
+  final String interventionId;
+  final InterventionDirective directive;
+  final Duration displayDuration;
+  final VoidCallback onExpired;
+  final FutureOr<void> Function(String feedback)? onSubmitFeedback;
+  final void Function(String text)? onSubmitReport;
+  final FutureOr<void> Function(InterventionActionOption option)? onAction;
+
+  const TransientReceiverSafetyCard({
+    super.key,
+    required this.interventionId,
+    required this.directive,
+    required this.onExpired,
+    this.displayDuration = const Duration(seconds: 3),
+    this.onSubmitFeedback,
+    this.onSubmitReport,
+    this.onAction,
+  });
+
+  @override
+  State<TransientReceiverSafetyCard> createState() =>
+      _TransientReceiverSafetyCardState();
+}
+
+class _TransientReceiverSafetyCardState
+    extends State<TransientReceiverSafetyCard> {
+  Timer? _timer;
+  bool _feedbackSubmitted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleExpiry();
+  }
+
+  @override
+  void didUpdateWidget(TransientReceiverSafetyCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final interventionChanged =
+        oldWidget.interventionId != widget.interventionId;
+    if (interventionChanged) _feedbackSubmitted = false;
+    if (interventionChanged ||
+        oldWidget.displayDuration != widget.displayDuration) {
+      _scheduleExpiry();
+    }
+  }
+
+  void _scheduleExpiry() {
+    _timer?.cancel();
+    _timer = null;
+    if (!_feedbackSubmitted) return;
+    _timer = Timer(widget.displayDuration, () {
+      if (mounted) widget.onExpired();
+    });
+  }
+
+  Future<void> _submitFeedback(String feedback) async {
+    final handler = widget.onSubmitFeedback;
+    if (handler == null) return;
+    await handler(feedback);
+    if (!mounted) return;
+    _feedbackSubmitted = true;
+    _scheduleExpiry();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ReceiverSafetyCard(
+      key: ValueKey<String>('receiver-card-${widget.interventionId}'),
+      directive: widget.directive,
+      onSubmitFeedback: widget.onSubmitFeedback == null
+          ? null
+          : _submitFeedback,
+      onSubmitReport: widget.onSubmitReport,
+      onAction: widget.onAction,
+    );
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+}
+
 /// 寄件方反思 banner（warning 正常／所有已豁免級共用）。
 ///
-/// 一行高，位於輸入欄上方，不擋輸入、不需互動。
+/// 一行高，位於輸入欄上方且不擋輸入；已豁免提示可由呼叫端提供關閉按鈕。
 class SenderReflectionBanner extends StatelessWidget {
   final InterventionDirective directive;
+  final VoidCallback? onDismiss;
 
-  const SenderReflectionBanner({super.key, required this.directive});
+  const SenderReflectionBanner({
+    super.key,
+    required this.directive,
+    this.onDismiss,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -394,6 +496,17 @@ class SenderReflectionBanner extends StatelessWidget {
               ),
             ),
           ),
+          if (onDismiss != null)
+            IconButton(
+              tooltip: '關閉提示',
+              onPressed: onDismiss,
+              icon: const Icon(Icons.close_rounded),
+              iconSize: 18,
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+              color: DreamyColors.textSubColor(context),
+            ),
         ],
       ),
     );
@@ -402,7 +515,8 @@ class SenderReflectionBanner extends StatelessWidget {
 
 /// 寄件方跳窗（restricted／blocked 正常施加）。
 ///
-/// 必須處理才能繼續；有冷卻倒數；blocked 級刻意不放吉祥物。
+/// 必須處理才能繼續；blocked 級刻意不放吉祥物。
+/// 冷卻倒數由聊天室底部輸入區依 `/state` 統一管理，modal 本身不鎖按鈕。
 class SenderInterventionModal extends StatefulWidget {
   final InterventionDirective directive;
   final Future<void> Function(String appealText)? onSubmitAppeal;
@@ -420,35 +534,15 @@ class SenderInterventionModal extends StatefulWidget {
 
 class _SenderInterventionModalState extends State<SenderInterventionModal> {
   final TextEditingController _appealController = TextEditingController();
-  late int _remaining;
-  Timer? _timer;
   bool _submitting = false;
 
   @override
-  void initState() {
-    super.initState();
-    _remaining = widget.directive.cooldownSeconds;
-    if (_remaining > 0) {
-      _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (_remaining <= 1) {
-          _timer?.cancel();
-          setState(() => _remaining = 0);
-        } else {
-          setState(() => _remaining -= 1);
-        }
-      });
-    }
-  }
-
-  @override
   void dispose() {
-    _timer?.cancel();
     _appealController.dispose();
     super.dispose();
   }
 
-  bool get _canConfirm =>
-      _remaining <= 0 || !widget.directive.requireAcknowledgment;
+  bool get _canConfirm => !_submitting;
 
   Future<void> _confirm() async {
     if (!_canConfirm) return;
@@ -473,9 +567,6 @@ class _SenderInterventionModalState extends State<SenderInterventionModal> {
     final mascotAsset = interventionMascotAsset(d.mascot);
     // 寄件方 blocked 與豁免級不放圖（豁免本來就不會是 modal）。
     final showMascot = mascotAsset.isNotEmpty && d.mascot != null;
-    final mm = (_remaining ~/ 60).toString().padLeft(2, '0');
-    final ss = (_remaining % 60).toString().padLeft(2, '0');
-
     return AlertDialog(
       backgroundColor: DreamyColors.surface(context),
       title: Text(d.title ?? ''),
@@ -508,8 +599,8 @@ class _SenderInterventionModalState extends State<SenderInterventionModal> {
               Text(
                 '如果覺得是誤判，可以說明情況。',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: DreamyColors.textSubColor(context),
-                    ),
+                  color: DreamyColors.textSubColor(context),
+                ),
               ),
               const SizedBox(height: 6),
               SystemInputField(
@@ -524,42 +615,22 @@ class _SenderInterventionModalState extends State<SenderInterventionModal> {
           ],
         ),
       ),
-      actionsAlignment: MainAxisAlignment.spaceBetween,
       actions: [
-        if (_remaining > 0)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Text(
-              '$mm:$ss',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: DreamyColors.textSubColor(context),
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-            ),
-          )
-        else
-          const SizedBox.shrink(),
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextButton(
-              onPressed:
-                  _submitting || !_canConfirm ? null : () => Navigator.of(context).pop(),
-              child: const Text('確認'),
-            ),
-            if (d.allowReportText)
-              ElevatedButton(
-                onPressed: _submitting || !_canConfirm ? null : _confirm,
-                child: _submitting
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Text('送出說明'),
-              ),
-          ],
+        TextButton(
+          onPressed: _canConfirm ? () => Navigator.of(context).pop() : null,
+          child: const Text('確認'),
         ),
+        if (d.allowReportText)
+          ElevatedButton(
+            onPressed: _canConfirm ? _confirm : null,
+            child: _submitting
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Text('送出說明'),
+          ),
       ],
     );
   }
@@ -608,11 +679,7 @@ class _ChoiceChip extends StatelessWidget {
   final bool selected;
   final VoidCallback? onTap;
 
-  const _ChoiceChip({
-    required this.label,
-    required this.selected,
-    this.onTap,
-  });
+  const _ChoiceChip({required this.label, required this.selected, this.onTap});
 
   @override
   Widget build(BuildContext context) {

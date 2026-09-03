@@ -1,3 +1,4 @@
+import 'app_session.dart';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -97,6 +98,8 @@ class ProactiveCheckResponse {
 }
 
 class ApiChatMessage {
+  final String id;
+  final double timestamp;
   final String senderId;
   final String content;
   final String messageType;
@@ -104,6 +107,8 @@ class ApiChatMessage {
   final ChatMedia? media;
 
   const ApiChatMessage({
+    this.id = '',
+    this.timestamp = 0,
     required this.senderId,
     required this.content,
     this.messageType = 'text',
@@ -115,6 +120,14 @@ class ApiChatMessage {
     final metadata = json['metadata'];
     final messageType = json['message_type']?.toString() ?? 'text';
     return ApiChatMessage(
+      id: (json['message_id'] ?? json['_id'] ?? json['id'])?.toString() ?? '',
+      timestamp: json['timestamp'] is num
+          ? (json['timestamp'] as num).toDouble()
+          : (DateTime.tryParse(
+                      json['timestamp']?.toString() ?? '',
+                    )?.millisecondsSinceEpoch ??
+                    0) /
+                1000,
       senderId: json['sender_id']?.toString() ?? '',
       content: json['content']?.toString() ?? '',
       messageType: messageType,
@@ -446,6 +459,8 @@ class MatchContact {
   final bool isLocked;
   final int mediatorUnreadCount;
   final String latestMessage;
+  final bool unread;
+  final int unreadCount;
 
   const MatchContact({
     required this.id,
@@ -455,6 +470,8 @@ class MatchContact {
     required this.isLocked,
     this.mediatorUnreadCount = 0,
     this.latestMessage = '',
+    this.unread = false,
+    this.unreadCount = 0,
   });
 
   factory MatchContact.fromJson(Map<String, dynamic> json) {
@@ -468,6 +485,8 @@ class MatchContact {
         json['mediator_unread_count'] ?? json['private_unread_count'],
       ),
       latestMessage: json['latest_message']?.toString() ?? '',
+      unread: json['unread'] == true || _intFromJson(json['unread_count']) > 0,
+      unreadCount: _intFromJson(json['unread_count']),
     );
   }
 }
@@ -552,7 +571,7 @@ class MatchmakingApiService {
 
   MatchmakingApiService({String? baseUrl, http.Client? client})
     : baseUrl = (baseUrl ?? _defaultBaseUrl).replaceFirst(RegExp(r'/$'), ''),
-      _client = client ?? http.Client();
+      _client = client ?? SessionHttpClient();
 
   static String get _defaultBaseUrl {
     if (configuredBaseUrl.isNotEmpty) return configuredBaseUrl;

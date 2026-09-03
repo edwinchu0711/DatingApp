@@ -1,5 +1,6 @@
+import 'cached_app_image.dart';
+import '../services/appwrite_config.dart';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -105,65 +106,31 @@ class _RemoteImage extends StatefulWidget {
 }
 
 class _RemoteImageState extends State<_RemoteImage> {
-  late final Future<List<int>> _future = ChatImageCacheService().getImageBytes(
-    widget.fileId,
-  );
-
+  late final double _ratio =
+      ChatImageCacheService.aspectRatioOf(widget.fileId) ?? 1.25;
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<List<int>>(
-      future: _future,
-      builder: (context, snapshot) {
-        if (snapshot.hasData) {
-          final imageProvider = MemoryImage(Uint8List.fromList(snapshot.data!));
-          // The aspect ratio is read synchronously from the size cache so the
-          // bubble layout never changes after first build. Unknown sizes fall
-          // back to the same 1.25 placeholder ratio forever, and the image is
-          // cropped to fit — no layout shift when decoding finishes.
-          final ratio = ChatImageCacheService.aspectRatioOf(widget.fileId) ??
-              1.25;
-          return GestureDetector(
-            onTap: widget.isPending
-                ? null
-                : () => widget.onTap?.call(imageProvider),
-            child: Stack(
-              children: [
-                AspectRatio(
-                  aspectRatio: ratio,
-                  child: Image(
-                    image: imageProvider,
-                    fit: BoxFit.cover,
-                    gaplessPlayback: true,
-                    semanticLabel: '聊天圖片',
-                    frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-                      if (wasSynchronouslyLoaded || frame != null) {
-                        return child;
-                      }
-                      return const ColoredBox(
-                        color: Color(0x14000000),
-                        child: Center(
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                      );
-                    },
-                    errorBuilder: (context, error, stackTrace) =>
-                        const _ImageFallback(),
-                  ),
-                ),
-                if (widget.isPending)
-                  const Positioned.fill(child: _PendingOverlay()),
-              ],
+    final provider = AppImageProvider(
+      widget.fileId,
+      bucket: AppwriteConfig.chatAttachmentsBucketId,
+    );
+    return GestureDetector(
+      onTap: widget.isPending ? null : () => widget.onTap?.call(provider),
+      child: Stack(
+        children: [
+          AspectRatio(
+            aspectRatio: _ratio,
+            child: Image(
+              image: provider,
+              fit: BoxFit.cover,
+              gaplessPlayback: true,
+              semanticLabel: '聊天圖片',
+              errorBuilder: (_, _, _) => const _ImageFallback(),
             ),
-          );
-        }
-        return const AspectRatio(
-          aspectRatio: 1.25,
-          child: ColoredBox(
-            color: Color(0x14000000),
-            child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
           ),
-        );
-      },
+          if (widget.isPending) const Positioned.fill(child: _PendingOverlay()),
+        ],
+      ),
     );
   }
 }
@@ -178,9 +145,15 @@ class _LocalImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final path = media.uri.path;
-    final isBlob = kIsWeb && media.uri.scheme == 'blob';
+    final isBlob =
+        (kIsWeb && media.uri.scheme == 'blob') ||
+        media.uri.scheme == 'http' ||
+        media.uri.scheme == 'https';
     if (isBlob) {
-      final imageProvider = NetworkImage(media.uri.toString());
+      final ImageProvider imageProvider =
+          media.uri.scheme == 'http' || media.uri.scheme == 'https'
+          ? AppImageProvider(media.uri.toString(), url: true)
+          : NetworkImage(media.uri.toString());
       return GestureDetector(
         onTap: isPending ? null : () => onTap?.call(imageProvider),
         child: Stack(
