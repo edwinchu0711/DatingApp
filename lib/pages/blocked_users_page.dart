@@ -1,4 +1,4 @@
-import 'dart:typed_data';
+import '../widgets/cached_app_image.dart';
 
 import 'package:flutter/material.dart';
 
@@ -222,16 +222,10 @@ class _BlockedUserAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final id = photoId;
     if (id == null) return const CircleAvatar(child: Icon(Icons.person));
-    return FutureBuilder<List<int>>(
-      future: authService.getProfilePhotoBytes(id),
-      builder: (context, snapshot) {
-        if (!snapshot.hasData) {
-          return const CircleAvatar(child: Icon(Icons.person));
-        }
-        return CircleAvatar(
-          backgroundImage: MemoryImage(Uint8List.fromList(snapshot.data!)),
-        );
-      },
+    return CircleAvatar(
+      backgroundImage: const AssetImage(GlowAvatar.kDefaultUserAvatarAsset),
+      foregroundImage: AppImageProvider(id),
+      onForegroundImageError: (_, _) {},
     );
   }
 }

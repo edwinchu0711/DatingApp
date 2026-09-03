@@ -1,4 +1,5 @@
-import 'dart:typed_data';
+import '../services/appwrite_config.dart';
+import '../widgets/cached_app_image.dart';
 
 import 'package:flutter/material.dart';
 
@@ -204,6 +205,7 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
           children: [
             ListView(
               controller: _scrollController,
+              physics: const ClampingScrollPhysics(),
               padding: EdgeInsets.zero,
               children: [
                 _buildHeroHeader(context),
@@ -247,20 +249,14 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
   }
 
   Widget _buildTopNavBar(BuildContext context) {
-    final textColor = DreamyColors.textPrimaryColor(context);
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        child: Row(
-          children: [
-            DriftGlassCircleButton(
-              onTap: () => Navigator.pop(context),
-              icon: Icons.arrow_back_rounded,
-              size: 40,
-              iconColor: textColor,
-            ),
-          ],
-        ),
+    return Positioned(
+      top: MediaQuery.paddingOf(context).top + 8,
+      left: 16,
+      child: DriftGlassCircleButton(
+        onTap: () => Navigator.pop(context),
+        icon: Icons.arrow_back_rounded,
+        size: 40,
+        iconColor: DreamyColors.textPrimaryColor(context),
       ),
     );
   }
@@ -296,24 +292,11 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
                       ),
                     ),
                   )
-                : FutureBuilder<List<int>>(
-                    future: _authService.getProfilePhotoBytes(photoId),
-                    builder: (ctx, snap) {
-                      if (snap.hasData) {
-                        return Image.memory(
-                          Uint8List.fromList(snap.data!),
-                          fit: BoxFit.cover,
-                          width: double.infinity,
-                          height: double.infinity,
-                        );
-                      }
-                      return Container(
-                        color: DreamyColors.surface2(context),
-                        child: const Center(
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                      );
-                    },
+                : CachedAppImage(
+                    id: photoId,
+                    fit: BoxFit.cover,
+                    width: double.infinity,
+                    height: double.infinity,
                   ),
           ),
           // Gradient Scrim Overlay
@@ -365,24 +348,13 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
                         : null,
                     child: photoId == null
                         ? null
-                        : FutureBuilder<List<int>>(
-                            future: _authService.getProfilePhotoBytes(photoId),
-                            builder: (ctx, snap) {
-                              if (snap.hasData) {
-                                return CircleAvatar(
-                                  radius: 36,
-                                  backgroundImage: MemoryImage(
-                                    Uint8List.fromList(snap.data!),
-                                  ),
-                                );
-                              }
-                              return const CircleAvatar(
-                                radius: 36,
-                                backgroundImage: AssetImage(
-                                  'assets/images/NavBar 使用者主頁.webp',
-                                ),
-                              );
-                            },
+                        : CircleAvatar(
+                            radius: 36,
+                            backgroundImage: const AssetImage(
+                              GlowAvatar.kDefaultUserAvatarAsset,
+                            ),
+                            foregroundImage: AppImageProvider(photoId),
+                            onForegroundImageError: (_, _) {},
                           ),
                   ),
                 ),
@@ -728,30 +700,12 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
               child: Stack(
                 children: [
                   Positioned.fill(
-                    child: FutureBuilder<List<int>>(
-                      future: _postService.getImageBytes(post.imageIds.first),
-                      builder: (ctx, snap) {
-                        if (snap.hasData) {
-                          return Image.memory(
-                            Uint8List.fromList(snap.data!),
-                            fit: BoxFit.cover,
-                            width: double.infinity,
-                            height: double.infinity,
-                          );
-                        }
-                        return Container(
-                          decoration: BoxDecoration(
-                            color: DreamyColors.surface2(context),
-                          ),
-                          child: const Center(
-                            child: SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            ),
-                          ),
-                        );
-                      },
+                    child: CachedAppImage(
+                      id: post.imageIds.first,
+                      bucket: AppwriteConfig.postsBucketId,
+                      fit: BoxFit.cover,
+                      width: double.infinity,
+                      height: double.infinity,
                     ),
                   ),
                   if (hasMultipleImages)

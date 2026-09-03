@@ -1,3 +1,4 @@
+import 'app_session.dart';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -97,6 +98,8 @@ class ProactiveCheckResponse {
 }
 
 class ApiChatMessage {
+  final String id;
+  final double timestamp;
   final String senderId;
   final String content;
   final String messageType;
@@ -104,6 +107,8 @@ class ApiChatMessage {
   final ChatMedia? media;
 
   const ApiChatMessage({
+    this.id = '',
+    this.timestamp = 0,
     required this.senderId,
     required this.content,
     this.messageType = 'text',
@@ -115,6 +120,14 @@ class ApiChatMessage {
     final metadata = json['metadata'];
     final messageType = json['message_type']?.toString() ?? 'text';
     return ApiChatMessage(
+      id: (json['message_id'] ?? json['_id'] ?? json['id'])?.toString() ?? '',
+      timestamp: json['timestamp'] is num
+          ? (json['timestamp'] as num).toDouble()
+          : (DateTime.tryParse(
+                      json['timestamp']?.toString() ?? '',
+                    )?.millisecondsSinceEpoch ??
+                    0) /
+                1000,
       senderId: json['sender_id']?.toString() ?? '',
       content: json['content']?.toString() ?? '',
       messageType: messageType,
@@ -558,7 +571,7 @@ class MatchmakingApiService {
 
   MatchmakingApiService({String? baseUrl, http.Client? client})
     : baseUrl = (baseUrl ?? _defaultBaseUrl).replaceFirst(RegExp(r'/$'), ''),
-      _client = client ?? http.Client();
+      _client = client ?? SessionHttpClient();
 
   static String get _defaultBaseUrl {
     if (configuredBaseUrl.isNotEmpty) return configuredBaseUrl;

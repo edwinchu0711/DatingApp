@@ -1,3 +1,4 @@
+import '../services/app_session.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -5,7 +6,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../services/ai_room_cache.dart';
 import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/matchmaking_api_service.dart';
@@ -83,11 +83,9 @@ class _MatchingPageState extends State<MatchingPage>
   }
 
   void _onAyueTapUp() {
-    // 先觸發縮小→放大的復原動畫，待動畫播完再導航，避免點擊無視覺回饋。
+    // 同時恢復按壓動畫與導航，畫面切換不等待動畫或網路。
     if (mounted) setState(() => _ayuePressed = false);
-    Future<void>.delayed(const Duration(milliseconds: 160), () {
-      if (mounted) _openAiChat();
-    });
+    unawaited(_openAiChat());
   }
 
   void _onAyueTapCancel() {
@@ -265,33 +263,29 @@ class _MatchingPageState extends State<MatchingPage>
   /// 「找阿月配對」是完整配對與性格探索的固定入口；其他 AI 房仍可在
   /// 聊天室內切換，但不應取代這個永久 legacy 房。
   ///
-  /// 進入時優先重開上一次拜訪的聊天室：切換房時 `MatchChatPage` 已把房號
-  /// 寫進 `last_ai_room_<userId>` 快取；先用本地房間快取驗證該房仍然存在
-  /// （避免跳到已刪除的房），再決定要開哪一個。
+  /// 從本機讀取上次房間直接開啟；目的頁只有在伺服器明確回報
+  /// 房間不存在時才降級到固定房，斷網時仍可閱讀該房快取。
+  bool _openingAiChat = false;
   Future<void> _openAiChat() async {
-    String? lastRoomId;
+    if (_openingAiChat) return;
+    _openingAiChat = true;
     try {
-      final user = await _authService.getCurrentUser();
-      if (user != null) {
-        final prefs = await SharedPreferences.getInstance();
-        lastRoomId = prefs.getString('last_ai_room_${user.$id}');
-        if (lastRoomId != null && lastRoomId.isNotEmpty) {
-          final cached = await AiRoomCacheService().load(user.$id);
-          final stillExists = (cached ?? const <CachedAiRoom>[]).any(
-            (room) => room.roomId == lastRoomId && !room.isLegacy,
-          );
-          if (!stillExists) lastRoomId = null;
-        }
-      }
-    } catch (_) {
-      // Best-effort resume; any failure falls back to the legacy room.
-      lastRoomId = null;
+      final userId = AppSession.instance.userId;
+      final prefs = await SharedPreferences.getInstance();
+      final lastRoomId = userId == null
+          ? null
+          : prefs.getString('last_ai_room_$userId');
+      if (!mounted) return;
+      await _openPage(
+        MatchChatPage(
+          aiRoomId: lastRoomId == null || lastRoomId.isEmpty
+              ? null
+              : lastRoomId,
+        ),
+      );
+    } finally {
+      _openingAiChat = false;
     }
-    if (!mounted) return;
-    final roomId = (lastRoomId == null || lastRoomId.isEmpty)
-        ? null
-        : lastRoomId;
-    await _openPage(MatchChatPage(aiRoomId: roomId));
   }
 
   Route<T> _dreamRoute<T>(Widget page) {

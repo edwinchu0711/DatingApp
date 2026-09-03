@@ -1,3 +1,4 @@
+import 'cached_app_image.dart';
 import 'package:flutter/material.dart';
 
 import '../models/chat_media.dart';
@@ -27,8 +28,8 @@ class ChatGifContent extends StatelessWidget {
           borderRadius: BorderRadius.circular(12),
           child: AspectRatio(
             aspectRatio: ratio,
-            child: Image.network(
-              media.uri.toString(),
+            child: Image(
+              image: AppImageProvider(media.uri.toString(), url: true),
               fit: BoxFit.cover,
               gaplessPlayback: true,
               semanticLabel: media.altText.isEmpty ? null : media.altText,

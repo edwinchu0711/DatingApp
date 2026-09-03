@@ -1,3 +1,4 @@
+import 'app_session.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -609,7 +610,7 @@ class AyueV3ApiService {
 
   AyueV3ApiService({String? baseUrl, http.Client? client})
     : baseUrl = (baseUrl ?? _defaultBaseUrl).replaceFirst(RegExp(r'/$'), ''),
-      _client = client ?? http.Client();
+      _client = client ?? SessionHttpClient();
 
   static String get _defaultBaseUrl => configuredBaseUrl.isNotEmpty
       ? configuredBaseUrl

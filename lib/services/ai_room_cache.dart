@@ -1,3 +1,4 @@
+import 'cache/app_cache.dart';
 import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -115,6 +116,12 @@ class AiRoomCacheService {
   }
 
   Future<void> saveUserId(String userId) async {
+    if (!AppCache.instance.isCurrent(
+      userId,
+      AppCache.instance.generation(userId),
+    )) {
+      return;
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_currentUserIdKey, userId);
   }
@@ -139,6 +146,12 @@ class AiRoomCacheService {
 
   /// Saves [rooms] for [userId] as the newest snapshot.
   Future<void> save(String userId, List<Map<String, dynamic>> rooms) async {
+    if (!AppCache.instance.isCurrent(
+      userId,
+      AppCache.instance.generation(userId),
+    )) {
+      return;
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       _key(userId),

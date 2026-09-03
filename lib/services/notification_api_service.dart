@@ -1,3 +1,4 @@
+import 'app_session.dart';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -58,7 +59,7 @@ class NotificationPreferences {
 
 class NotificationApiService {
   NotificationApiService({http.Client? client})
-    : _client = client ?? http.Client();
+    : _client = client ?? SessionHttpClient();
 
   final http.Client _client;
 

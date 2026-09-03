@@ -1,3 +1,8 @@
+import '../widgets/adaptive_chat_title.dart';
+import '../widgets/chat_composer_input.dart';
+import '../services/app_session.dart';
+import '../services/cache/app_cache.dart';
+import '../services/cache/room_cache_mixin.dart';
 import 'dart:async';
 import 'dart:ui';
 
@@ -54,7 +59,8 @@ class MatchChatPage extends StatefulWidget {
   State<MatchChatPage> createState() => _MatchChatPageState();
 }
 
-class _MatchChatPageState extends State<MatchChatPage> {
+class _MatchChatPageState extends State<MatchChatPage>
+    with RoomCacheMixin<MatchChatPage> {
   final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
   final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
@@ -102,7 +108,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
 
   // History pagination: only the most recent page is loaded up front so the
   // chat opens at the bottom instantly; older messages load on scroll-up.
-  static const int _initialMessagePageSize = 30;
+  static const int _initialMessagePageSize = 50;
   static const int _olderMessagePageSize = 30;
   bool _hasMoreHistory = false;
   bool _isLoadingHistory = false;
@@ -115,6 +121,62 @@ class _MatchChatPageState extends State<MatchChatPage> {
     _initializeUser();
   }
 
+  @override
+  Map<String, dynamic>? exportRoomSnapshot() => _isInitializing || _isSending
+      ? null
+      : {
+          'title': _currentRoomTitle,
+          'has_more': _hasMoreHistory,
+          'assessment_state': _assessmentState,
+          'assessment_kind': _assessmentKind,
+          'assessment_revision': _assessmentRevision,
+          'recent_context': _recentContext,
+          'recent_context_revision': _recentContextRevision,
+          'messages': _messages
+              .map(
+                (m) => <String, dynamic>{
+                  'message_id': m.id,
+                  'content': m.text,
+                  'is_me': m.isMe,
+                  'mediator_card': m.isMediatorCard,
+                  'metadata': m.metadata,
+                  'timestamp': m.timestamp,
+                },
+              )
+              .toList(),
+        };
+  @override
+  void applyRoomSnapshot(Map<String, dynamic> snapshot) {
+    _currentRoomTitle = snapshot['title']?.toString() ?? '新對話';
+    _hasMoreHistory = snapshot['has_more'] == true;
+    _assessmentState = snapshot['assessment_state']?.toString() ?? '';
+    _assessmentKind = snapshot['assessment_kind']?.toString() ?? '';
+    _assessmentRevision = snapshot['assessment_revision'] as int?;
+    _recentContext = snapshot['recent_context']?.toString() ?? '';
+    _recentContextRevision = snapshot['recent_context_revision'] as int? ?? 0;
+    _messages
+      ..clear()
+      ..addAll(
+        (snapshot['messages'] as List? ?? []).whereType<Map>().map(
+          (m) => _ChatEntry(
+            id: m['message_id']?.toString() ?? '',
+            text: m['content']?.toString() ?? '',
+            isMe: m['is_me'] == true,
+            isMediatorCard: m['mediator_card'] == true,
+            metadata: Map<String, dynamic>.from(m['metadata'] as Map? ?? {}),
+            timestamp: _doubleFrom(m['timestamp']),
+          ),
+        ),
+      );
+    _oldestMessageTimestamp = _messages.isEmpty
+        ? null
+        : _messages.first.timestamp;
+    _isInitializing = false;
+  }
+
+  @override
+  Future<void> refreshCachedRoom() => _initializeUser();
+
   Future<void> _initializeUser() async {
     final user = await _authService.getCurrentUser();
     if (!mounted) return;
@@ -125,7 +187,13 @@ class _MatchChatPageState extends State<MatchChatPage> {
     }
 
     setState(() => _userId = user.$id);
-    await _activatePublicAyue(user.$id);
+    await bindRoomCache(user.$id, 'public:${widget.aiRoomId ?? 'legacy'}');
+    if (!mounted) return;
+    if (AppSession.instance.readOnly) {
+      setState(() => _isInitializing = false);
+      return;
+    }
+    unawaited(_activatePublicAyue(user.$id));
     unawaited(_loadNotificationPreference());
     try {
       if (widget.aiRoomId != null && widget.aiRoomId!.isNotEmpty) {
@@ -135,6 +203,23 @@ class _MatchChatPageState extends State<MatchChatPage> {
       }
     } catch (e) {
       if (!mounted) return;
+      if (e is AyueV3ApiException &&
+          e.statusCode == 404 &&
+          widget.aiRoomId != null) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('last_ai_room_${user.$id}');
+        await AppCache.instance.remove(
+          user.$id,
+          'messages',
+          'public:${widget.aiRoomId}',
+        );
+        if (!mounted) return;
+        Navigator.pushReplacement<void, void>(
+          context,
+          _dreamRoute<void>(const MatchChatPage()),
+        );
+        return;
+      }
       setState(() => _isInitializing = false);
       _showError(e.toString());
     }
@@ -200,6 +285,11 @@ class _MatchChatPageState extends State<MatchChatPage> {
 
   _ChatEntry _entryFromMessage(Map<String, dynamic> message, String userId) {
     return _ChatEntry(
+      id:
+          message['message_id']?.toString() ??
+          message['_id']?.toString() ??
+          message['id']?.toString() ??
+          '',
       text: _softenAiCopy(message['content']?.toString() ?? ''),
       isMe: message['sender_id']?.toString() == userId,
       isMediatorCard: message['message_type']?.toString() == 'mediator_card',
@@ -215,14 +305,51 @@ class _MatchChatPageState extends State<MatchChatPage> {
     return double.tryParse(value?.toString() ?? '') ?? 0;
   }
 
+  void _replaceRecentHistory(
+    Iterable<_ChatEntry> entries, {
+    required bool hasMore,
+  }) {
+    final recent = entries.toList();
+    final oldest = recent.isEmpty ? 0.0 : recent.first.timestamp;
+    final ids = recent.where((m) => m.id.isNotEmpty).map((m) => m.id).toSet();
+    final older = _messages
+        .where(
+          (m) =>
+              hasMore &&
+              m.timestamp > 0 &&
+              m.timestamp < oldest &&
+              (m.id.isEmpty || !ids.contains(m.id)),
+        )
+        .toList();
+    _messages
+      ..clear()
+      ..addAll(older)
+      ..addAll(recent);
+  }
+
+  Future<void> _refreshInitialContext(String userId) async {
+    try {
+      final state = await _ayueV3Service.getRecentContextStatus(userId: userId);
+      if (mounted) {
+        setState(() {
+          _recentContext = state.currentContext;
+          _recentContextRevision = state.revision;
+        });
+      }
+    } catch (_) {}
+  }
+
   Future<void> _initializeLegacyRoom(String userId) async {
+    final jumpAfterLoad =
+        _messages.isEmpty ||
+        !_scrollController.hasClients ||
+        _scrollController.offset < 120;
+    final restoreScroll = preserveChatScroll(_scrollController, reverse: true);
     final conversation = await _ayueV3Service.getPublicConversationState(
       userId,
       limit: _initialMessagePageSize,
     );
-    final contextState = await _ayueV3Service.getRecentContextStatus(
-      userId: userId,
-    );
+    unawaited(_refreshInitialContext(userId));
     if (!mounted) return;
     final push = PushNotificationService.instance;
     if (push.isExactChatActive(
@@ -238,13 +365,13 @@ class _MatchChatPageState extends State<MatchChatPage> {
       );
     }
     setState(() {
-      _messages
-        ..clear()
-        ..addAll(
-          conversation.messages.map(
-            (message) => _entryFromMessage(message, userId),
-          ),
-        );
+      markRoomSynced();
+      _replaceRecentHistory(
+        conversation.messages.map(
+          (message) => _entryFromMessage(message, userId),
+        ),
+        hasMore: conversation.hasMore,
+      );
       if (_messages.isEmpty) {
         _messages.add(
           const _ChatEntry(
@@ -260,12 +387,15 @@ class _MatchChatPageState extends State<MatchChatPage> {
       _assessmentState = conversation.assessmentState;
       _assessmentKind = conversation.assessmentKind;
       _assessmentRevision = conversation.assessmentRevision;
-      _recentContext = contextState.currentContext;
-      _recentContextRevision = contextState.revision;
+
       _isInitializing = false;
     });
     unawaited(_loadMentionContacts(userId));
-    _jumpToBottom();
+    if (jumpAfterLoad) {
+      _jumpToBottom();
+    } else {
+      restoreScroll();
+    }
     await _hydrateProposalCards();
     if (!mounted) return;
     _startProactivePolling();
@@ -274,6 +404,11 @@ class _MatchChatPageState extends State<MatchChatPage> {
   }
 
   Future<void> _initializeAiRoom(String userId) async {
+    final jumpAfterLoad =
+        _messages.isEmpty ||
+        !_scrollController.hasClients ||
+        _scrollController.offset < 120;
+    final restoreScroll = preserveChatScroll(_scrollController, reverse: true);
     final json = await _ayueV3Service.getAiRoomMessages(
       userId: userId,
       aiRoomId: widget.aiRoomId!,
@@ -298,16 +433,16 @@ class _MatchChatPageState extends State<MatchChatPage> {
       );
     }
     setState(() {
+      markRoomSynced();
       _currentRoomTitle = (room['title']?.toString().trim().isNotEmpty == true)
           ? room['title']!.toString()
           : '新對話';
-      _messages
-        ..clear()
-        ..addAll(
-          (rawMessages is List ? rawMessages : const [])
-              .whereType<Map<String, dynamic>>()
-              .map((message) => _entryFromMessage(message, userId)),
-        );
+      _replaceRecentHistory(
+        (rawMessages is List ? rawMessages : const [])
+            .whereType<Map<String, dynamic>>()
+            .map((message) => _entryFromMessage(message, userId)),
+        hasMore: json['has_more'] == true,
+      );
       _hasMoreHistory = json['has_more'] == true;
       _oldestMessageTimestamp = _messages.isEmpty
           ? null
@@ -320,8 +455,12 @@ class _MatchChatPageState extends State<MatchChatPage> {
       _isInitializing = false;
     });
     unawaited(_loadMentionContacts(userId));
-    await _loadAiRooms();
-    _jumpToBottom();
+    unawaited(_loadAiRooms());
+    if (jumpAfterLoad) {
+      _jumpToBottom();
+    } else {
+      restoreScroll();
+    }
     // Matchmaking and proactive care remain legacy-room features. Assessment
     // state is room-scoped and is restored above for the room that started it.
   }
@@ -345,6 +484,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
     String? choiceId,
     String? choiceAction,
   }) async {
+    if (!roomActionsEnabled) return;
     final userId = _userId;
     final text = (overrideText ?? _messageController.text).trim();
     final isChoiceAction =
@@ -425,6 +565,9 @@ class _MatchChatPageState extends State<MatchChatPage> {
       if (!mounted) return;
       _clearProgress();
       _applyFinalState(response);
+      if (response.calendarStateChanged) {
+        AppSession.instance.calendarRevision.value++;
+      }
       if (response.choiceResolution != null) {
         _applyChoiceProjection(response.choiceResolution!);
       }
@@ -1532,6 +1675,15 @@ class _MatchChatPageState extends State<MatchChatPage> {
     if (confirmed != true) return;
     try {
       await _ayueV3Service.deleteAiRoom(roomId: roomId, userId: userId);
+      if (roomId == widget.aiRoomId) {
+        await forgetRoomCache();
+      } else {
+        await AppCache.instance.remove(userId, 'messages', 'public:$roomId');
+      }
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getString('last_ai_room_$userId') == roomId) {
+        await prefs.remove('last_ai_room_$userId');
+      }
       await _loadAiRooms();
       // If the deleted room was the active one, fall back to the legacy room.
       if (roomId == widget.aiRoomId && mounted) {
@@ -1644,16 +1796,18 @@ class _MatchChatPageState extends State<MatchChatPage> {
     final userId = _userId;
     final conversationId = _notificationConversationId;
     if (userId == null || conversationId == null) return;
-    await PushNotificationService.instance.clearActiveChat(
-      surface: NotificationSurface.publicAyue,
-      conversationId: conversationId,
+    unawaited(
+      PushNotificationService.instance.clearActiveChat(
+        surface: NotificationSurface.publicAyue,
+        conversationId: conversationId,
+      ),
     );
     if (!mounted) return;
     await Navigator.push<void>(
       context,
       _dreamRoute<void>(AyueCalendarPage(userId: userId)),
     );
-    if (mounted) await _activatePublicAyue(userId);
+    if (mounted) unawaited(_activatePublicAyue(userId));
   }
 
   @override
@@ -1720,11 +1874,8 @@ class _MatchChatPageState extends State<MatchChatPage> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           Flexible(
-                            child: Text(
-                              _currentHeaderTitle,
-                              style: Theme.of(context).textTheme.titleMedium,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            child: AdaptiveChatTitle(
+                              title: _currentHeaderTitle,
                             ),
                           ),
                           const SizedBox(width: 6),
@@ -1740,16 +1891,17 @@ class _MatchChatPageState extends State<MatchChatPage> {
                     ),
                   ),
                 ),
-                IconButton(
-                  tooltip: '阿月行事曆',
-                  icon: const Icon(Icons.calendar_month_outlined),
-                  onPressed: _userId == null ? null : _openAyueCalendar,
-                ),
                 OtterActionMenu(
-                  tooltip: '找阿月通知選項',
+                  tooltip: '找阿月選項',
                   icon: Icons.more_vert_rounded,
                   iconColor: DreamyColors.textSubColor(context),
                   actions: [
+                    OtterActionMenuAction(
+                      value: 'calendar',
+                      label: '阿月行事曆',
+                      icon: Icons.calendar_month_outlined,
+                      onTap: () => unawaited(_openAyueCalendar()),
+                    ),
                     OtterActionMenuAction(
                       value: 'notifications',
                       label: _notificationsEnabled ? '關閉通知' : '開啟通知',
@@ -1866,7 +2018,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
   }
 
   Widget _buildInputArea() {
-    final disabled = _isInitializing || _userId == null;
+    final disabled = _isInitializing || _userId == null || !roomActionsEnabled;
     final isDrift = DreamyColors.isEtherealDrift(context);
     final double radius = isDrift ? 20.0 : 28.0;
     return CustomPaint(
@@ -1927,6 +2079,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
                   ),
                 if (_selectedMentionIds.isNotEmpty) const SizedBox(height: 6),
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     if (_mentionContacts.isNotEmpty) ...[
                       IconButton(
@@ -1939,14 +2092,11 @@ class _MatchChatPageState extends State<MatchChatPage> {
                       const SizedBox(width: 2),
                     ],
                     Expanded(
-                      child: SystemInputField(
+                      child: ChatComposerInput(
                         controller: _messageController,
                         enabled:
                             !disabled &&
                             (!_isSending || _processingChoiceId != null),
-                        minLines: 1,
-                        maxLines: 5,
-                        textInputAction: TextInputAction.send,
                         onSubmitted: (_) => _sendMessage(),
                         hint: '說一點最近的你...',
                         fontSize: isDrift ? 15 : 16,
@@ -2164,6 +2314,7 @@ class _MatchChatPageState extends State<MatchChatPage> {
 }
 
 class _ChatEntry {
+  final String id;
   final String text;
   final bool isMe;
   final bool isMediatorCard;
@@ -2171,6 +2322,7 @@ class _ChatEntry {
   final double timestamp;
 
   const _ChatEntry({
+    this.id = '',
     required this.text,
     required this.isMe,
     this.isMediatorCard = false,

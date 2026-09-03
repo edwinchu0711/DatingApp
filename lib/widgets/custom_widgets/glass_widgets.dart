@@ -480,6 +480,7 @@ class SystemInputField extends StatelessWidget {
   final bool enabled;
   final ValueChanged<String>? onSubmitted;
   final TextInputAction? textInputAction;
+  final TextInputType? keyboardType;
   final FocusNode? focusNode;
   final VoidCallback? onTap;
   final double? fontSize;
@@ -499,6 +500,7 @@ class SystemInputField extends StatelessWidget {
     this.enabled = true,
     this.onSubmitted,
     this.textInputAction,
+    this.keyboardType,
     this.focusNode,
     this.onTap,
     this.fontSize,
@@ -520,6 +522,7 @@ class SystemInputField extends StatelessWidget {
       maxLines: maxLines,
       maxLength: maxLength,
       textInputAction: textInputAction,
+      keyboardType: keyboardType,
       onSubmitted: onSubmitted,
       cursorColor: DreamyColors.textPrimaryColor(context),
       style: TextStyle(

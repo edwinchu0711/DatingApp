@@ -405,6 +405,7 @@ class AppTheme {
     }
 
     return ThemeData(
+      fontFamilyFallback: const ['NotoSansTC'],
       useMaterial3: true,
       fontFamily: isDrift
           ? GoogleFonts.plusJakartaSans().fontFamily

@@ -1,3 +1,4 @@
+import 'image_cache_repository.dart';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -29,8 +30,8 @@ class ChatImageCacheService {
   final Future<List<int>> Function(String fileId)? _downloader;
 
   ChatImageCacheService({Directory? cacheDir, downloader})
-      : _cacheDir = cacheDir,
-        _downloader = downloader;
+    : _cacheDir = cacheDir,
+      _downloader = downloader;
 
   /// Clears the process-wide memory caches. Intended for tests.
   @visibleForTesting
@@ -41,7 +42,8 @@ class ChatImageCacheService {
   }
 
   Future<Directory> _ensureCacheDir() async {
-    final dir = _cacheDir ??
+    final dir =
+        _cacheDir ??
         Directory(
           '${(await getApplicationSupportDirectory()).path}/chat_image_cache',
         );
@@ -61,7 +63,11 @@ class ChatImageCacheService {
     String bucketId = AppwriteConfig.chatAttachmentsBucketId,
   }) {
     final size = _sizeCache[_cacheKey(bucketId, fileId)];
-    if (size == null || size.width <= 0 || size.height <= 0) return null;
+    if (size == null || size.width <= 0 || size.height <= 0) {
+      return ImageCacheRepository.instance.aspectRatio(
+        ImageCacheRepository.instance.resource(fileId, bucket: bucketId),
+      );
+    }
     return size.width / size.height;
   }
 
@@ -77,6 +83,11 @@ class ChatImageCacheService {
     String fileId, {
     String bucketId = AppwriteConfig.chatAttachmentsBucketId,
   }) async {
+    if (_cacheDir == null && _downloader == null) {
+      return ImageCacheRepository.instance.load(
+        ImageCacheRepository.instance.resource(fileId, bucket: bucketId),
+      );
+    }
     final key = _cacheKey(bucketId, fileId);
     final inMemory = _memoryCache[key];
     if (inMemory != null) return inMemory;
@@ -157,10 +168,9 @@ class ChatImageCacheService {
   }) async {
     final bytes = _downloader != null
         ? await _downloader(fileId)
-        : await Storage(AppwriteConfig.getClient()).getFileView(
-            bucketId: bucketId,
-            fileId: fileId,
-          );
+        : await Storage(
+            AppwriteConfig.getClient(),
+          ).getFileView(bucketId: bucketId, fileId: fileId);
     if (!kIsWeb) {
       try {
         final dir = await _ensureCacheDir();
@@ -170,9 +180,7 @@ class ChatImageCacheService {
         // Cache write failures are non-fatal; the bytes are still returned.
       }
     }
-    _memoryCache[key] = bytes is Uint8List
-        ? bytes
-        : Uint8List.fromList(bytes);
+    _memoryCache[key] = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
     return bytes;
   }
 

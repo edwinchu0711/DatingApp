@@ -1,3 +1,7 @@
+import '../widgets/cached_app_image.dart';
+import '../widgets/chat_composer_input.dart';
+import '../services/app_session.dart';
+import '../services/cache/room_cache_mixin.dart';
 import 'dart:async';
 import 'dart:ui';
 
@@ -6,7 +10,6 @@ import 'package:appwrite/appwrite.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
-import '../services/auth_service.dart';
 import '../services/chat_image_cache.dart';
 import '../services/chat_list_cache.dart';
 import '../services/chat_service.dart';
@@ -116,9 +119,9 @@ class ChatRoomPage extends StatefulWidget {
   State<ChatRoomPage> createState() => _ChatRoomPageState();
 }
 
-class _ChatRoomPageState extends State<ChatRoomPage> {
+class _ChatRoomPageState extends State<ChatRoomPage>
+    with RoomCacheMixin<ChatRoomPage> {
   final ChatService _chatService = ChatService();
-  final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
   final TextEditingController _messageController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
@@ -135,7 +138,6 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   bool _isUpdatingNotifications = false;
   bool _showImagePicker = false;
   RealtimeSubscription? _realtimeSubscription;
-  Future<List<int>>? _otherAvatarFuture;
   ChatMessage? _receiverCardTarget;
   final ReceiverInterventionTracker _receiverInterventions =
       ReceiverInterventionTracker();
@@ -174,18 +176,63 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     super.initState();
     unawaited(_activatePairChat());
     unawaited(_loadNotificationPreference());
-    if (widget.otherUserPhotoId != null &&
-        widget.otherUserPhotoId!.isNotEmpty) {
-      _otherAvatarFuture = _authService.getProfilePhotoBytes(
-        widget.otherUserPhotoId!,
-      );
-    }
     _hasMediatorUnread = widget.mediatorUnreadCount > 0;
     _scrollController.addListener(_onScrollChanged);
-    _loadMessages();
+    _openCachedConversation();
     _loadRiskState();
     _startPolling();
     _startMediatorUnreadPolling();
+  }
+
+  @override
+  Map<String, dynamic>? exportRoomSnapshot() => _isLoading
+      ? null
+      : {
+          'messages': _messages.reversed
+              .where((m) => !m.isPending && !m.isFailed)
+              .map(
+                (m) => <String, dynamic>{
+                  'message_id': m.id,
+                  'sender_id': m.senderId,
+                  'room_id': m.roomId,
+                  'content': m.content,
+                  'timestamp': m.timestamp.millisecondsSinceEpoch / 1000,
+                  'message_type': m.messageType,
+                  'metadata': m.metadata,
+                  'risk_level': m.riskLevel,
+                },
+              )
+              .toList(),
+        };
+  @override
+  void applyRoomSnapshot(Map<String, dynamic> snapshot) {
+    _messages = (snapshot['messages'] as List? ?? [])
+        .whereType<Map>()
+        .map(
+          (m) => ChatMessage.fromApiJson(
+            Map<String, dynamic>.from(m),
+            currentUserId: widget.currentUserId,
+            contactId: widget.otherUserId,
+          ),
+        )
+        .toList()
+        .reversed
+        .toList();
+    _isLoading = false;
+    // Seed safety history without replaying a cached intervention.
+    _receiverInterventions.ingest(_messages, otherUserId: widget.otherUserId);
+  }
+
+  @override
+  Future<void> refreshCachedRoom() => _loadMessages();
+  Future<void> _openCachedConversation() async {
+    await bindRoomCache(widget.currentUserId, 'pair:$_conversationId');
+    if (!mounted) return;
+    if (AppSession.instance.readOnly) {
+      setState(() => _isLoading = false);
+      return;
+    }
+    await _loadMessages();
   }
 
   String get _conversationId =>
@@ -463,7 +510,11 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     }
   }
 
+  bool _historyInFlight = false;
   Future<void> _loadMessages() async {
+    if (_historyInFlight || AppSession.instance.readOnly) return;
+    _historyInFlight = true;
+    final restoreScroll = preserveChatScroll(_scrollController, reverse: true);
     try {
       final messages = await _chatService.getMessages(
         currentUserId: widget.currentUserId,
@@ -480,13 +531,11 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           ),
         );
       }
+      setState(markRoomSynced);
       final reconciled = reconcileChatMessages(_messages, messages);
       final changed = _isLoading || !_sameMessages(_messages, reconciled);
       if (!changed) return;
-      if (_isLoading) {
-        await _prefetchRemoteImages(reconciled);
-        if (!mounted) return;
-      }
+      unawaited(_prefetchRemoteImages(reconciled));
       setState(() {
         _messages = reconciled;
         _isLoading = false;
@@ -501,10 +550,13 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           });
         }
       }
+      restoreScroll();
       _scrollToBottomIfNear();
     } catch (e) {
       debugPrint('Error loading messages: $e');
       if (mounted) setState(() => _isLoading = false);
+    } finally {
+      _historyInFlight = false;
     }
   }
 
@@ -564,7 +616,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   }
 
   Future<void> _sendMessage() async {
-    if (_senderCooldown.isCooling) return;
+    if (!roomActionsEnabled || _senderCooldown.isCooling) return;
     final text = _messageController.text.trim();
     if (text.isEmpty) return;
     _messageController.clear();
@@ -736,7 +788,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   }
 
   void _toggleImagePicker() {
-    if (_isSendingImage) return;
+    if (!roomActionsEnabled || _isSendingImage) return;
     if (!_showImagePicker) {
       FocusScope.of(context).unfocus();
     }
@@ -753,7 +805,9 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   }
 
   Future<void> _uploadAndSendImage(XFile picked) async {
-    if (_isSendingImage || _senderCooldown.isCooling) return;
+    if (!roomActionsEnabled || _isSendingImage || _senderCooldown.isCooling) {
+      return;
+    }
     setState(() => _isSendingImage = true);
     ChatMessage? localMsg;
     try {
@@ -1364,29 +1418,17 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   }
 
   Widget _buildAvatar(double size) {
-    if (_otherAvatarFuture == null) {
+    if (widget.otherUserPhotoId == null || widget.otherUserPhotoId!.isEmpty) {
       return GlowAvatar(
         size: size,
         fallbackIcon: Icons.person,
         useOtterMascot: true,
       );
     }
-    return FutureBuilder<List<int>>(
-      future: _otherAvatarFuture,
-      builder: (context, snapshot) {
-        if (snapshot.hasData) {
-          return GlowAvatar(
-            size: size,
-            image: MemoryImage(Uint8List.fromList(snapshot.data!)),
-            useOtterMascot: true,
-          );
-        }
-        return GlowAvatar(
-          size: size,
-          fallbackIcon: Icons.person,
-          useOtterMascot: true,
-        );
-      },
+    return GlowAvatar(
+      size: size,
+      image: AppImageProvider(widget.otherUserPhotoId!),
+      useOtterMascot: true,
     );
   }
 
@@ -1589,6 +1631,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                             ),
                           ),
                         Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
                             IconButton(
                               tooltip: '傳送圖片',
@@ -1607,10 +1650,10 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                             ),
                             const SizedBox(width: 4),
                             Expanded(
-                              child: SystemInputField(
+                              child: ChatComposerInput(
                                 controller: _messageController,
                                 focusNode: _messageFocusNode,
-                                enabled: !cooling,
+                                enabled: roomActionsEnabled && !cooling,
                                 onTap: () {
                                   if (_showImagePicker) {
                                     setState(() {
@@ -1618,9 +1661,6 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                                     });
                                   }
                                 },
-                                minLines: 1,
-                                maxLines: 5,
-                                textInputAction: TextInputAction.send,
                                 onSubmitted: (_) => _sendMessage(),
                                 hint: cooling ? '冷卻中…' : '傳一點真實的你...',
                                 fontSize: isDrift ? 15 : 16,
@@ -1639,7 +1679,9 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                             ),
                             const SizedBox(width: 8),
                             GlowButton(
-                              onPressed: cooling ? null : _sendMessage,
+                              onPressed: !roomActionsEnabled || cooling
+                                  ? null
+                                  : _sendMessage,
                               height: isDrift ? 38 : 48,
                               radius: isDrift ? 18 : 24,
                               padding: EdgeInsets.symmetric(

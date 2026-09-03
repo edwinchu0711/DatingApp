@@ -1,3 +1,4 @@
+import '../cached_app_image.dart';
 import 'dart:io' show File;
 import 'dart:math' as math;
 
@@ -63,7 +64,19 @@ class GlowAvatar extends StatelessWidget {
     final content =
         child ??
         (image != null
-            ? Image(image: image!, fit: BoxFit.cover, width: size, height: size)
+            ? Image(
+                image: image!,
+                fit: BoxFit.cover,
+                width: size,
+                height: size,
+                gaplessPlayback: true,
+                errorBuilder: (_, _, _) => Image.asset(
+                  kDefaultUserAvatarAsset,
+                  width: size,
+                  height: size,
+                  fit: BoxFit.cover,
+                ),
+              )
             : isDefaultUser
             ? Image.asset(
                 kDefaultUserAvatarAsset,
@@ -193,7 +206,7 @@ class ProfilePhoto extends StatelessWidget {
     if (imageFile != null) {
       child = Image.file(imageFile!, fit: BoxFit.cover);
     } else if (imageUrl != null && imageUrl!.isNotEmpty) {
-      child = Image.network(imageUrl!, fit: BoxFit.cover);
+      child = CachedAppImage(id: imageUrl!, url: true, fit: BoxFit.cover);
     } else {
       child = Icon(
         Icons.person,
