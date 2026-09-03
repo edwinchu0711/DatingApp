@@ -14,19 +14,33 @@ import '../widgets/custom_widgets/dreamy_colors.dart';
 /// Can be embedded inline in a chat screen or shown via bottom sheet.
 ///
 /// On web, photo_manager has no implementation, so the picker falls back to
-/// the browser file picker ([ImagePicker]) — one image at a time.
+/// the browser file picker ([ImagePicker]); pickMany preserves post multi-select.
 class ChatImagePickerSheet extends StatefulWidget {
   final ValueChanged<XFile>? onImagePicked;
   final VoidCallback? onClose;
+  final int maxSelection;
+  final ValueChanged<List<XFile>>? onImagesPicked;
+  final String actionLabel;
 
   const ChatImagePickerSheet({
     super.key,
     this.onImagePicked,
     this.onClose,
+    this.maxSelection = 1,
+    this.onImagesPicked,
+    this.actionLabel = '點選照片傳送',
   });
 
   /// Returns the picked image (already converted to JPEG), or null on cancel.
-  static Future<XFile?> pick(BuildContext context) {
+  static Future<XFile?> pick(BuildContext context) async {
+    if (kIsWeb) {
+      return ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 90,
+      );
+    }
     return showModalBottomSheet<XFile>(
       context: context,
       backgroundColor: DreamyColors.surface(context),
@@ -37,6 +51,41 @@ class ChatImagePickerSheet extends StatefulWidget {
       ),
       builder: (_) => const ChatImagePickerSheet(),
     );
+  }
+
+  static Future<List<XFile>> pickMany(
+    BuildContext context, {
+    int maxImages = 5,
+  }) async {
+    if (maxImages <= 0) return [];
+    if (kIsWeb) {
+      if (maxImages == 1) {
+        final file = await ImagePicker().pickImage(
+          source: ImageSource.gallery,
+          maxWidth: 1600,
+          maxHeight: 1600,
+          imageQuality: 90,
+        );
+        return file == null ? [] : [file];
+      }
+      final files = await ImagePicker().pickMultiImage(
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 90,
+        limit: maxImages,
+      );
+      return files.take(maxImages).toList();
+    }
+    return await showModalBottomSheet<List<XFile>>(
+          context: context,
+          isScrollControlled: true,
+          builder: (sheetContext) => ChatImagePickerSheet(
+            maxSelection: maxImages,
+            actionLabel: '選取照片後確認',
+            onImagesPicked: (files) => Navigator.pop(sheetContext, files),
+          ),
+        ) ??
+        [];
   }
 
   @override
@@ -50,6 +99,12 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
   List<AssetEntity> _assets = [];
   bool _isLoadingAssets = true;
   bool _hasPhotoPermission = false;
+  final Map<String, XFile> _selected = {};
+  int _albumGeneration = 0;
+  int _page = 0;
+  bool _hasMore = true;
+  bool _loadingMore = false;
+  bool _picking = false;
 
   @override
   void initState() {
@@ -131,7 +186,17 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
     if (!mounted) return;
     setState(() => _isLoadingAssets = true);
     try {
+      final generation = ++_albumGeneration;
       final ps = await PhotoManager.requestPermissionExtend();
+      if (!ps.hasAccess) {
+        if (mounted) {
+          setState(() {
+            _hasPhotoPermission = false;
+            _isLoadingAssets = false;
+          });
+        }
+        return;
+      }
       final albums = await PhotoManager.getAssetPathList(
         type: RequestType.image,
         hasAll: true,
@@ -163,8 +228,10 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
       final assets = await firstAlbum.getAssetListPaged(page: 0, size: 150);
       assets.sort((a, b) => b.createDateTime.compareTo(a.createDateTime));
 
-      if (!mounted) return;
+      if (!mounted || generation != _albumGeneration) return;
       setState(() {
+        _page = 0;
+        _hasMore = assets.length == 150;
         _hasPhotoPermission = true;
         _albums = albums;
         _selectedAlbum = firstAlbum;
@@ -183,6 +250,7 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
   }
 
   Future<void> _switchAlbum(AssetPathEntity album) async {
+    final generation = ++_albumGeneration;
     setState(() {
       _selectedAlbum = album;
       _isLoadingAssets = true;
@@ -192,11 +260,32 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
       assets.sort((a, b) => b.createDateTime.compareTo(a.createDateTime));
       if (!mounted) return;
       setState(() {
+        if (generation != _albumGeneration) return;
+        _page = 0;
+        _hasMore = assets.length == 150;
         _assets = assets;
         _isLoadingAssets = false;
       });
     } catch (_) {
       if (mounted) setState(() => _isLoadingAssets = false);
+    }
+  }
+
+  Future<void> _loadMore() async {
+    final album = _selectedAlbum;
+    if (album == null || !_hasMore || _loadingMore || _isLoadingAssets) return;
+    final generation = _albumGeneration;
+    _loadingMore = true;
+    try {
+      final next = await album.getAssetListPaged(page: _page + 1, size: 150);
+      if (!mounted || generation != _albumGeneration) return;
+      setState(() {
+        _page++;
+        _hasMore = next.length == 150;
+        _assets.addAll(next);
+      });
+    } finally {
+      _loadingMore = false;
     }
   }
 
@@ -223,48 +312,44 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
     } catch (e) {
       debugPrint('Chat image HEIC conversion error: $e');
     }
+    if (isHeic) throw StateError('無法轉換此照片格式');
     return file;
   }
 
   Future<void> _pickAsset(AssetEntity entity) async {
+    if (_picking) return;
+    if (_selected.containsKey(entity.id)) {
+      setState(() => _selected.remove(entity.id));
+      return;
+    }
+    if (_selected.length >= widget.maxSelection) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('最多選擇 ${widget.maxSelection} 張照片')),
+      );
+      return;
+    }
+    _picking = true;
     try {
       final rawFile = await entity.file ?? await entity.originFile;
-      if (rawFile == null) {
-        if (mounted) {
-          if (widget.onClose != null) {
-            widget.onClose!();
-          } else {
-            Navigator.pop(context);
-          }
-        }
-        return;
-      }
+      if (rawFile == null) throw StateError('無法讀取照片，請先下載原始照片');
       final file = await _ensureJpgFormat(rawFile);
-      final path = file.path;
-      final rawName =
-          entity.title ??
-          (path.contains('/') ? path.split('/').last : 'photo.jpg');
-      final name = rawName.replaceAll(
-        RegExp(r'\.heic$', caseSensitive: false),
-        '.jpg',
-      );
-      if (mounted) {
-        final xfile = XFile(path, name: name.isNotEmpty ? name : 'photo.jpg');
-        if (widget.onImagePicked != null) {
-          widget.onImagePicked!(xfile);
-        } else {
-          Navigator.pop(context, xfile);
-        }
+      final picked = XFile(file.path, name: file.uri.pathSegments.last);
+      if (!mounted) return;
+      if (widget.onImagesPicked != null) {
+        setState(() => _selected[entity.id] = picked);
+      } else if (widget.onImagePicked != null) {
+        widget.onImagePicked!(picked);
+      } else {
+        Navigator.pop(context, picked);
       }
-    } catch (e) {
-      debugPrint('Chat image pick failed: $e');
+    } catch (_) {
       if (mounted) {
-        if (widget.onClose != null) {
-          widget.onClose!();
-        } else {
-          Navigator.pop(context);
-        }
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('無法讀取這張照片，請換一張或稍後重試')));
       }
+    } finally {
+      _picking = false;
     }
   }
 
@@ -419,7 +504,7 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
     return SafeArea(
       top: false,
       child: SizedBox(
-        height: 280,
+        height: widget.onImagesPicked == null ? 280 : 340,
         child: Column(
           children: [
             const SizedBox(height: 10),
@@ -469,7 +554,7 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
                   Row(
                     children: [
                       Text(
-                        '點選照片傳送',
+                        widget.actionLabel,
                         style: TextStyle(
                           color: DreamyColors.textSubColor(context),
                           fontSize: 12.5,
@@ -482,7 +567,10 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
                           color: DreamyColors.textSubColor(context),
                           visualDensity: VisualDensity.compact,
                           padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                          constraints: const BoxConstraints(
+                            minWidth: 28,
+                            minHeight: 28,
+                          ),
                           onPressed: widget.onClose,
                         ),
                       ],
@@ -496,8 +584,24 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
               color: DreamyColors.border(context).withValues(alpha: 0.5),
             ),
             Expanded(
-              child: _buildPhotoGrid(context),
+              child: NotificationListener<ScrollNotification>(
+                onNotification: (notice) {
+                  if (notice.metrics.extentAfter < 200) _loadMore();
+                  return false;
+                },
+                child: _buildPhotoGrid(context),
+              ),
             ),
+            if (widget.onImagesPicked != null)
+              TextButton(
+                onPressed: _selected.isEmpty
+                    ? null
+                    : () {
+                        widget.onImagesPicked!(_selected.values.toList());
+                        if (mounted) setState(_selected.clear);
+                      },
+                child: Text('加入 ${_selected.length} 張照片'),
+              ),
           ],
         ),
       ),
@@ -562,13 +666,24 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
           onTap: () => _pickAsset(asset),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(8),
-            child: Image(
-              image: AssetEntityImageProvider(
-                asset,
-                isOriginal: false,
-                thumbnailSize: const ThumbnailSize.square(350),
-              ),
-              fit: BoxFit.cover,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Image(
+                  image: AssetEntityImageProvider(
+                    asset,
+                    isOriginal: false,
+                    thumbnailSize: const ThumbnailSize.square(350),
+                  ),
+                  fit: BoxFit.cover,
+                ),
+                if (_selected.containsKey(asset.id))
+                  const Positioned(
+                    top: 4,
+                    right: 4,
+                    child: Icon(Icons.check_circle, color: Colors.white),
+                  ),
+              ],
             ),
           ),
         );

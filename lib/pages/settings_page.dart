@@ -1,9 +1,11 @@
+import '../services/appwrite_config.dart';
+import '../widgets/cached_app_image.dart';
+import '../widgets/avatar_image_picker.dart';
 import 'dart:io';
 
 import 'package:appwrite/models.dart' as models;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import '../models/post_model.dart';
@@ -425,19 +427,11 @@ class _SettingsPageState extends State<SettingsPage> {
                       color: Colors.white,
                     ),
                   )
-                : FutureBuilder<List<int>>(
-                    future: _authService.getProfilePhotoBytes(photoId),
-                    builder: (context, snapshot) {
-                      if (snapshot.hasData) {
-                        return Image.memory(
-                          Uint8List.fromList(snapshot.data!),
-                          fit: BoxFit.cover,
-                          width: double.infinity,
-                          height: double.infinity,
-                        );
-                      }
-                      return Container(color: DreamyColors.surface2(context));
-                    },
+                : CachedAppImage(
+                    id: photoId,
+                    fit: BoxFit.cover,
+                    width: double.infinity,
+                    height: double.infinity,
                   ),
           ),
           // Top scrim for status bar readability.
@@ -738,34 +732,15 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _buildPostTile(BuildContext context, PostModel post) {
     return GestureDetector(
       onTap: () => _openPostDetail(post),
-      child: FutureBuilder<List<int>>(
-        future: _postService.getImageBytes(post.imageIds.first),
-        builder: (ctx, snap) {
-          if (snap.hasData) {
-            return ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Image.memory(
-                Uint8List.fromList(snap.data!),
-                fit: BoxFit.cover,
-                width: double.infinity,
-                height: double.infinity,
-              ),
-            );
-          }
-          return Container(
-            decoration: BoxDecoration(
-              color: DreamyColors.surface2(context),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: const Center(
-              child: SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-            ),
-          );
-        },
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: CachedAppImage(
+          id: post.imageIds.first,
+          bucket: AppwriteConfig.postsBucketId,
+          fit: BoxFit.cover,
+          width: double.infinity,
+          height: double.infinity,
+        ),
       ),
     );
   }
@@ -1092,22 +1067,10 @@ class _SettingsPageState extends State<SettingsPage> {
         useOtterMascot: false,
       );
     }
-    return FutureBuilder<List<int>>(
-      future: _authService.getProfilePhotoBytes(photoId),
-      builder: (context, snapshot) {
-        if (snapshot.hasData) {
-          return GlowAvatar(
-            size: 92,
-            image: MemoryImage(Uint8List.fromList(snapshot.data!)),
-            useOtterMascot: false,
-          );
-        }
-        return const GlowAvatar(
-          size: 92,
-          fallbackIcon: Icons.person,
-          useOtterMascot: false,
-        );
-      },
+    return GlowAvatar(
+      size: 92,
+      image: AppImageProvider(photoId),
+      useOtterMascot: false,
     );
   }
 
@@ -1155,7 +1118,6 @@ class ProfileEditPage extends StatefulWidget {
 class _ProfileEditPageState extends State<ProfileEditPage> {
   final AuthService _authService = AuthService();
   final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
-  final ImagePicker _picker = ImagePicker();
   bool _isLoading = false;
   bool _isLoadingLocation = true;
   bool _locationLoaded = false;
@@ -1224,12 +1186,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   }
 
   Future<void> _pickImage() async {
-    final pickedFile = await _picker.pickImage(
-      source: ImageSource.gallery,
-      maxWidth: 800,
-      maxHeight: 800,
-      imageQuality: 85,
-    );
+    final pickedFile = await pickAvatarImage(context);
 
     if (pickedFile != null && mounted) {
       if (kIsWeb) {
@@ -1424,22 +1381,10 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
         useOtterMascot: false,
       );
     }
-    return FutureBuilder<List<int>>(
-      future: _authService.getProfilePhotoBytes(photoId.toString()),
-      builder: (context, snapshot) {
-        if (snapshot.hasData) {
-          return GlowAvatar(
-            size: 124,
-            image: MemoryImage(Uint8List.fromList(snapshot.data!)),
-            useOtterMascot: false,
-          );
-        }
-        return const GlowAvatar(
-          size: 124,
-          fallbackIcon: Icons.person,
-          useOtterMascot: false,
-        );
-      },
+    return GlowAvatar(
+      size: 124,
+      image: AppImageProvider(photoId.toString()),
+      useOtterMascot: false,
     );
   }
 

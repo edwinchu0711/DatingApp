@@ -1,3 +1,5 @@
+import 'app_session.dart';
+import 'image_cache_repository.dart';
 import 'package:appwrite/appwrite.dart';
 import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
@@ -56,6 +58,7 @@ class PostService {
     List<String>? resumeUploadedIds,
     void Function(int uploaded, int total)? onProgress,
   }) async {
+    AppSession.instance.requireWrite();
     final uploadedIds = <String>[...(resumeUploadedIds ?? const [])];
     final startCount = uploadedIds.length;
     final total = images.length;
@@ -150,7 +153,11 @@ class PostService {
   }
 
   Future<void> deletePost({required PostModel post, required String userId}) async {
+    AppSession.instance.requireWrite();
     await _db.remove(post.id);
+    for (final id in post.imageIds) {
+      await ImageCacheRepository.instance.invalidate(ImageCacheRepository.instance.resource(id, bucket: AppwriteConfig.postsBucketId));
+    }
     for (final id in post.imageIds) {
       try {
         await _storage.deleteFile(id);
@@ -171,7 +178,10 @@ class PostService {
   }
 
   Future<List<int>> getImageBytes(String fileId) async {
-    return _storage.readBytes(fileId);
+    if (_storage is! _LivePostStorage) return _storage.readBytes(fileId);
+    return ImageCacheRepository.instance.load(
+      ImageCacheRepository.instance.resource(fileId, bucket: AppwriteConfig.postsBucketId),
+    );
   }
 }
 

@@ -1,3 +1,4 @@
+import 'app_session.dart';
 import 'dart:convert';
 
 import 'package:appwrite/appwrite.dart';
@@ -513,7 +514,7 @@ class ChatService {
   late final Realtime _realtime = Realtime(AppwriteConfig.getClient());
   final http.Client _client;
 
-  ChatService({http.Client? client}) : _client = client ?? http.Client();
+  ChatService({http.Client? client}) : _client = client ?? SessionHttpClient();
 
   static String get _baseUrl {
     if (configuredBaseUrl.isNotEmpty) {

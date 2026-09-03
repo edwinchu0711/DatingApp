@@ -1,3 +1,4 @@
+import 'app_session.dart';
 import 'dart:async';
 
 import 'package:appwrite/appwrite.dart';
@@ -414,7 +415,7 @@ class PushNotificationService extends ChangeNotifier
       otherUserId: otherUserId,
     );
     _presenceTimer?.cancel();
-    await _sendPresence();
+    unawaited(_sendPresence());
     if (_visible) {
       _presenceTimer = Timer.periodic(
         _presenceInterval,
@@ -433,7 +434,7 @@ class PushNotificationService extends ChangeNotifier
       return;
     }
     _activeContext = null;
-    await _sendPresence();
+    unawaited(_sendPresence());
   }
 
   void _startPresence() {
@@ -465,7 +466,15 @@ class PushNotificationService extends ChangeNotifier
     return _sessionId = runtimeValue;
   }
 
-  Future<void> _sendPresence() async {
+  Future<void> _presenceQueue = Future.value();
+  Future<void> _sendPresence() {
+    // Read context when the queue runs; a slow request cannot overwrite a newer
+    // local context after a quick calendar round trip.
+    _presenceQueue = _presenceQueue.then((_) => _reportPresence()).catchError((Object _) {});
+    return _presenceQueue;
+  }
+  Future<void> _reportPresence() async {
+    if (AppSession.instance.readOnly) return;
     final context = _activeContext;
     var userId = context?.userId ?? '';
     if (userId.isEmpty) {

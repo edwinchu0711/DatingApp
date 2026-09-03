@@ -1,9 +1,9 @@
-import 'dart:typed_data';
+import '../services/appwrite_config.dart';
+import '../widgets/cached_app_image.dart';
 
 import 'package:flutter/material.dart';
 
 import '../models/post_model.dart';
-import '../services/auth_service.dart';
 import '../services/post_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
@@ -41,44 +41,21 @@ class PostDetailPage extends StatefulWidget {
 
 class _PostDetailPageState extends State<PostDetailPage> {
   late final PostService _postService;
-  final AuthService _authService = AuthService();
   final PageController _pageController = PageController();
 
   int _currentPage = 0;
-  bool _isLoadingImages = true;
   bool _isDeleting = false;
-  List<Uint8List> _imageBytesList = [];
 
   @override
   void initState() {
     super.initState();
     _postService = widget.postService ?? PostService();
-    _loadImages();
   }
 
   @override
   void dispose() {
     _pageController.dispose();
     super.dispose();
-  }
-
-  Future<void> _loadImages() async {
-    try {
-      final results = await Future.wait(
-        widget.post.imageIds.map((id) => _postService.getImageBytes(id)),
-      );
-      if (!mounted) return;
-      setState(() {
-        _imageBytesList = results.map((b) => Uint8List.fromList(b)).toList();
-        _isLoadingImages = false;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _imageBytesList = [];
-        _isLoadingImages = false;
-      });
-    }
   }
 
   Future<void> _confirmDelete() async {
@@ -244,26 +221,13 @@ class _PostDetailPageState extends State<PostDetailPage> {
                   : null,
               child: post.userPhotoId == null
                   ? null
-                  : FutureBuilder<List<int>>(
-                      future: _authService.getProfilePhotoBytes(
-                        post.userPhotoId!,
+                  : CircleAvatar(
+                      radius: 18,
+                      backgroundImage: const AssetImage(
+                        GlowAvatar.kDefaultUserAvatarAsset,
                       ),
-                      builder: (ctx, snap) {
-                        if (snap.hasData) {
-                          return CircleAvatar(
-                            radius: 18,
-                            backgroundImage: MemoryImage(
-                              Uint8List.fromList(snap.data!),
-                            ),
-                          );
-                        }
-                        return const CircleAvatar(
-                          radius: 18,
-                          backgroundImage: AssetImage(
-                            'assets/images/NavBar 使用者主頁.webp',
-                          ),
-                        );
-                      },
+                      foregroundImage: AppImageProvider(post.userPhotoId!),
+                      onForegroundImageError: (_, _) {},
                     ),
             ),
           ),
@@ -318,45 +282,19 @@ class _PostDetailPageState extends State<PostDetailPage> {
           height: 380,
           child: Stack(
             children: [
-              if (_isLoadingImages)
-                Container(
-                  color: DreamyColors.surface2(context),
-                  child: const Center(
-                    child: CircularProgressIndicator(strokeWidth: 2),
+              PageView.builder(
+                controller: _pageController,
+                itemCount: imageCount,
+                onPageChanged: (i) => setState(() => _currentPage = i),
+                itemBuilder: (ctx, i) => _KeepAliveImagePage(
+                  child: CachedAppImage(
+                    id: widget.post.imageIds[i],
+                    bucket: AppwriteConfig.postsBucketId,
+                    width: double.infinity,
+                    height: double.infinity,
                   ),
-                )
-              else
-                PageView.builder(
-                  controller: _pageController,
-                  itemCount: imageCount,
-                  onPageChanged: (i) => setState(() => _currentPage = i),
-                  itemBuilder: (ctx, i) {
-                    if (i < _imageBytesList.length &&
-                        _imageBytesList[i].isNotEmpty) {
-                      return _KeepAliveImagePage(
-                        child: Image.memory(
-                          _imageBytesList[i],
-                          fit: BoxFit.cover,
-                          width: double.infinity,
-                          height: double.infinity,
-                          gaplessPlayback: true,
-                        ),
-                      );
-                    }
-                    return _KeepAliveImagePage(
-                      child: Container(
-                        color: DreamyColors.surface2(context),
-                        child: Icon(
-                          Icons.broken_image_outlined,
-                          size: 48,
-                          color: DreamyColors.textPrimaryColor(
-                            context,
-                          ).withValues(alpha: 0.4),
-                        ),
-                      ),
-                    );
-                  },
                 ),
+              ),
               if (imageCount > 1)
                 Positioned(
                   top: 12,

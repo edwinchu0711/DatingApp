@@ -1,3 +1,6 @@
+import '../widgets/chat_composer_input.dart';
+import '../services/app_session.dart';
+import '../services/cache/room_cache_mixin.dart';
 import 'dart:async';
 import 'dart:ui';
 
@@ -32,7 +35,8 @@ class MediatorPrivateChatPage extends StatefulWidget {
       _MediatorPrivateChatPageState();
 }
 
-class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
+class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
+    with RoomCacheMixin<MediatorPrivateChatPage> {
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
   final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
   final TextEditingController _messageController = TextEditingController();
@@ -59,7 +63,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
     super.initState();
     unawaited(_activatePrivateChat());
     unawaited(_loadNotificationPreference());
-    _loadMessages();
+    _openCachedConversation();
     _startPolling();
   }
 
@@ -115,6 +119,59 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
     }
   }
 
+  @override
+  Map<String, dynamic>? exportRoomSnapshot() => _isLoading || _isSending
+      ? null
+      : {
+          'messages': _messages
+              .where((m) => !m.isPending)
+              .map(
+                (m) => <String, dynamic>{
+                  'id': m.id,
+                  'timestamp': m.timestamp,
+                  'content': m.text,
+                  'is_me': m.isMe,
+                  'metadata': m.metadata,
+                  'media_uri': m.media?.uri.toString(),
+                },
+              )
+              .toList(),
+        };
+  @override
+  void applyRoomSnapshot(Map<String, dynamic> snapshot) {
+    _messages
+      ..clear()
+      ..addAll(
+        (snapshot['messages'] as List? ?? []).whereType<Map>().map(
+          (m) => _PrivateChatEntry(
+            text: m['content']?.toString() ?? '',
+            isMe: m['is_me'] == true,
+            metadata: Map<String, dynamic>.from(m['metadata'] as Map? ?? {}),
+            media: m['media_uri'] == null
+                ? null
+                : ChatMedia(uri: Uri.parse(m['media_uri'].toString())),
+          ),
+        ),
+      );
+    _isLoading = false;
+  }
+
+  @override
+  Future<void> refreshCachedRoom() => _loadMessages(silent: true);
+  Future<void> _openCachedConversation() async {
+    final restored = await bindRoomCache(
+      widget.currentUserId,
+      'private:${widget.otherUserId}',
+    );
+    if (mounted && restored) _scrollToEnd();
+    if (!mounted) return;
+    if (AppSession.instance.readOnly) {
+      setState(() => _isLoading = false);
+      return;
+    }
+    await _loadMessages(silent: restored);
+  }
+
   void _startPolling() {
     _pollingTimer = Timer.periodic(const Duration(seconds: 3), (_) {
       _loadMessages(silent: true);
@@ -129,12 +186,13 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
   }
 
   Future<void> _loadMessages({bool silent = false}) async {
+    if (AppSession.instance.readOnly || _isSending) return;
     try {
       final messages = await _matchmakingService.getMediatorPrivateMessages(
         userId: widget.currentUserId,
         otherId: widget.otherUserId,
       );
-      if (!mounted) return;
+      if (!mounted || _isSending) return;
       final push = PushNotificationService.instance;
       if (push.isExactChatActive(
         NotificationSurface.mediatorPrivate,
@@ -149,9 +207,12 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
         );
       }
 
+      setState(markRoomSynced);
       final newEntries = messages
           .map(
             (message) => _PrivateChatEntry(
+              id: message.id,
+              timestamp: message.timestamp,
               text: message.content,
               isMe: message.senderId == widget.currentUserId,
               media: message.media,
@@ -202,6 +263,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
     String? choiceId,
     String? choiceAction,
   ]) async {
+    if (!roomActionsEnabled) return;
     final text = (overrideText ?? _messageController.text).trim();
     final isChoiceAction =
         choiceId?.isNotEmpty == true && choiceAction?.isNotEmpty == true;
@@ -256,6 +318,9 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
         throw const AyueV3ApiException('阿月悄悄話連線中斷，請稍後再試。');
       }
       if (!mounted) return;
+      if (response.calendarStateChanged) {
+        AppSession.instance.calendarRevision.value++;
+      }
       if (response.choiceResolution != null) {
         _applyChoiceProjection(response.choiceResolution!);
       }
@@ -688,14 +753,14 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
           child: SafeArea(
             top: false,
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Expanded(
-                  child: SystemInputField(
+                  child: ChatComposerInput(
                     controller: _messageController,
-                    minLines: 1,
-                    maxLines: 5,
-                    enabled: !_isSending || _processingChoiceId != null,
-                    textInputAction: TextInputAction.send,
+                    enabled:
+                        roomActionsEnabled &&
+                        (!_isSending || _processingChoiceId != null),
                     onSubmitted: (_) => _sendMessage(),
                     hint: '問阿月關於這個人...',
                     fontSize: isDrift ? 15 : 16,
@@ -703,7 +768,9 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
                 ),
                 const SizedBox(width: 8),
                 GlowButton(
-                  onPressed: _isSending ? null : () => _sendMessage(),
+                  onPressed: !roomActionsEnabled || _isSending
+                      ? null
+                      : () => _sendMessage(),
                   height: isDrift ? 38 : 48,
                   radius: isDrift ? 18 : 24,
                   padding: EdgeInsets.symmetric(horizontal: isDrift ? 10 : 14),
@@ -745,6 +812,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage> {
 }
 
 class _PrivateChatEntry {
+  final String id;
+  final double timestamp;
   final String text;
   final bool isMe;
   final bool isPending;
@@ -752,6 +821,8 @@ class _PrivateChatEntry {
   final Map<String, dynamic> metadata;
 
   const _PrivateChatEntry({
+    this.id = '',
+    this.timestamp = 0,
     required this.text,
     required this.isMe,
     this.isPending = false,

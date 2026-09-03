@@ -1,10 +1,9 @@
-import 'dart:typed_data';
+import '../services/app_session.dart';
+import '../widgets/cached_app_image.dart';
 
 import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
-import '../services/appwrite_config.dart';
-import '../services/chat_image_cache.dart';
 import '../services/chat_list_cache.dart';
 import '../services/matchmaking_api_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
@@ -28,23 +27,12 @@ class ChatListPageState extends State<ChatListPage> {
   bool _isLoading = true;
   List<_ChatListContact> _contacts = [];
   String? _currentUserId;
-  final Map<String, Future<List<int>>> _avatarCache = {};
 
   /// Public refresh trigger so the parent tab bar can reload the list without
   /// recreating this page (which would re-show the loading spinner).
   void refreshFromParent() {
     if (_isLoading) return;
     _refreshFromNetwork();
-  }
-
-  Future<List<int>> _getAvatar(String photoId) {
-    return _avatarCache.putIfAbsent(
-      photoId,
-      () => ChatImageCacheService().getImageBytes(
-        photoId,
-        bucketId: AppwriteConfig.bucketId,
-      ),
-    );
   }
 
   @override
@@ -59,7 +47,7 @@ class ChatListPageState extends State<ChatListPage> {
   }
 
   Future<void> _showCachedList() async {
-    final userId = await _chatListCache.loadUserId();
+    final userId = AppSession.instance.userId;
     if (userId == null) return;
     final cached = await _chatListCache.load(userId);
     if (cached == null) return;
@@ -105,6 +93,7 @@ class ChatListPageState extends State<ChatListPage> {
           _isLoading = false;
         });
       }
+      if (!mounted || AppSession.instance.userId != currentUser.$id) return;
       await _chatListCache.save(
         currentUser.$id,
         items
@@ -646,24 +635,11 @@ class ChatListPageState extends State<ChatListPage> {
         height: size,
       );
     }
-    return FutureBuilder<List<int>>(
-      future: _getAvatar(photoId),
-      builder: (context, snapshot) {
-        if (snapshot.hasData) {
-          return Image.memory(
-            Uint8List.fromList(snapshot.data!),
-            fit: BoxFit.cover,
-            width: size,
-            height: size,
-          );
-        }
-        return Image.asset(
-          'assets/images/NavBar 使用者主頁.webp',
-          fit: BoxFit.cover,
-          width: size,
-          height: size,
-        );
-      },
+    return CachedAppImage(
+      id: photoId,
+      fit: BoxFit.cover,
+      width: size,
+      height: size,
     );
   }
 
@@ -691,22 +667,10 @@ class ChatListPageState extends State<ChatListPage> {
         useOtterMascot: true,
       );
     }
-    return FutureBuilder<List<int>>(
-      future: _getAvatar(photoId),
-      builder: (context, snapshot) {
-        if (snapshot.hasData) {
-          return GlowAvatar(
-            size: 56,
-            image: MemoryImage(Uint8List.fromList(snapshot.data!)),
-            useOtterMascot: true,
-          );
-        }
-        return const GlowAvatar(
-          size: 56,
-          fallbackIcon: Icons.person,
-          useOtterMascot: true,
-        );
-      },
+    return GlowAvatar(
+      size: 56,
+      image: AppImageProvider(photoId),
+      useOtterMascot: true,
     );
   }
 

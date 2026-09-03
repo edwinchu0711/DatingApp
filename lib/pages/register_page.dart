@@ -1,8 +1,8 @@
+import '../widgets/avatar_image_picker.dart';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../services/auth_service.dart';
 import '../services/matchmaking_api_service.dart';
@@ -52,7 +52,6 @@ class _RegisterPageState extends State<RegisterPage> {
 
   final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
-  final ImagePicker _picker = ImagePicker();
 
   String? _selectedGender;
   String? _selectedRegion;
@@ -62,12 +61,7 @@ class _RegisterPageState extends State<RegisterPage> {
   bool _obscurePassword = true;
 
   Future<void> _pickImage() async {
-    final pickedFile = await _picker.pickImage(
-      source: ImageSource.gallery,
-      maxWidth: 800,
-      maxHeight: 800,
-      imageQuality: 85,
-    );
+    final pickedFile = await pickAvatarImage(context);
 
     if (pickedFile == null) return;
     if (kIsWeb) {

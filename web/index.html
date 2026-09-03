@@ -87,8 +87,8 @@
     For more details:
     * https://docs.flutter.dev/platform-integration/web/initialization
   -->
-  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging-compat.js"></script>
+  <script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script defer src="https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging-compat.js"></script>
   <script>
     // FlutterFire's current Web getToken API cannot pass a custom service
     // worker registration. This bridge does so explicitly, which is required
@@ -243,6 +243,7 @@
       };
     })();
   </script>
+  <script src="cache_bridge.js"></script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

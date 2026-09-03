@@ -1,4 +1,5 @@
-import 'dart:typed_data';
+import 'cached_app_image.dart';
+import '../services/appwrite_config.dart';
 
 import 'package:flutter/material.dart';
 
@@ -163,8 +164,9 @@ class _PostDetailModalState extends State<_PostDetailModal> {
               widget.imageBytesList[i].isNotEmpty) {
             return ClipRRect(
               borderRadius: BorderRadius.circular(20),
-              child: Image.memory(
-                Uint8List.fromList(widget.imageBytesList[i]),
+              child: Image(
+                image: AppImageProvider(widget.post.imageIds[i], bucket: AppwriteConfig.postsBucketId),
+                gaplessPlayback: true,
                 fit: BoxFit.cover,
                 width: double.infinity,
                 height: double.infinity,

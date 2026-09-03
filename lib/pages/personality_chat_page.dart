@@ -1,3 +1,7 @@
+import '../services/cache/app_cache.dart';
+import '../widgets/chat_composer_input.dart';
+import '../services/app_session.dart';
+import '../services/cache/room_cache_mixin.dart';
 import 'dart:convert';
 import 'dart:ui';
 
@@ -25,7 +29,8 @@ class PersonalityChatPage extends StatefulWidget {
   State<PersonalityChatPage> createState() => _PersonalityChatPageState();
 }
 
-class _PersonalityChatPageState extends State<PersonalityChatPage> {
+class _PersonalityChatPageState extends State<PersonalityChatPage>
+    with RoomCacheMixin<PersonalityChatPage> {
   final AuthService _authService = AuthService();
   final MatchmakingApiService _apiService = MatchmakingApiService();
   final TextEditingController _controller = TextEditingController();
@@ -50,6 +55,38 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
     _initialize();
   }
 
+  @override
+  Map<String, dynamic>? exportRoomSnapshot() => _isLoading || _isSending
+      ? null
+      : {
+          'chat_state': _chatState,
+          'complete': _isComplete,
+          'interest': _interest,
+          'messages': _messages
+              .map((m) => <String, dynamic>{'text': m.text, 'isMe': m.isMe})
+              .toList(),
+        };
+  @override
+  void applyRoomSnapshot(Map<String, dynamic> snapshot) {
+    _chatState = snapshot['chat_state']?.toString() ?? 'big_five';
+    _isComplete = snapshot['complete'] == true;
+    _interest = snapshot['interest']?.toString();
+    _messages
+      ..clear()
+      ..addAll(
+        (snapshot['messages'] as List? ?? []).whereType<Map>().map(
+          (m) => _PersonalityMessage(
+            text: m['text']?.toString() ?? '',
+            isMe: m['isMe'] == true,
+          ),
+        ),
+      );
+    _isLoading = false;
+  }
+
+  @override
+  Future<void> refreshCachedRoom() => _initialize();
+
   Future<void> _initialize() async {
     final user = await _authService.getCurrentUser();
     if (!mounted) return;
@@ -59,6 +96,25 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
       return;
     }
     _userId = user.$id;
+    final restored = await bindRoomCache(
+      user.$id,
+      'personality:${widget.forceOnboarding ? 'onboarding' : 'default'}',
+    );
+    if (mounted && restored) _scrollToEnd();
+    if (!restored && _messages.isEmpty) {
+      final legacy = await _loadLocalMessages(user.$id, _chatState);
+      if (mounted && legacy.isNotEmpty) {
+        setState(() {
+          _messages.addAll(legacy);
+          _isLoading = false;
+        });
+      }
+    }
+    if (!mounted) return;
+    if (AppSession.instance.readOnly) {
+      setState(() => _isLoading = false);
+      return;
+    }
     try {
       final interest = await _resolveInterest(user.$id);
       final analysis = await _apiService.getMatchingAnalysis(user.$id);
@@ -68,9 +124,11 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
       final messages = await _loadMessagesIfAvailable(user.$id, chatState);
       if (!mounted) return;
       setState(() {
+        markRoomSynced();
         _chatState = chatState;
         _isComplete = analysis.isBigFiveComplete;
         _interest = interest;
+        _messages.clear();
         _messages.addAll(
           messages.map(
             (message) => _PersonalityMessage(
@@ -138,13 +196,13 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
     String chatState,
     List<_PersonalityMessage> messages,
   ) async {
-    final prefs = await SharedPreferences.getInstance();
-    final data = messages
-        .map((message) => {'text': message.text, 'isMe': message.isMe})
-        .toList();
-    await prefs.setString(
-      _localHistoryKey(userId, chatState),
-      jsonEncode(data),
+    await MessageCache().save(
+      userId,
+      'personality-state:$chatState',
+      messages
+          .map((m) => <String, dynamic>{'text': m.text, 'isMe': m.isMe})
+          .toList(),
+      ticket: roomCacheTicket,
     );
   }
 
@@ -152,6 +210,21 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
     String userId,
     String chatState,
   ) async {
+    final stored = await MessageCache().load(
+      userId,
+      'personality-state:$chatState',
+    );
+    if (stored != null) {
+      return (stored['messages'] as List? ?? [])
+          .whereType<Map>()
+          .map(
+            (m) => _PersonalityMessage(
+              text: m['text']?.toString() ?? '',
+              isMe: m['isMe'] == true,
+            ),
+          )
+          .toList();
+    }
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_localHistoryKey(userId, chatState));
     if (raw == null || raw.isEmpty) return const [];
@@ -249,6 +322,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
     bool showUserMessage = true,
   }) async {
     final userId = _userId;
+    if (!roomActionsEnabled) return;
     final text = overrideText ?? _controller.text.trim();
     if (userId == null || text.isEmpty || _isSending) return;
     if (overrideText == null) _controller.clear();
@@ -622,21 +696,23 @@ class _PersonalityChatPageState extends State<PersonalityChatPage> {
                   const SizedBox(height: 8),
                 ],
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     Expanded(
-                      child: SystemInputField(
+                      child: ChatComposerInput(
                         controller: _controller,
-                        enabled: !_isLoading && !_isSending,
+                        enabled:
+                            roomActionsEnabled && !_isLoading && !_isSending,
                         onSubmitted: (_) => _sendCurrentMessage(),
-                        minLines: 1,
-                        maxLines: 5,
                         hint: '慢慢說，我在聽...',
                         fontSize: isDrift ? 15 : 16,
                       ),
                     ),
                     const SizedBox(width: 8),
                     GlowButton(
-                      onPressed: _isSending ? null : _sendCurrentMessage,
+                      onPressed: !roomActionsEnabled || _isSending
+                          ? null
+                          : _sendCurrentMessage,
                       height: isDrift ? 38 : 48,
                       radius: isDrift ? 18 : 24,
                       padding: EdgeInsets.symmetric(

@@ -1,3 +1,4 @@
+import 'cache/app_cache.dart';
 import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -65,6 +66,12 @@ class ChatListCacheService {
   }
 
   Future<void> saveUserId(String userId) async {
+    if (!AppCache.instance.isCurrent(
+      userId,
+      AppCache.instance.generation(userId),
+    )) {
+      return;
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_currentUserIdKey, userId);
   }
@@ -95,6 +102,12 @@ class ChatListCacheService {
 
   /// Saves [contacts] for [userId] and marks them as the newest snapshot.
   Future<void> save(String userId, List<CachedChatContact> contacts) async {
+    if (!AppCache.instance.isCurrent(
+      userId,
+      AppCache.instance.generation(userId),
+    )) {
+      return;
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       _key(userId),

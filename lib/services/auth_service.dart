@@ -1,9 +1,15 @@
+import 'dart:async';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'app_session.dart';
+import 'cache/app_cache.dart';
+import 'image_cache_repository.dart';
 import 'package:appwrite/appwrite.dart';
 import 'package:appwrite/enums.dart';
 import 'package:appwrite/models.dart' as models;
 import 'package:flutter/foundation.dart';
 import 'appwrite_config.dart';
 import 'mock_auth_service.dart';
+
 class AuthService {
   final Client _client = AppwriteConfig.getClient();
   late final Account _account;
@@ -25,16 +31,50 @@ class AuthService {
 
   // Initialize Appwrite (call this in main.dart before runApp)
   static Future<void> initializeAppwrite() async {
-    // Appwrite client is already initialized in AppwriteConfig
+    await AppSession.instance.restore();
+    AppSession.instance.addListener(() {
+      if (AppSession.instance.userId == null) {
+        _profileCache.clear();
+        ImageCacheRepository.instance.clearMemory();
+      }
+    });
   }
 
   // Get current Appwrite user
   Future<models.User?> get currentUser async {
+    final cached = AppSession.instance.user;
+    if (cached != null) return models.User.fromMap(cached);
+    return refreshCurrentUser();
+  }
+
+  static bool _loggingOut = false;
+  static Future<models.User?>? _refreshing;
+  Future<models.User?> refreshCurrentUser() => _loggingOut
+      ? Future.value(null)
+      : _refreshing ??= _refreshCurrentUser().whenComplete(
+          () => _refreshing = null,
+        );
+
+  Future<models.User?> _refreshCurrentUser() async {
+    final epoch = AppSession.instance.epoch;
     try {
-      return await _account.get();
+      final user = await _account.get().timeout(const Duration(seconds: 5));
+      if (epoch != AppSession.instance.epoch) return null;
+      await AppSession.instance.verified(user.toMap());
+      return user;
+    } on AppwriteException catch (e) {
+      if (epoch != AppSession.instance.epoch) return null;
+      if (e.code == 401 || e.code == 403) {
+        await _clearAccountCache();
+        return null;
+      }
+      AppSession.instance.connectionFailed(e);
     } catch (e) {
-      return null;
+      if (epoch != AppSession.instance.epoch) return null;
+      AppSession.instance.connectionFailed(e);
     }
+    final cached = AppSession.instance.user;
+    return cached == null ? null : models.User.fromMap(cached);
   }
 
   // Get current user (async version for compatibility)
@@ -46,12 +86,7 @@ class AuthService {
   // so we'll check session on app start
   Future<bool> get isLoggedIn async {
     if (useMock) return MockAuthService.isLoggedIn;
-    try {
-      await _account.getSession(sessionId: 'current');
-      return true;
-    } catch (e) {
-      return false;
-    }
+    return await getCurrentUser() != null;
   }
 
   // Email/Password Login
@@ -98,13 +133,39 @@ class AuthService {
   // Logout
   Future<void> logout() async {
     if (useMock) return MockAuthService.logout();
+    _loggingOut = true;
+    await _clearAccountCache();
     try {
       await _account.deleteSession(sessionId: 'current');
     } catch (e) {
       // Ignore if no session exists
     } finally {
+      _loggingOut = false;
       _profileCache.clear();
     }
+  }
+
+  Future<void> _clearAccountCache() async {
+    final userId = AppSession.instance.userId;
+    // Revoke synchronously before any asynchronous cleanup or remote logout.
+    await AppSession.instance.signOut();
+    _profileCache.clear();
+    ImageCacheRepository.instance.clearMemory();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      for (final key in prefs.getKeys()) {
+        if ((userId != null &&
+                (key.contains(userId) &&
+                    (key.startsWith('ai_rooms_cache_') ||
+                        key.startsWith('chat_list_cache_') ||
+                        key.startsWith('personality_chat_history_') ||
+                        key.startsWith('last_ai_room_')))) ||
+            key == 'ai_rooms_cache_v1:current_user' ||
+            key == 'chat_list_cache_v1:current_user') {
+          await prefs.remove(key);
+        }
+      }
+    } catch (_) {}
   }
 
   // Create user profile in Appwrite database with retry logic
@@ -157,11 +218,35 @@ class AuthService {
   Future<models.Document> getUserProfile(String userId) async {
     final cached = _profileCache[userId];
     if (cached != null) return cached;
+    final owner = AppSession.instance.userId ?? userId;
+    if (AppSession.instance.readOnly) {
+      final saved = await AppCache.instance.load(owner, 'profile', userId);
+      if (saved != null) return models.Document.fromMap(saved);
+      throw StateError('此個人資料尚未快取');
+    }
+    final ticket = AppCache.instance.generation(owner);
     final document = await _databases.getDocument(
       databaseId: AppwriteConfig.databaseId,
       collectionId: AppwriteConfig.collectionId,
       documentId: userId,
     );
+    if (!AppCache.instance.isCurrent(owner, ticket)) {
+      throw StateError('Account changed');
+    }
+    await AppCache.instance.save(
+      owner,
+      'profile',
+      userId,
+      document.toMap(),
+      ticket: ticket,
+    );
+    if (userId == AppSession.instance.userId &&
+        AppSession.instance.user != null) {
+      await AppSession.instance.verified(
+        AppSession.instance.user!,
+        hasProfile: true,
+      );
+    }
     _profileCache[userId] = document;
     return document;
   }
@@ -171,6 +256,7 @@ class AuthService {
     required String userId,
     required Map<String, dynamic> data,
   }) async {
+    AppSession.instance.requireWrite();
     final document = await _databases.updateDocument(
       databaseId: AppwriteConfig.databaseId,
       collectionId: AppwriteConfig.collectionId,
@@ -178,6 +264,8 @@ class AuthService {
       data: data,
     );
     _profileCache[userId] = document;
+    final owner = AppSession.instance.userId ?? userId;
+    await AppCache.instance.save(owner, 'profile', userId, document.toMap());
     return document;
   }
 
@@ -202,10 +290,20 @@ class AuthService {
         $permissions: [],
       );
     }
+    AppSession.instance.requireWrite();
+    final isPng =
+        bytes.length >= 4 &&
+        bytes[0] == 137 &&
+        bytes[1] == 80 &&
+        bytes[2] == 78 &&
+        bytes[3] == 71;
+    final uploadName = isPng
+        ? filename.replaceFirst(RegExp(r'\.[^.]+$'), '.png')
+        : filename;
     final file = await _storage.createFile(
       bucketId: AppwriteConfig.bucketId,
       fileId: ID.unique(),
-      file: InputFile.fromBytes(bytes: bytes, filename: filename),
+      file: InputFile.fromBytes(bytes: bytes, filename: uploadName),
     );
     return file;
   }
@@ -228,6 +326,7 @@ class AuthService {
         $permissions: [],
       );
     }
+    AppSession.instance.requireWrite();
     final file = await _storage.createFile(
       bucketId: AppwriteConfig.bucketId,
       fileId: ID.unique(),
@@ -243,24 +342,20 @@ class AuthService {
 
   // Get profile photo bytes directly using Appwrite SDK (fixes ngrok and permission issues)
   Future<List<int>> getProfilePhotoBytes(String fileId) async {
-    try {
-      return await _storage.getFileView(
-        bucketId: AppwriteConfig.bucketId,
-        fileId: fileId,
-      );
-    } catch (e) {
-      debugPrint('❌ getProfilePhotoBytes Error: $e');
-      rethrow;
-    }
+    return ImageCacheRepository.instance.load(
+      ImageCacheRepository.instance.resource(fileId),
+    );
   }
 
   // Update user name in Appwrite Account
   Future<models.User> updateName(String name) async {
+    AppSession.instance.requireWrite();
     return await _account.updateName(name: name);
   }
 
   // Update user email in Appwrite Account
   Future<models.User> updateEmail(String email, String password) async {
+    AppSession.instance.requireWrite();
     return await _account.updateEmail(email: email, password: password);
   }
 
@@ -274,6 +369,7 @@ class AuthService {
       if (user != null) return user;
       throw Exception('No mock user available');
     }
+    AppSession.instance.requireWrite();
     return await _account.updatePassword(
       password: password,
       oldPassword: oldPassword,

@@ -43,25 +43,13 @@ void main() {
   );
 
   test('choice processing keeps typing enabled while blocking send', () {
-    final publicSource = File(
-      'lib/pages/match_chat_page.dart',
-    ).readAsStringSync();
-    final privateSource = File(
-      'lib/pages/mediator_private_chat_page.dart',
-    ).readAsStringSync();
-
-    expect(
-      publicSource,
-      contains('(!_isSending || _processingChoiceId != null)'),
-    );
-    expect(
-      privateSource,
-      contains('enabled: !_isSending || _processingChoiceId != null'),
-    );
-    expect(
-      publicSource,
-      contains('disabled || _isSending ? null : _sendMessage'),
-    );
-    expect(privateSource, contains('onPressed: _isSending ? null'));
+    for (final page in ['match_chat_page', 'mediator_private_chat_page']) {
+      final source = File(
+        'lib/pages/$page.dart',
+      ).readAsStringSync().replaceAll(RegExp(r'\s+'), '');
+      expect(source, contains('(!_isSending||_processingChoiceId!=null)'));
+      expect(source, contains('roomActionsEnabled'));
+      expect(source, contains('_isSending?null:'));
+    }
   });
 }
