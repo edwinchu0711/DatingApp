@@ -318,12 +318,13 @@ class _RegisterPageState extends State<RegisterPage> {
                         _buildRegionDropdown(),
                         const SizedBox(height: 10),
                         AnimatedInputField(
+                          key: const Key('interest_field'),
                           controller: _interestController,
-                          label: '最近在意的事',
-                          hint: '寫一點你希望被懂的地方',
+                          label: '平常的興趣與休閒活動',
+                          hint: '例如：平常喜歡看電影、爬山或做甜點',
                           prefixIcon: Icons.interests_outlined,
                           validator: (v) =>
-                              v?.trim().isEmpty ?? true ? '請留一點線索給 AI' : null,
+                              v?.trim().isEmpty ?? true ? '請分享一項平常喜歡做的事' : null,
                         ),
                         const SizedBox(height: 14),
                         GlowButton(

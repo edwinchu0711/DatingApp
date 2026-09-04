@@ -18,11 +18,15 @@ import 'main_page.dart';
 class PersonalityChatPage extends StatefulWidget {
   final bool forceOnboarding;
   final String? initialInterest;
+  final AuthService? authService;
+  final MatchmakingApiService? apiService;
 
   const PersonalityChatPage({
     super.key,
     this.forceOnboarding = false,
     this.initialInterest,
+    this.authService,
+    this.apiService,
   });
 
   @override
@@ -31,8 +35,8 @@ class PersonalityChatPage extends StatefulWidget {
 
 class _PersonalityChatPageState extends State<PersonalityChatPage>
     with RoomCacheMixin<PersonalityChatPage> {
-  final AuthService _authService = AuthService();
-  final MatchmakingApiService _apiService = MatchmakingApiService();
+  late final AuthService _authService;
+  late final MatchmakingApiService _apiService;
   final TextEditingController _controller = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final List<_PersonalityMessage> _messages = [];
@@ -44,14 +48,13 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
   bool _hasShownBigFiveCompletion = false;
   String? _interest;
   String _chatState = 'big_five';
-  List<String> _answerTemplates = const [
-    '我通常會先觀察一下，再決定要不要加入。',
-    '如果氣氛自在，我會主動跟大家聊起來。',
-  ];
+  List<String> _answerTemplates = const [];
 
   @override
   void initState() {
     super.initState();
+    _authService = widget.authService ?? AuthService();
+    _apiService = widget.apiService ?? MatchmakingApiService();
     _initialize();
   }
 
@@ -81,7 +84,22 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
           ),
         ),
       );
+    _discardUnusedLegacyOpening();
     _isLoading = false;
+  }
+
+  void _discardUnusedLegacyOpening() {
+    const legacy = '我們不用像填問卷。先跟我說說：你通常會被什麼樣的人、什麼樣的相處節奏吸引？';
+    if (_chatState != 'big_five' || _messages.isEmpty || _messages.first.isMe) {
+      return;
+    }
+    final opening = _messages.first.text.trim();
+    // Hide only the old, unanswered UI placeholder. Keep a genuine answered
+    // conversation intact, and never change or remove the user's messages.
+    if ((opening == legacy || opening == legacy.replaceAll('問卷', '聊天')) &&
+        (_messages.length == 1 || !_messages[1].isMe)) {
+      _messages.removeAt(0);
+    }
   }
 
   @override
@@ -106,6 +124,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
       if (mounted && legacy.isNotEmpty) {
         setState(() {
           _messages.addAll(legacy);
+          _discardUnusedLegacyOpening();
           _isLoading = false;
         });
       }
@@ -137,7 +156,9 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
             ),
           ),
         );
-        if (_messages.isEmpty) {
+        _discardUnusedLegacyOpening();
+        if (_messages.isEmpty &&
+            !(_chatState == 'big_five' && interest?.isNotEmpty == true)) {
           _messages.add(_PersonalityMessage(text: _openingLine, isMe: false));
         }
         _isLoading = false;
@@ -175,20 +196,22 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
               )
               .toList(),
         );
+        return messages;
       }
-      return messages;
     } catch (e) {
       debugPrint('Personality chat history unavailable: $e');
-      final localMessages = await _loadLocalMessages(userId, chatState);
-      return localMessages
-          .map(
-            (message) => ApiChatMessage(
-              senderId: message.isMe ? userId : '${chatState}_assistant',
-              content: message.text,
-            ),
-          )
-          .toList();
     }
+    // The onboarding adapter may return an empty server history. That is not
+    // a request to discard the already generated, locally saved first question.
+    final localMessages = await _loadLocalMessages(userId, chatState);
+    return localMessages
+        .map(
+          (message) => ApiChatMessage(
+            senderId: message.isMe ? userId : '${chatState}_assistant',
+            content: message.text,
+          ),
+        )
+        .toList();
   }
 
   Future<void> _saveLocalMessages(
@@ -268,11 +291,11 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
     if (_chatState != 'big_five') return;
     final interest = _interest?.trim();
     if (interest == null || interest.isEmpty) return;
-    final hasUserMessage = _messages.any((message) => message.isMe);
-    if (hasUserMessage || _isSending) return;
+    if (_messages.isNotEmpty || _isSending) return;
 
     await _sendPersonalityMessage(
-      overrideText: '我最近在意的是「$interest」。請用像朋友聊天的方式，幫我從 Big Five 開始建立個性分析。',
+      overrideText:
+          '我平常的興趣與休閒活動是「$interest」。請從這個興趣出發，像朋友聊天一樣，只問一個具體、好回答的 Big Five 情境問題。',
       initialInterest: interest,
       showUserMessage: false,
     );
@@ -453,7 +476,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
     if (_chatState == 'deep_profile') {
       return '我想更懂你一點。那種讓你突然覺得「欸，生活其實還蠻值得」的瞬間，通常會是什麼？';
     }
-    return '我們不用像填問卷。先跟我說說：你通常會被什麼樣的人、什麼樣的相處節奏吸引？';
+    return '平常有空的時候，你最喜歡做什麼？';
   }
 
   String _softenAiCopy(String text) {
@@ -599,6 +622,17 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
               Expanded(
                 child: _isLoading
                     ? const Center(child: TypingIndicator(label: 'AI 正在讀取你的資料'))
+                    : _messages.isEmpty && !_isSending && roomActionsEnabled
+                    ? Center(
+                        child: TextButton.icon(
+                          onPressed: () {
+                            setState(() => _isLoading = true);
+                            _initialize();
+                          },
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('重新取得第一個問題'),
+                        ),
+                      )
                     : ListView.builder(
                         controller: _scrollController,
                         padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
@@ -702,7 +736,10 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
                       child: ChatComposerInput(
                         controller: _controller,
                         enabled:
-                            roomActionsEnabled && !_isLoading && !_isSending,
+                            roomActionsEnabled &&
+                            !_isLoading &&
+                            !_isSending &&
+                            _messages.isNotEmpty,
                         onSubmitted: (_) => _sendCurrentMessage(),
                         hint: '慢慢說，我在聽...',
                         fontSize: isDrift ? 15 : 16,
@@ -710,7 +747,11 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
                     ),
                     const SizedBox(width: 8),
                     GlowButton(
-                      onPressed: !roomActionsEnabled || _isSending
+                      onPressed:
+                          !roomActionsEnabled ||
+                              _isLoading ||
+                              _isSending ||
+                              _messages.isEmpty
                           ? null
                           : _sendCurrentMessage,
                       height: isDrift ? 38 : 48,

@@ -55,7 +55,8 @@ void main() {
     () {
       final source = File('lib/pages/match_chat_page.dart').readAsStringSync();
       expect(source, contains('final cardMatchId = _matchIdFromMetadata('));
-      expect(source, contains("'title': '已記下婉拒原因'"));
+      expect(source, contains('已送出要記錄的婉拒原因'));
+      expect(source, contains('未記錄偏好'));
       expect(source, contains('雙方都已接受，配對成功！'));
     },
   );
