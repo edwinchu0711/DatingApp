@@ -64,9 +64,9 @@ class _ChatChoiceControlsState extends State<ChatChoiceControls> {
     if (choice.isExpired) return '此選擇已逾期';
     switch (choice.state) {
       case 'confirmed':
-        return '已選擇：確認';
+        return '已選擇：${choice.confirmLabel}';
       case 'cancelled':
-        return '已選擇：取消';
+        return '已選擇：${choice.cancelLabel}';
       case 'auto_cancelled':
         return '已自動取消';
       case 'superseded':
@@ -136,7 +136,7 @@ class _ChatChoiceControlsState extends State<ChatChoiceControls> {
             onPressed: widget.onSelected == null
                 ? null
                 : () => widget.onSelected!(choice.id, 'cancel'),
-            child: const Text('取消'),
+            child: Text(choice.cancelLabel),
           );
           final confirm = ElevatedButton(
             style: useCompactButtons
@@ -152,7 +152,7 @@ class _ChatChoiceControlsState extends State<ChatChoiceControls> {
             onPressed: widget.onSelected == null
                 ? null
                 : () => widget.onSelected!(choice.id, 'confirm'),
-            child: const Text('確認'),
+            child: Text(choice.confirmLabel),
           );
           final shouldWrap =
               constraints.maxWidth < 180 ||

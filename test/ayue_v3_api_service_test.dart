@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:dating_app/services/ayue_v3_api_service.dart';
+import 'package:dating_app/services/matchmaking_api_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -77,6 +78,7 @@ void main() {
           {'title': '來源', 'url': 'https://example.com'},
         ],
         'calendar_state_changed': true,
+        'match_state_changed': true,
         'future_additive_field': {'safe': true},
       });
 
@@ -84,8 +86,30 @@ void main() {
       expect(response.presentationBlocks.single['type'], 'notice');
       expect(response.placeCards.single['name'], '咖啡店');
       expect(response.calendarStateChanged, isTrue);
+      expect(response.matchStateChanged, isTrue);
     },
   );
+
+  test('match search and proactive result parse additive lifecycle fields', () {
+    final search = AyueMatchSearchState.fromJson({
+      'status': 'running',
+      'step': 'matchmaker_request',
+      'progress_percent': 65,
+      'cancellable': true,
+    });
+    final proactive = ProactiveCheckResponse.fromJson({
+      'has_new': true,
+      'type': 'match_proposal',
+      'message': '找到人選',
+      'proposal_room_id': 'ai_room::owner::proposal::match-1',
+      'origin_room_id': 'ai_room::owner::origin',
+    });
+
+    expect(search.isRunning, isTrue);
+    expect(search.cancellable, isTrue);
+    expect(proactive.proposalRoomId, contains('proposal'));
+    expect(proactive.originRoomId, 'ai_room::owner::origin');
+  });
 
   test(
     'match decision sends CAS fields and exposes bounded 409 state',

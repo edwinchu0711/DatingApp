@@ -23,6 +23,7 @@ import '../widgets/chat_gif_content.dart';
 import '../widgets/chat_image_content.dart';
 import '../widgets/chat_image_picker_sheet.dart';
 import '../widgets/custom_widgets.dart';
+import '../widgets/event_proposal_details.dart';
 import '../widgets/intervention_widgets.dart';
 import '../widgets/report_user_sheet.dart';
 import '../widgets/relationship_date_coordination_card.dart';
@@ -1228,6 +1229,17 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     Key? key,
   }) {
     final eventType = message.metadata['event_type']?.toString() ?? '';
+    final acceptedEvent = eventAcceptedChatCardEvent(
+      messageType: message.messageType,
+      metadata: message.metadata,
+    );
+    if (acceptedEvent != null) {
+      return EventAcceptedChatCard(
+        key: key,
+        event: acceptedEvent,
+        message: message.content,
+      );
+    }
     if (message.messageType == 'system' && eventType == 'blocked_notice') {
       return BlockedSystemNotice(key: key, message: message);
     }

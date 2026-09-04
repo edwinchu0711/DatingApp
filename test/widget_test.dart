@@ -39,15 +39,16 @@ void main() {
 
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
-    expect(find.text('願意告訴阿月原因嗎？'), findsOneWidget);
+    expect(find.text('要記住這次婉拒的原因嗎？'), findsOneWidget);
 
     expect(find.byType(TextField), findsNothing);
     expect(find.text('先不拒絕'), findsOneWidget);
     await tester.tap(find.text('喜歡夜生活'));
-    await tester.tap(find.text('確認婉拒'));
+    await tester.pump();
+    await tester.tap(find.text('記錄原因並婉拒'));
     await tester.pumpAndSettle();
 
-    expect(result, ['喜歡夜生活']);
+    expect(result, ['近期情境：喜歡夜生活']);
   });
 
   testWidgets('onboarding presents all three guide steps', (tester) async {
