@@ -4,6 +4,7 @@ import '../services/appwrite_config.dart';
 import 'package:flutter/material.dart';
 
 import '../models/post_model.dart';
+import '../navigation/app_page_route.dart';
 import '../pages/post_detail_page.dart';
 import '../services/post_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
@@ -14,15 +15,17 @@ Future<void> showPostDetailModal(
   required PostModel post,
   required bool isOwner,
   required VoidCallback onDeleted,
+  ValueChanged<PostModel>? onUpdated,
   required PostService postService,
 }) async {
   await Navigator.push(
     context,
-    MaterialPageRoute(
+    AppPageRoute(
       builder: (ctx) => PostDetailPage(
         post: post,
         isOwner: isOwner,
         onDeleted: onDeleted,
+        onUpdated: onUpdated,
         postService: postService,
       ),
     ),
@@ -69,10 +72,7 @@ class _PostDetailModalState extends State<_PostDetailModal> {
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       child: Center(
         child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: 380,
-            maxHeight: screenH * 0.88,
-          ),
+          constraints: BoxConstraints(maxWidth: 380, maxHeight: screenH * 0.88),
           child: SingleChildScrollView(
             child: DriftCard(
               radius: 28,
@@ -113,7 +113,7 @@ class _PostDetailModalState extends State<_PostDetailModal> {
       child: Row(
         children: [
           if (post.userPhotoId != null)
-          // avatar via FutureBuilder omitted (use placeholder icon)
+            // avatar via FutureBuilder omitted (use placeholder icon)
             const Icon(Icons.account_circle, size: 32, color: kDriftPrimary)
           else
             const Icon(Icons.account_circle, size: 32, color: kDriftPrimary),
@@ -165,7 +165,10 @@ class _PostDetailModalState extends State<_PostDetailModal> {
             return ClipRRect(
               borderRadius: BorderRadius.circular(20),
               child: Image(
-                image: AppImageProvider(widget.post.imageIds[i], bucket: AppwriteConfig.postsBucketId),
+                image: AppImageProvider(
+                  widget.post.imageIds[i],
+                  bucket: AppwriteConfig.postsBucketId,
+                ),
                 gaplessPlayback: true,
                 fit: BoxFit.cover,
                 width: double.infinity,
@@ -231,7 +234,10 @@ class _PostDetailModalState extends State<_PostDetailModal> {
         alignment: Alignment.centerLeft,
         child: TextButton.icon(
           onPressed: _isDeleting ? null : _confirmDelete,
-          icon: Icon(Icons.delete_outline, color: Theme.of(context).colorScheme.error),
+          icon: Icon(
+            Icons.delete_outline,
+            color: Theme.of(context).colorScheme.error,
+          ),
           label: Text(
             '刪除貼文',
             style: TextStyle(color: Theme.of(context).colorScheme.error),
@@ -281,7 +287,9 @@ class _PostDetailModalState extends State<_PostDetailModal> {
         context: context,
         builder: (ctx) => AlertDialog(
           backgroundColor: DreamyColors.surface(context),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+          ),
           title: const Text('刪除沒能完成'),
           content: const Text('請稍後再試一次。'),
           actions: [

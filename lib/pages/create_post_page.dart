@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../models/post_model.dart';
+import '../services/appwrite_config.dart';
 import '../services/image_optimization_service.dart';
 import '../services/post_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
@@ -16,12 +17,16 @@ class CreatePostPage extends StatefulWidget {
   final String userId;
   final String userName;
   final String? userPhotoId;
+  final PostModel? editingPost;
+  final PostService? postService;
 
   const CreatePostPage({
     super.key,
     required this.userId,
     required this.userName,
     this.userPhotoId,
+    this.editingPost,
+    this.postService,
   });
 
   @override
@@ -30,10 +35,10 @@ class CreatePostPage extends StatefulWidget {
 
 class _CreatePostPageState extends State<CreatePostPage>
     with WidgetsBindingObserver {
-  final PostService _postService = PostService();
+  late final PostService _postService;
   final TextEditingController _captionController = TextEditingController();
 
-  final List<XFile> _selectedImages = [];
+  final List<PostMediaDraft> _media = [];
   final Map<String, Uint8List> _webPreviewBytes = {};
   bool _isUploading = false;
   int _uploaded = 0;
@@ -42,10 +47,17 @@ class _CreatePostPageState extends State<CreatePostPage>
   List<String> _uploadedIds = [];
 
   static const int _maxImages = 5;
+  bool get _isEditing => widget.editingPost != null;
 
   @override
   void initState() {
     super.initState();
+    _postService = widget.postService ?? PostService();
+    final editingPost = widget.editingPost;
+    if (editingPost != null) {
+      _captionController.text = editingPost.caption ?? '';
+      _media.addAll(editingPost.imageIds.map(PostMediaDraft.existing));
+    }
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -59,18 +71,15 @@ class _CreatePostPageState extends State<CreatePostPage>
   Future<void> _pickFromWeb() async {
     final files = await ChatImagePickerSheet.pickMany(
       context,
-      maxImages: _maxImages - _selectedImages.length,
+      maxImages: _maxImages - _media.length,
     );
     await _addPickedImages(files);
   }
 
   Future<void> _addPickedImages(List<XFile> files) async {
-    final remaining = _maxImages - _selectedImages.length;
+    final remaining = _maxImages - _media.length;
     final selected = files
-        .where(
-          (file) =>
-              !_selectedImages.any((existing) => existing.path == file.path),
-        )
+        .where((file) => !_media.any((item) => item.newFile?.path == file.path))
         .take(remaining)
         .toList();
     final previews = <String, Uint8List>{};
@@ -81,42 +90,75 @@ class _CreatePostPageState extends State<CreatePostPage>
     }
     if (!mounted) return;
     setState(() {
-      _selectedImages.addAll(selected);
+      _media.addAll(selected.map(PostMediaDraft.picked));
       _webPreviewBytes.addAll(previews);
     });
   }
 
   void _removeImage(int index) {
-    final removed = _selectedImages[index];
+    final removed = _media[index];
     setState(() {
-      _selectedImages.removeAt(index);
+      _media.removeAt(index);
+      final path = removed.newFile?.path;
+      if (path != null) _webPreviewBytes.remove(path);
+    });
+  }
 
-      _webPreviewBytes.remove(removed.path);
+  void _moveImage(int from, int to) {
+    if (from == to || from < 0 || from >= _media.length) return;
+    final safeTarget = to.clamp(0, _media.length - 1);
+    setState(() {
+      final item = _media.removeAt(from);
+      _media.insert(safeTarget, item);
     });
   }
 
   Future<void> _publish({List<String>? resumeUploadedIds}) async {
-    if (_selectedImages.isEmpty) return;
+    if (_media.isEmpty) return;
+    final newImages = _media
+        .map((item) => item.newFile)
+        .whereType<XFile>()
+        .toList(growable: false);
     setState(() {
       _isUploading = true;
       _uploadError = null;
       _uploaded = resumeUploadedIds?.length ?? 0;
-      _total = _selectedImages.length;
+      _total = _isEditing ? newImages.length : _media.length;
     });
     try {
+      final caption = _captionController.text.trim();
+      final editingPost = widget.editingPost;
+      if (editingPost != null) {
+        final updated = await _postService.updatePost(
+          post: editingPost,
+          caption: caption.isEmpty ? null : caption,
+          media: List<PostMediaDraft>.unmodifiable(_media),
+          onProgress: (u, t) {
+            if (!mounted) return;
+            setState(() {
+              _uploaded = u;
+              _total = t;
+            });
+          },
+        );
+        if (!mounted) return;
+        Navigator.pop(context, updated);
+        return;
+      }
       await _postService.createPost(
         userId: widget.userId,
         userName: widget.userName,
         userPhotoId: widget.userPhotoId,
-        caption: _captionController.text.trim().isEmpty
-            ? null
-            : _captionController.text.trim(),
-        images: _selectedImages,
+        caption: caption.isEmpty ? null : caption,
+        images: newImages,
         resumeUploadedIds: resumeUploadedIds,
-        onProgress: (u, t) => setState(() {
-          _uploaded = u;
-          _total = t;
-        }),
+        onProgress: (u, t) {
+          if (!mounted) return;
+          setState(() {
+            _uploaded = u;
+            _total = t;
+          });
+        },
       );
       if (!mounted) return;
       Navigator.pop(context, true);
@@ -139,7 +181,7 @@ class _CreatePostPageState extends State<CreatePostPage>
   }
 
   Future<void> _abandonUpload() async {
-    if (_uploadedIds.isNotEmpty) {
+    if (!_isEditing && _uploadedIds.isNotEmpty) {
       await _postService.cleanupOrphans(_uploadedIds);
     }
     if (mounted) {
@@ -193,7 +235,7 @@ class _CreatePostPageState extends State<CreatePostPage>
   }
 
   Widget _buildAppBar(BuildContext context) {
-    final canPublish = _selectedImages.isNotEmpty && !_isUploading;
+    final canPublish = _media.isNotEmpty && !_isUploading;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       child: Row(
@@ -215,8 +257,8 @@ class _CreatePostPageState extends State<CreatePostPage>
                 DreamyColors.tertiary(context),
               ],
             ).createShader(bounds),
-            child: const Text(
-              '發布新動態',
+            child: Text(
+              _isEditing ? '編輯貼文' : '發布新動態',
               style: TextStyle(
                 color: Colors.white,
                 fontSize: 20,
@@ -272,7 +314,7 @@ class _CreatePostPageState extends State<CreatePostPage>
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  '發布',
+                  _isEditing ? '儲存' : '發布',
                   style: TextStyle(
                     color: canPublish
                         ? DreamyColors.brandForeground(context)
@@ -305,6 +347,8 @@ class _CreatePostPageState extends State<CreatePostPage>
         uploadFailure is PostUploadException &&
             uploadFailure.cause is ImageOptimizationException
         ? uploadFailure.cause.toString()
+        : _isEditing
+        ? '貼文未能儲存，原本內容沒有變更；請檢查連線後重試。'
         : '部分相片未能成功送出，請檢查網路連線狀態後重試。';
 
     return Positioned.fill(
@@ -358,7 +402,7 @@ class _CreatePostPageState extends State<CreatePostPage>
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '正在發布貼文...',
+                              _isEditing ? '正在儲存貼文...' : '正在發布貼文...',
                               style: TextStyle(
                                 color: DreamyColors.textPrimaryColor(context),
                                 fontSize: 16,
@@ -367,7 +411,9 @@ class _CreatePostPageState extends State<CreatePostPage>
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              '已處理 $_uploaded / $_total 張相片',
+                              _total == 0
+                                  ? '正在更新貼文內容'
+                                  : '已處理 $_uploaded / $_total 張相片',
                               style: TextStyle(
                                 color: DreamyColors.textSubColor(context),
                                 fontSize: 12.5,
@@ -406,7 +452,7 @@ class _CreatePostPageState extends State<CreatePostPage>
                       const SizedBox(width: 12),
                       Expanded(
                         child: Text(
-                          '發布未完成',
+                          _isEditing ? '儲存未完成' : '發布未完成',
                           style: TextStyle(
                             color: DreamyColors.textPrimaryColor(context),
                             fontSize: 16,
@@ -431,7 +477,7 @@ class _CreatePostPageState extends State<CreatePostPage>
                       TextButton(
                         onPressed: _abandonUpload,
                         child: Text(
-                          '取消發布',
+                          _isEditing ? '返回編輯' : '取消發布',
                           style: TextStyle(
                             color: DreamyColors.textSubColor(context),
                             fontSize: 13.5,
@@ -455,8 +501,8 @@ class _CreatePostPageState extends State<CreatePostPage>
                             vertical: 10,
                           ),
                         ),
-                        child: const Text(
-                          '重試上傳',
+                        child: Text(
+                          _isEditing ? '重試儲存' : '重試上傳',
                           style: TextStyle(
                             fontSize: 13.5,
                             fontWeight: FontWeight.w600,
@@ -577,7 +623,7 @@ class _CreatePostPageState extends State<CreatePostPage>
   }
 
   Widget _buildMediaSection(BuildContext context) {
-    return _selectedImages.isEmpty
+    return _media.isEmpty
         ? _buildInlinePhotoGridSection(context)
         : _buildSelectedGalleryCard(context);
   }
@@ -683,7 +729,7 @@ class _CreatePostPageState extends State<CreatePostPage>
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(
-                      '${_selectedImages.length} / $_maxImages',
+                      '${_media.length} / $_maxImages',
                       style: TextStyle(
                         color: DreamyColors.brand(context),
                         fontSize: 12,
@@ -700,8 +746,7 @@ class _CreatePostPageState extends State<CreatePostPage>
             builder: (context, constraints) {
               final columns = constraints.maxWidth >= 560 ? 5 : 3;
               final count =
-                  _selectedImages.length +
-                  (_selectedImages.length < _maxImages ? 1 : 0);
+                  _media.length + (_media.length < _maxImages ? 1 : 0);
               return GridView.builder(
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
@@ -711,7 +756,7 @@ class _CreatePostPageState extends State<CreatePostPage>
                   crossAxisSpacing: 10,
                   mainAxisSpacing: 10,
                 ),
-                itemBuilder: (ctx, i) => i < _selectedImages.length
+                itemBuilder: (ctx, i) => i < _media.length
                     ? _buildImageThumbnailItem(context, i)
                     : _buildAddMoreTile(context),
               );
@@ -723,9 +768,36 @@ class _CreatePostPageState extends State<CreatePostPage>
   }
 
   Widget _buildImageThumbnailItem(BuildContext context, int index) {
-    final imagePath = _selectedImages[index].path;
-    final webBytes = _webPreviewBytes[imagePath];
-    return Container(
+    final item = _media[index];
+    final imagePath = item.newFile?.path;
+    final webBytes = imagePath == null ? null : _webPreviewBytes[imagePath];
+
+    Widget preview;
+    if (item.existingId != null) {
+      preview = CachedAppImage(
+        id: item.existingId!,
+        bucket: AppwriteConfig.postsBucketId,
+        fit: BoxFit.cover,
+        width: double.infinity,
+        height: double.infinity,
+      );
+    } else if (kIsWeb && webBytes != null) {
+      preview = Image.memory(
+        webBytes,
+        fit: BoxFit.cover,
+        width: double.infinity,
+        height: double.infinity,
+      );
+    } else {
+      preview = Image.file(
+        File(imagePath!),
+        fit: BoxFit.cover,
+        width: double.infinity,
+        height: double.infinity,
+      );
+    }
+
+    final tile = Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
@@ -734,38 +806,9 @@ class _CreatePostPageState extends State<CreatePostPage>
         boxShadow: DreamyColors.brandShadowFor(context),
       ),
       child: Stack(
+        fit: StackFit.expand,
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(11),
-            child: kIsWeb && webBytes != null
-                ? Image.memory(
-                    webBytes,
-                    fit: BoxFit.cover,
-                    width: double.infinity,
-                    height: double.infinity,
-                    errorBuilder: (context, error, stackTrace) => Container(
-                      color: DreamyColors.surface2(context),
-                      child: Icon(
-                        Icons.broken_image_rounded,
-                        color: DreamyColors.textSubColor(context),
-                      ),
-                    ),
-                  )
-                : Image.file(
-                    File(imagePath),
-                    fit: BoxFit.cover,
-                    width: double.infinity,
-                    height: double.infinity,
-                    errorBuilder: (context, error, stackTrace) => Container(
-                      color: DreamyColors.surface2(context),
-                      child: Icon(
-                        Icons.broken_image_rounded,
-                        color: DreamyColors.textSubColor(context),
-                      ),
-                    ),
-                  ),
-          ),
-          // Index badge
+          ClipRRect(borderRadius: BorderRadius.circular(11), child: preview),
           Positioned(
             left: 6,
             top: 6,
@@ -796,7 +839,40 @@ class _CreatePostPageState extends State<CreatePostPage>
               iconColor: Colors.white,
             ),
           ),
+          const Positioned(
+            left: 0,
+            right: 0,
+            bottom: 5,
+            child: Icon(
+              Icons.drag_indicator_rounded,
+              size: 18,
+              color: Colors.white,
+              shadows: [Shadow(color: Colors.black54, blurRadius: 4)],
+            ),
+          ),
         ],
+      ),
+    );
+
+    return DragTarget<int>(
+      onWillAcceptWithDetails: (details) => details.data != index,
+      onAcceptWithDetails: (details) => _moveImage(details.data, index),
+      builder: (context, candidates, rejected) => LongPressDraggable<int>(
+        data: index,
+        feedback: Material(
+          color: Colors.transparent,
+          child: SizedBox(width: 96, height: 96, child: tile),
+        ),
+        childWhenDragging: Opacity(opacity: 0.35, child: tile),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: candidates.isEmpty
+                ? null
+                : Border.all(color: DreamyColors.brand(context), width: 2),
+          ),
+          child: tile,
+        ),
       ),
     );
   }
