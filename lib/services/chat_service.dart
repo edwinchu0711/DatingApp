@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 
 import '../models/chat_media.dart';
 import 'appwrite_config.dart';
+import 'image_optimization_service.dart';
 
 /// 後端指令契約：sender / receiver intervention directive。
 ///
@@ -455,7 +456,10 @@ InterventionDirective? _receiverDirectiveFrom(
   required String senderId,
   required String messageType,
 }) {
-  final allowLegacy = senderId != currentUserId || messageType == 'system';
+  // A legacy peer message can be attributed from its sender.  A legacy system
+  // notice cannot: without an explicit target it was previously rendered to
+  // both participants, including the sender, whenever history was reopened.
+  final allowLegacy = senderId != currentUserId && messageType != 'system';
   for (final raw in <Object?>[
     metadata['receiver_directive'],
     risk['receiver_directive'],
@@ -571,11 +575,17 @@ class ChatService {
     required String contactId,
   }) async {
     try {
-      final uri = Uri.parse(
-        '$_baseUrl/api/messages/$contactId',
-      ).replace(queryParameters: {'user_id': currentUserId});
+      final uri = Uri.parse('$_baseUrl/api/messages/$contactId').replace(
+        queryParameters: {
+          'user_id': currentUserId,
+          // Some deployments sit behind a CDN that cached this polling GET
+          // despite its dynamic risk metadata. A nonce guarantees every poll
+          // observes the canonical message history.
+          '_fresh': DateTime.now().microsecondsSinceEpoch.toString(),
+        },
+      );
       final response = await _client
-          .get(uri)
+          .get(uri, headers: const {'Cache-Control': 'no-cache'})
           .timeout(const Duration(seconds: 45));
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw Exception('Failed to load messages (${response.statusCode})');
@@ -743,6 +753,41 @@ class ChatService {
       debugPrint('submitFeedback Error: $e');
       rethrow;
     }
+  }
+
+  Future<Map<String, String>> getReceiverFeedbackStatuses({
+    required String currentUserId,
+    required String contactId,
+    required Iterable<String> triggeredByMessageIds,
+  }) async {
+    final ids = triggeredByMessageIds
+        .where((value) => value.trim().isNotEmpty)
+        .toSet()
+        .take(50)
+        .toList();
+    if (ids.isEmpty) return <String, String>{};
+    final response = await _client
+        .post(
+          Uri.parse('$_baseUrl/api/pair/risk_feedback/status'),
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'user_id': currentUserId,
+            'contact_id': contactId,
+            'triggered_by_msg_ids': ids,
+          }),
+        )
+        .timeout(const Duration(seconds: 4));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwResponseError(response, 'Failed to load intervention feedback');
+    }
+    final body = _decodeResponseMap(response);
+    final raw = body['feedback_by_message'];
+    if (raw is! Map) return <String, String>{};
+    return <String, String>{
+      for (final entry in raw.entries)
+        if (entry.value == 'comfortable' || entry.value == 'uncomfortable')
+          entry.key.toString(): entry.value.toString(),
+    };
   }
 
   /// Submit the protected receiver's free-form intervention report.
@@ -927,10 +972,18 @@ class ChatService {
     String filename = 'chat_image.jpg',
   }) async {
     try {
+      final optimized = await ImageOptimizationService.instance.optimize(
+        bytes,
+        profile: ImageOptimizationProfile.content,
+        filename: filename,
+      );
       final file = await _storage.createFile(
         bucketId: AppwriteConfig.chatAttachmentsBucketId,
         fileId: ID.unique(),
-        file: InputFile.fromBytes(bytes: bytes, filename: filename),
+        file: InputFile.fromBytes(
+          bytes: optimized.bytes,
+          filename: optimized.filename,
+        ),
       );
       return file.$id;
     } catch (e) {

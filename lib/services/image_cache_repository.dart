@@ -20,7 +20,7 @@ class ImageResource {
     required this.id,
     this.remoteUrl = false,
   });
-  String get key => '$bucket:$id';
+  String get key => remoteUrl ? '$bucket:$id' : '$bucket:$id:original-v2';
   @override
   bool operator ==(Object other) =>
       other is ImageResource &&
@@ -200,7 +200,7 @@ class ImageCacheRepository {
   Future<Uint8List> _download(ImageResource ref, int ticket) async {
     if (AppSession.instance.readOnly) throw StateError('圖片尚未快取，請連線後重試');
     try {
-      final Uint8List bytes;
+      late Uint8List bytes;
       if (downloader != null) {
         bytes = await downloader!(ref);
       } else if (ref.remoteUrl) {
@@ -217,7 +217,11 @@ class ImageCacheRepository {
         }
         bytes = response.bodyBytes;
       } else {
-        bytes = await Storage(AppwriteConfig.getClient())
+        final storage = Storage(AppwriteConfig.getClient());
+        // Appwrite preview transformations can apply legacy EXIF orientation a
+        // second time.  New uploads are already normalized WebP, while old
+        // uploads must be served byte-for-byte so they keep their prior angle.
+        bytes = await storage
             .getFileView(bucketId: ref.bucket, fileId: ref.id)
             .timeout(const Duration(seconds: 15));
       }

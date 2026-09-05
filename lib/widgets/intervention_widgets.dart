@@ -97,6 +97,7 @@ class ReceiverSafetyCard extends StatefulWidget {
   final FutureOr<void> Function(String feedback)? onSubmitFeedback;
   final void Function(String text)? onSubmitReport;
   final FutureOr<void> Function(InterventionActionOption option)? onAction;
+  final VoidCallback? onDismiss;
 
   const ReceiverSafetyCard({
     super.key,
@@ -104,6 +105,7 @@ class ReceiverSafetyCard extends StatefulWidget {
     this.onSubmitFeedback,
     this.onSubmitReport,
     this.onAction,
+    this.onDismiss,
   });
 
   @override
@@ -137,16 +139,19 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
     setState(() {
       _feedbackChoice = choice;
       _submittingFeedback = true;
+      _feedbackSubmitted = true;
+      _expanded = choice == 'uncomfortable';
     });
     try {
       await handler(choice);
-      if (!mounted) return;
-      setState(() {
-        _feedbackSubmitted = true;
-        _expanded = choice == 'uncomfortable';
-      });
     } catch (_) {
-      if (mounted) setState(() => _feedbackChoice = '');
+      if (mounted) {
+        setState(() {
+          _feedbackChoice = '';
+          _feedbackSubmitted = false;
+          _expanded = !widget.directive.showFeedbackButtons;
+        });
+      }
     } finally {
       if (mounted) setState(() => _submittingFeedback = false);
     }
@@ -268,13 +273,30 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
                     color: DreamyColors.brand(context),
                   ),
                   const SizedBox(width: 6),
-                  Text(
-                    '已收到你的回覆',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: DreamyColors.textSubColor(context),
-                      fontWeight: FontWeight.w600,
+                  Expanded(
+                    child: Text(
+                      _submittingFeedback
+                          ? '已選擇${_feedbackChoice == 'comfortable' ? '「沒問題」' : '「有問題」'}，正在送出'
+                          : '已收到你的回覆',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: DreamyColors.textSubColor(context),
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
+                  if (!_submittingFeedback && widget.onDismiss != null)
+                    IconButton(
+                      tooltip: '關閉提示',
+                      onPressed: widget.onDismiss,
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 44,
+                        height: 44,
+                      ),
+                      color: DreamyColors.textSubColor(context),
+                    ),
                 ],
               ),
             ],
@@ -349,16 +371,12 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
   }
 }
 
-/// A receiver safety card that stays visible until feedback is submitted.
-///
-/// A successful response shows its receipt state for [displayDuration] before
-/// expiring. A genuinely new intervention replaces the unanswered card and
-/// starts with no expiry timer.
+/// A receiver safety card that stays visible until the user closes it.
+/// A genuinely new intervention can replace the current card by changing its id.
 class TransientReceiverSafetyCard extends StatefulWidget {
   final String interventionId;
   final InterventionDirective directive;
-  final Duration displayDuration;
-  final VoidCallback onExpired;
+  final VoidCallback onDismiss;
   final FutureOr<void> Function(String feedback)? onSubmitFeedback;
   final void Function(String text)? onSubmitReport;
   final FutureOr<void> Function(InterventionActionOption option)? onAction;
@@ -367,8 +385,7 @@ class TransientReceiverSafetyCard extends StatefulWidget {
     super.key,
     required this.interventionId,
     required this.directive,
-    required this.onExpired,
-    this.displayDuration = const Duration(seconds: 3),
+    required this.onDismiss,
     this.onSubmitFeedback,
     this.onSubmitReport,
     this.onAction,
@@ -381,43 +398,10 @@ class TransientReceiverSafetyCard extends StatefulWidget {
 
 class _TransientReceiverSafetyCardState
     extends State<TransientReceiverSafetyCard> {
-  Timer? _timer;
-  bool _feedbackSubmitted = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _scheduleExpiry();
-  }
-
-  @override
-  void didUpdateWidget(TransientReceiverSafetyCard oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    final interventionChanged =
-        oldWidget.interventionId != widget.interventionId;
-    if (interventionChanged) _feedbackSubmitted = false;
-    if (interventionChanged ||
-        oldWidget.displayDuration != widget.displayDuration) {
-      _scheduleExpiry();
-    }
-  }
-
-  void _scheduleExpiry() {
-    _timer?.cancel();
-    _timer = null;
-    if (!_feedbackSubmitted) return;
-    _timer = Timer(widget.displayDuration, () {
-      if (mounted) widget.onExpired();
-    });
-  }
-
   Future<void> _submitFeedback(String feedback) async {
     final handler = widget.onSubmitFeedback;
     if (handler == null) return;
     await handler(feedback);
-    if (!mounted) return;
-    _feedbackSubmitted = true;
-    _scheduleExpiry();
   }
 
   @override
@@ -430,13 +414,8 @@ class _TransientReceiverSafetyCardState
           : _submitFeedback,
       onSubmitReport: widget.onSubmitReport,
       onAction: widget.onAction,
+      onDismiss: widget.onDismiss,
     );
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
   }
 }
 
@@ -504,7 +483,7 @@ class SenderReflectionBanner extends StatelessWidget {
               iconSize: 18,
               visualDensity: VisualDensity.compact,
               padding: EdgeInsets.zero,
-              constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+              constraints: const BoxConstraints.tightFor(width: 44, height: 44),
               color: DreamyColors.textSubColor(context),
             ),
         ],

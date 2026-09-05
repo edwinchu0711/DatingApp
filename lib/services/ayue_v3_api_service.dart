@@ -1,4 +1,5 @@
 import 'app_session.dart';
+import 'device_location_service.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -899,6 +900,7 @@ class AyueV3ApiService {
     String? aiRoomId,
     String? choiceId,
     String? choiceAction,
+    DeviceLocationSnapshot? deviceLocation,
   }) async* {
     final request =
         http.Request('POST', Uri.parse('$baseUrl/api/direct_chat/stream'))
@@ -914,6 +916,8 @@ class AyueV3ApiService {
             if (choiceId?.isNotEmpty == true) 'choice_id': choiceId,
             if (choiceAction?.isNotEmpty == true) 'choice_action': choiceAction,
             if (aiRoomId != null && aiRoomId.isNotEmpty) 'ai_room_id': aiRoomId,
+            if (deviceLocation != null)
+              'device_location': deviceLocation.toRequestJson(),
           });
     final response = await _client
         .send(request)
@@ -951,6 +955,7 @@ class AyueV3ApiService {
     final request =
         http.Request('POST', Uri.parse('$baseUrl/api/mediator/private/stream'))
           ..headers['Content-Type'] = 'application/json'
+          ..headers['X-Ayue-Stream-Tokens'] = 'v1'
           ..body = jsonEncode(<String, dynamic>{
             'user_id': userId,
             'other_id': otherId,

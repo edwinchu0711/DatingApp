@@ -4,9 +4,11 @@ import '../widgets/cached_app_image.dart';
 import 'package:flutter/material.dart';
 
 import '../models/post_model.dart';
+import '../navigation/app_page_route.dart';
 import '../services/post_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
+import 'create_post_page.dart';
 
 String relativeTime(DateTime created, {DateTime? now}) {
   final ref = now ?? DateTime.now();
@@ -25,6 +27,7 @@ class PostDetailPage extends StatefulWidget {
   final PostModel post;
   final bool isOwner;
   final VoidCallback? onDeleted;
+  final ValueChanged<PostModel>? onUpdated;
   final PostService? postService;
 
   const PostDetailPage({
@@ -32,6 +35,7 @@ class PostDetailPage extends StatefulWidget {
     required this.post,
     this.isOwner = false,
     this.onDeleted,
+    this.onUpdated,
     this.postService,
   });
 
@@ -41,6 +45,7 @@ class PostDetailPage extends StatefulWidget {
 
 class _PostDetailPageState extends State<PostDetailPage> {
   late final PostService _postService;
+  late PostModel _post;
   final PageController _pageController = PageController();
 
   int _currentPage = 0;
@@ -50,6 +55,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
   void initState() {
     super.initState();
     _postService = widget.postService ?? PostService();
+    _post = widget.post;
   }
 
   @override
@@ -111,10 +117,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
     setState(() => _isDeleting = true);
 
     try {
-      await _postService.deletePost(
-        post: widget.post,
-        userId: widget.post.userId,
-      );
+      await _postService.deletePost(post: _post, userId: _post.userId);
       if (!mounted) return;
       Navigator.pop(context);
       widget.onDeleted?.call();
@@ -125,6 +128,25 @@ class _PostDetailPageState extends State<PostDetailPage> {
         context,
       ).showSnackBar(const SnackBar(content: Text('刪除失敗，請稍後再試')));
     }
+  }
+
+  Future<void> _editPost() async {
+    if (_isDeleting) return;
+    final updated = await Navigator.push<PostModel>(
+      context,
+      AppPageRoute(
+        builder: (_) => CreatePostPage(
+          userId: _post.userId,
+          userName: _post.userName,
+          userPhotoId: _post.userPhotoId,
+          editingPost: _post,
+          postService: _postService,
+        ),
+      ),
+    );
+    if (!mounted || updated == null) return;
+    setState(() => _post = updated);
+    widget.onUpdated?.call(updated);
   }
 
   String _formatFullDate(DateTime dateTime) {
@@ -138,7 +160,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
 
   @override
   Widget build(BuildContext context) {
-    final post = widget.post;
+    final post = _post;
     final imageCount = post.imageIds.length;
 
     return Scaffold(
@@ -168,10 +190,6 @@ class _PostDetailPageState extends State<PostDetailPage> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             _buildCaptionSection(context),
-                            if (widget.isOwner) ...[
-                              const SizedBox(height: 24),
-                              _buildDeleteAction(context),
-                            ],
                             const SizedBox(height: 40),
                           ],
                         ),
@@ -188,7 +206,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
   }
 
   Widget _buildTopAuthorHeader(BuildContext context) {
-    final post = widget.post;
+    final post = _post;
     final textPrimary = DreamyColors.textPrimaryColor(context);
     final brand = DreamyColors.brand(context);
 
@@ -258,15 +276,27 @@ class _PostDetailPageState extends State<PostDetailPage> {
               ],
             ),
           ),
-          if (widget.isOwner) ...[
-            const SizedBox(width: 8),
-            DriftGlassCircleButton(
-              onTap: _isDeleting ? () {} : _confirmDelete,
-              icon: Icons.delete_outline_rounded,
-              size: 38,
-              iconColor: Theme.of(context).colorScheme.error,
+          if (widget.isOwner)
+            OtterActionMenu(
+              tooltip: '貼文選項',
+              icon: Icons.more_vert_rounded,
+              iconColor: textPrimary,
+              actions: [
+                OtterActionMenuAction(
+                  value: 'edit',
+                  label: '編輯',
+                  icon: Icons.edit_outlined,
+                  onTap: _isDeleting ? null : _editPost,
+                ),
+                OtterActionMenuAction(
+                  value: 'delete',
+                  label: '刪除',
+                  icon: Icons.delete_outline_rounded,
+                  destructive: true,
+                  onTap: _isDeleting ? null : _confirmDelete,
+                ),
+              ],
             ),
-          ],
         ],
       ),
     );
@@ -288,7 +318,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
                 onPageChanged: (i) => setState(() => _currentPage = i),
                 itemBuilder: (ctx, i) => _KeepAliveImagePage(
                   child: CachedAppImage(
-                    id: widget.post.imageIds[i],
+                    id: _post.imageIds[i],
                     bucket: AppwriteConfig.postsBucketId,
                     width: double.infinity,
                     height: double.infinity,
@@ -351,7 +381,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
 
   Widget _buildCaptionSection(BuildContext context) {
     final textPrimary = DreamyColors.textPrimaryColor(context);
-    final caption = widget.post.caption;
+    final caption = _post.caption;
     final hasCaption = caption != null && caption.trim().isNotEmpty;
 
     return DriftGlassPanel(
@@ -390,7 +420,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
               ),
               const SizedBox(width: 6),
               Text(
-                '發布於 ${_formatFullDate(widget.post.createdAt)}',
+                '發布於 ${_formatFullDate(_post.createdAt)}${_post.updatedAt.isAfter(_post.createdAt.add(const Duration(seconds: 1))) ? ' · 已編輯' : ''}',
                 style: TextStyle(
                   color: textPrimary.withValues(alpha: 0.5),
                   fontSize: 12,
@@ -399,36 +429,6 @@ class _PostDetailPageState extends State<PostDetailPage> {
             ],
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildDeleteAction(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      child: OutlinedButton.icon(
-        style: OutlinedButton.styleFrom(
-          padding: const EdgeInsets.symmetric(vertical: 14),
-          side: BorderSide(
-            color: Theme.of(context).colorScheme.error.withValues(alpha: 0.5),
-          ),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
-        ),
-        onPressed: _isDeleting ? null : _confirmDelete,
-        icon: Icon(
-          Icons.delete_outline_rounded,
-          color: Theme.of(context).colorScheme.error,
-        ),
-        label: Text(
-          '刪除這篇貼文',
-          style: TextStyle(
-            color: Theme.of(context).colorScheme.error,
-            fontSize: 15,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
       ),
     );
   }

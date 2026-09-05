@@ -15,6 +15,7 @@ class ChatComposerInput extends StatelessWidget {
   final EdgeInsetsGeometry? contentPadding;
   final double? borderWidth;
   final Color? borderColor;
+  final BorderRadius? borderRadius;
   const ChatComposerInput({
     super.key,
     required this.controller,
@@ -27,6 +28,7 @@ class ChatComposerInput extends StatelessWidget {
     this.contentPadding,
     this.borderWidth,
     this.borderColor,
+    this.borderRadius,
   });
   bool get _canSend =>
       enabled &&
@@ -68,6 +70,7 @@ class ChatComposerInput extends StatelessWidget {
         contentPadding: contentPadding,
         borderWidth: borderWidth,
         borderColor: borderColor,
+        borderRadius: borderRadius,
       ),
     ),
   );

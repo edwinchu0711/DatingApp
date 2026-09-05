@@ -76,6 +76,12 @@
       right: 0 !important;
       bottom: 0 !important;
     }
+    /* Flutter Web sizes its editable textarea to the rendered input bounds.
+       Border-box keeps the browser's native padding/border inside that size
+       instead of making the active editor 6px taller and wider. */
+    flutter-view textarea {
+      box-sizing: border-box !important;
+    }
   </style>
 </head>
 <body>

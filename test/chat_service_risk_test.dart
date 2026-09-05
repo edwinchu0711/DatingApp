@@ -118,6 +118,22 @@ void main() {
     expect(messages.single.triggeredByMsgId, 'real-msg-1');
   });
 
+  test('history polling bypasses intermediary caches', () async {
+    late http.Request captured;
+    final service = ChatService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response('{"messages":[]}', 200);
+      }),
+    );
+
+    await service.getMessages(currentUserId: 'owner', contactId: 'other');
+
+    expect(captured.headers['Cache-Control'], 'no-cache');
+    expect(captured.url.queryParameters['user_id'], 'owner');
+    expect(captured.url.queryParameters['_fresh'], matches(RegExp(r'^\d+$')));
+  });
+
   test('realtime event parses into a chat message for the room', () {
     final message = ChatMessage.fromRealtimeEvent(
       {
@@ -315,6 +331,44 @@ void main() {
     expect(sent.containsKey('detail'), isFalse);
   });
 
+  test(
+    'receiver feedback status is bounded and parses known choices',
+    () async {
+      late http.Request captured;
+      final service = ChatService(
+        client: MockClient((request) async {
+          captured = request;
+          return http.Response(
+            jsonEncode({
+              'feedback_by_message': {
+                'risk-1': 'comfortable',
+                'risk-2': 'uncomfortable',
+                'risk-3': 'pending',
+              },
+            }),
+            200,
+          );
+        }),
+      );
+
+      final statuses = await service.getReceiverFeedbackStatuses(
+        currentUserId: 'owner',
+        contactId: 'other',
+        triggeredByMessageIds: <String>['risk-1', 'risk-2', 'risk-1'],
+      );
+      final sent = jsonDecode(captured.body) as Map<String, dynamic>;
+
+      expect(captured.url.path, '/api/pair/risk_feedback/status');
+      expect(sent['user_id'], 'owner');
+      expect(sent['contact_id'], 'other');
+      expect(sent['triggered_by_msg_ids'], <String>['risk-1', 'risk-2']);
+      expect(statuses, <String, String>{
+        'risk-1': 'comfortable',
+        'risk-2': 'uncomfortable',
+      });
+    },
+  );
+
   test('submitAppeal posts sender appeal text', () async {
     late http.Request captured;
     final service = ChatService(
@@ -419,7 +473,14 @@ void main() {
         'timestamp': 1700000005,
         'metadata': jsonEncode(<String, dynamic>{
           'event_type': 'blocked_notice',
-          'risk': <String, dynamic>{'level': 'blocked', 'delivery': 'blocked'},
+          'risk': <String, dynamic>{
+            'level': 'blocked',
+            'delivery': 'blocked',
+            'triggered_by_msg_id': 'legacy-risk',
+            'receiver_directive': <String, dynamic>{
+              'action': 'show_blocked_notice',
+            },
+          },
         }),
       },
       currentUserId: 'owner',
@@ -427,5 +488,6 @@ void main() {
     );
 
     expect(message.blockedNoticePerspective, BlockedNoticePerspective.unknown);
+    expect(message.receiverDirective, isNull);
   });
 }
