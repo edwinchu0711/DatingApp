@@ -21,6 +21,7 @@ import 'appwrite_config.dart';
 /// before a chat list first renders avoids layout jumps when images load.
 class ChatImageCacheService {
   static const Duration maxAge = Duration(days: 3);
+  static const String _cacheVersion = 'original-v2';
 
   static final Map<String, Uint8List> _memoryCache = {};
   static final Map<String, ui.Size?> _sizeCache = {};
@@ -54,7 +55,7 @@ class ChatImageCacheService {
   }
 
   static String _cacheKey(String bucketId, String fileId) =>
-      '$bucketId/$fileId';
+      '$_cacheVersion/$bucketId/$fileId';
 
   /// Synchronous aspect ratio lookup for already-decoded images. Returns
   /// null when the size has not been parsed yet (never downloads).
@@ -72,7 +73,7 @@ class ChatImageCacheService {
   }
 
   File _fileFor(Directory dir, String bucketId, String fileId) =>
-      File('${dir.path}/${bucketId}_$fileId');
+      File('${dir.path}/${_cacheVersion}_${bucketId}_$fileId');
 
   /// Returns cached bytes for [fileId], downloading and storing them on a
   /// miss. Entries older than [maxAge] are deleted and re-downloaded.
@@ -166,11 +167,15 @@ class ChatImageCacheService {
     required String bucketId,
     required String key,
   }) async {
-    final bytes = _downloader != null
-        ? await _downloader(fileId)
-        : await Storage(
-            AppwriteConfig.getClient(),
-          ).getFileView(bucketId: bucketId, fileId: fileId);
+    late List<int> bytes;
+    if (_downloader != null) {
+      bytes = await _downloader(fileId);
+    } else {
+      final storage = Storage(AppwriteConfig.getClient());
+      // Preserve the bytes of pre-WebP uploads. Appwrite's preview endpoint
+      // can rotate an already-oriented legacy JPEG when applying EXIF again.
+      bytes = await storage.getFileView(bucketId: bucketId, fileId: fileId);
+    }
     if (!kIsWeb) {
       try {
         final dir = await _ensureCacheDir();

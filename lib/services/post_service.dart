@@ -1,5 +1,6 @@
 import 'app_session.dart';
 import 'image_cache_repository.dart';
+import 'image_optimization_service.dart';
 import 'package:appwrite/appwrite.dart';
 import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
@@ -28,8 +29,8 @@ class PostService {
         _db = _LivePostDb();
 
   PostService.withDeps({PostStorage? storage, PostDb? db})
-      : _storage = storage ?? _LivePostStorage(),
-        _db = db ?? _LivePostDb();
+    : _storage = storage ?? _LivePostStorage(),
+      _db = db ?? _LivePostDb();
 
   static bool isNetworkError(Object e) {
     final s = e.toString().toLowerCase();
@@ -63,13 +64,15 @@ class PostService {
     final startCount = uploadedIds.length;
     final total = images.length;
     final failed = <int>[];
+    Object? lastUploadError;
 
     Future<void> uploadOne(int imgIndex) async {
       try {
         final id = await _storage.uploadFile(images[imgIndex]);
         uploadedIds.add(id);
-      } catch (_) {
+      } catch (error) {
         failed.add(imgIndex);
+        lastUploadError = error;
       }
       onProgress?.call(uploadedIds.length, total);
     }
@@ -90,13 +93,16 @@ class PostService {
         } catch (e) {
           stillFailed.add(idx);
           lastError = e;
+          lastUploadError = e;
         }
       }
       if (stillFailed.isNotEmpty) {
         throw PostUploadException(
           uploadedIds: uploadedIds,
           failedCount: stillFailed.length,
-          isNetworkError: lastError != null && PostService.isNetworkError(lastError),
+          isNetworkError:
+              lastError != null && PostService.isNetworkError(lastError),
+          cause: lastUploadError,
         );
       }
     }
@@ -115,6 +121,7 @@ class PostService {
         uploadedIds: uploadedIds,
         failedCount: 0,
         isNetworkError: false,
+        cause: e,
       );
     }
   }
@@ -127,12 +134,12 @@ class PostService {
     required List<String> imageIds,
   }) =>
       _writeDocument(
-        userId: userId,
-        userName: userName,
-        userPhotoId: userPhotoId,
-        caption: caption,
-        imageIds: imageIds,
-      );
+    userId: userId,
+    userName: userName,
+    userPhotoId: userPhotoId,
+    caption: caption,
+    imageIds: imageIds,
+  );
 
   Future<PostModel> _writeDocument({
     required String userId,
@@ -192,13 +199,22 @@ class _LivePostStorage implements PostStorage {
 
   @override
   Future<String> uploadFile(XFile file) async {
-    final bytes = await file.readAsBytes();
-    final filename =
-        file.name.isNotEmpty ? file.name : 'photo_${DateTime.now().millisecondsSinceEpoch}.jpg';
+    final source = await file.readAsBytes();
+    final filename = file.name.isNotEmpty
+        ? file.name
+        : 'photo_${DateTime.now().millisecondsSinceEpoch}.jpg';
+    final optimized = await ImageOptimizationService.instance.optimize(
+      source,
+      profile: ImageOptimizationProfile.content,
+      filename: filename,
+    );
     final f = await _storage.createFile(
       bucketId: AppwriteConfig.postsBucketId,
       fileId: ID.unique(),
-      file: InputFile.fromBytes(bytes: bytes, filename: filename),
+      file: InputFile.fromBytes(
+        bytes: optimized.bytes,
+        filename: optimized.filename,
+      ),
     );
     return f.$id;
   }

@@ -13,7 +13,9 @@ import 'profile_setup_page.dart';
 import 'register_page.dart';
 
 class LoginPage extends StatefulWidget {
-  const LoginPage({super.key});
+  final AuthService? authService;
+
+  const LoginPage({super.key, this.authService});
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -23,10 +25,12 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
-  final AuthService _authService = AuthService();
+  late final AuthService _authService;
 
   bool _isLoading = false;
   bool _obscurePassword = true;
+  String? _credentialError;
+  String? _formError;
   String? _pingResult;
   bool _pingSuccess = false;
 
@@ -36,6 +40,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    _authService = widget.authService ?? AuthService();
     _logoController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1800),
@@ -43,9 +48,17 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
     _logoPulse = Tween<double>(begin: 0.96, end: 1.04).animate(
       CurvedAnimation(parent: _logoController, curve: Curves.easeInOut),
     );
+    _emailController.addListener(_clearLoginErrors);
+    _passwordController.addListener(_clearLoginErrors);
   }
 
   Future<void> _login() async {
+    if (_credentialError != null || _formError != null) {
+      setState(() {
+        _credentialError = null;
+        _formError = null;
+      });
+    }
     if (!_formKey.currentState!.validate()) return;
     setState(() => _isLoading = true);
     try {
@@ -56,11 +69,50 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
       await _maybeOfferNotificationPrompt();
       unawaited(PushNotificationService.instance.registerCurrentUser());
       if (mounted) await _navigateAfterLogin();
-    } catch (e) {
-      if (mounted) _showSnack('登入失敗：$e');
+    } on AppwriteException catch (error) {
+      if (!mounted) return;
+      if (_isInvalidCredential(error)) {
+        setState(() => _credentialError = 'Email 或密碼錯誤，請重新輸入');
+        _formKey.currentState?.validate();
+      } else {
+        setState(() => _formError = _localizedLoginError(error));
+      }
+    } catch (error) {
+      if (mounted) setState(() => _formError = _localizedLoginError(error));
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  bool _isInvalidCredential(AppwriteException error) {
+    final type = error.type?.toLowerCase() ?? '';
+    return error.code == 401 || type.contains('invalid_credentials');
+  }
+
+  String _localizedLoginError(Object error) {
+    if (error is AppwriteException) {
+      final type = error.type?.toLowerCase() ?? '';
+      if (error.code == 429 || type.contains('rate_limit')) {
+        return '嘗試次數過多，請稍後再試。';
+      }
+    }
+    final text = error.toString().toLowerCase();
+    if (text.contains('network') ||
+        text.contains('socket') ||
+        text.contains('connection') ||
+        text.contains('timeout')) {
+      return '目前無法連線，請檢查網路後再試。';
+    }
+    return '目前無法登入，請稍後再試。';
+  }
+
+  void _clearLoginErrors() {
+    if (!mounted || (_credentialError == null && _formError == null)) return;
+    setState(() {
+      _credentialError = null;
+      _formError = null;
+    });
+    _formKey.currentState?.validate();
   }
 
   Future<void> _maybeOfferNotificationPrompt() async {
@@ -150,12 +202,6 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
     }
   }
 
-  void _showSnack(String message) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(message)));
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -240,9 +286,51 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                             validator: (value) {
                               if (value?.isEmpty ?? true) return '請輸入密碼';
                               if (value!.length < 8) return '密碼至少 8 個字';
+                              if (_credentialError != null) {
+                                return _credentialError;
+                              }
                               return null;
                             },
                           ),
+                          if (_formError != null) ...[
+                            const SizedBox(height: 10),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 9,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.errorContainer,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.error_outline_rounded,
+                                    size: 17,
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.onErrorContainer,
+                                  ),
+                                  const SizedBox(width: 7),
+                                  Expanded(
+                                    child: Text(
+                                      _formError!,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        color: Theme.of(
+                                          context,
+                                        ).colorScheme.onErrorContainer,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 18),
                           GlowButton(
                             key: const Key('login_button'),
@@ -346,6 +434,8 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    _emailController.removeListener(_clearLoginErrors);
+    _passwordController.removeListener(_clearLoginErrors);
     _logoController.dispose();
     _emailController.dispose();
     _passwordController.dispose();

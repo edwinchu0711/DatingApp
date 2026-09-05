@@ -27,7 +27,9 @@ void main() {
     final bytes = await cache.getImageBytes('file-1');
 
     expect(bytes, [1, 2, 3]);
-    final cached = File('${tempDir.path}/69c77a4800264a720b8a_file-1');
+    final cached = File(
+      '${tempDir.path}/original-v2_69c77a4800264a720b8a_file-1',
+    );
     expect(cached.existsSync(), isTrue);
     expect(cached.readAsBytesSync(), [1, 2, 3]);
   });
@@ -59,7 +61,9 @@ void main() {
     );
 
     await cache.getImageBytes('file-1');
-    final cached = File('${tempDir.path}/69c77a4800264a720b8a_file-1');
+    final cached = File(
+      '${tempDir.path}/original-v2_69c77a4800264a720b8a_file-1',
+    );
     final old = DateTime.now().subtract(
       ChatImageCacheService.maxAge + const Duration(hours: 1),
     );
@@ -79,7 +83,7 @@ void main() {
     );
 
     await cache.getImageBytes('fresh');
-    final stale = File('${tempDir.path}/69c77a4800264a720b8a_stale')
+    final stale = File('${tempDir.path}/original-v2_69c77a4800264a720b8a_stale')
       ..writeAsBytesSync([9]);
     stale.setLastModifiedSync(
       DateTime.now().subtract(
@@ -92,7 +96,9 @@ void main() {
     expect(removed, 1);
     expect(stale.existsSync(), isFalse);
     expect(
-      File('${tempDir.path}/69c77a4800264a720b8a_fresh').existsSync(),
+      File(
+        '${tempDir.path}/original-v2_69c77a4800264a720b8a_fresh',
+      ).existsSync(),
       isTrue,
     );
   });

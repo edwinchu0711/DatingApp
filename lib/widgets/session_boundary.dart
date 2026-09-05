@@ -4,7 +4,6 @@ import '../services/app_session.dart';
 import '../services/auth_service.dart';
 import '../services/push_notification_service.dart';
 import '../pages/login_page.dart';
-import 'cached_app_image.dart';
 
 /// Lives above routes so reconnection and cross-tab logout also work while a
 /// conversation is covering the authentication route.
@@ -66,11 +65,5 @@ class _SessionBoundaryState extends State<SessionBoundary>
   }
 
   @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      if (AppSession.instance.readOnly)
-        const SafeArea(bottom: false, child: OfflineNotice()),
-      Expanded(child: widget.child),
-    ],
-  );
+  Widget build(BuildContext context) => widget.child;
 }

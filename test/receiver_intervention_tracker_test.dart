@@ -76,4 +76,68 @@ void main() {
       isNull,
     );
   });
+
+  test(
+    'server-confirmed feedback suppresses only the same intervention id',
+    () {
+      final tracker = ReceiverInterventionTracker();
+      tracker.ingest(const <ChatMessage>[], otherUserId: 'other');
+      tracker.markSeenAll(<String>['risk-answered']);
+      final answered = intervention('risk-answered', DateTime(2026, 9, 1, 10));
+      final genuinelyNew = intervention(
+        'risk-new',
+        DateTime(2026, 9, 1, 10, 0, 1),
+      );
+
+      final selected = tracker.ingest(<ChatMessage>[
+        answered,
+        genuinelyNew,
+      ], otherUserId: 'other');
+
+      expect(selected?.triggeredByMsgId, 'risk-new');
+      expect(
+        tracker.ingest(<ChatMessage>[answered], otherUserId: 'other'),
+        isNull,
+      );
+    },
+  );
+
+  test('a prompt cannot reappear until a later peer message exists', () {
+    final tracker = ReceiverInterventionTracker();
+    tracker.ingest(const <ChatMessage>[], otherUserId: 'other');
+    final first = intervention('risk-1', DateTime(2026, 9, 1, 10));
+
+    expect(tracker.ingest(<ChatMessage>[first], otherUserId: 'other'), first);
+    tracker.markPrompted(first);
+
+    final regeneratedForSameMessage = intervention(
+      'risk-regenerated',
+      DateTime(2026, 9, 1, 10),
+    );
+    expect(
+      tracker.ingest(<ChatMessage>[
+        regeneratedForSameMessage,
+      ], otherUserId: 'other'),
+      isNull,
+    );
+
+    final nextMessage = intervention('risk-2', DateTime(2026, 9, 1, 10, 0, 1));
+    expect(
+      tracker.ingest(<ChatMessage>[nextMessage], otherUserId: 'other'),
+      nextMessage,
+    );
+  });
+
+  test('restored prompt watermark prevents a card replay after re-entry', () {
+    final tracker = ReceiverInterventionTracker();
+    tracker.restoreLastPromptedAt(DateTime(2026, 9, 1, 10));
+    tracker.ingest(const <ChatMessage>[], otherUserId: 'other');
+
+    expect(
+      tracker.ingest(<ChatMessage>[
+        intervention('new-risk-id', DateTime(2026, 9, 1, 10)),
+      ], otherUserId: 'other'),
+      isNull,
+    );
+  });
 }

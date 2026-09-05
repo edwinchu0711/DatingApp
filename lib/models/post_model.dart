@@ -36,23 +36,23 @@ class PostModel {
   }
 
   Map<String, dynamic> toJson() => {
-        'userId': userId,
-        'userName': userName,
-        if (userPhotoId != null) 'userPhotoId': userPhotoId,
-        if (caption != null) 'caption': caption,
-        'imageIds': imageIds,
-        'createdAt': createdAt.toUtc().toIso8601String(),
-      };
+    'userId': userId,
+    'userName': userName,
+    if (userPhotoId != null) 'userPhotoId': userPhotoId,
+    if (caption != null) 'caption': caption,
+    'imageIds': imageIds,
+    'createdAt': createdAt.toUtc().toIso8601String(),
+  };
 
   PostModel copyWith({List<String>? imageIds, String? caption}) => PostModel(
-        id: id,
-        userId: userId,
-        userName: userName,
-        userPhotoId: userPhotoId,
-        caption: caption ?? this.caption,
-        imageIds: imageIds ?? this.imageIds,
-        createdAt: createdAt,
-      );
+    id: id,
+    userId: userId,
+    userName: userName,
+    userPhotoId: userPhotoId,
+    caption: caption ?? this.caption,
+    imageIds: imageIds ?? this.imageIds,
+    createdAt: createdAt,
+  );
 }
 
 String? _nullableString(dynamic v) =>
@@ -68,10 +68,12 @@ class PostUploadException implements Exception {
   final List<String> uploadedIds;
   final int failedCount;
   final bool isNetworkError;
+  final Object? cause;
   PostUploadException({
     required this.uploadedIds,
     required this.failedCount,
     required this.isNetworkError,
+    this.cause,
   });
   @override
   String toString() =>

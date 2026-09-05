@@ -144,6 +144,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       ..addAll(
         (snapshot['messages'] as List? ?? []).whereType<Map>().map(
           (m) => _PrivateChatEntry(
+            id: m['id']?.toString() ?? '',
+            timestamp: (m['timestamp'] as num?)?.toDouble() ?? 0,
             text: m['content']?.toString() ?? '',
             isMe: m['is_me'] == true,
             metadata: Map<String, dynamic>.from(m['metadata'] as Map? ?? {}),
@@ -180,9 +182,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
 
   bool get _isNearBottom {
     if (!_scrollController.hasClients) return true;
-    final max = _scrollController.position.maxScrollExtent;
-    final current = _scrollController.offset;
-    return (max - current) < 120;
+    return _scrollController.offset < 120;
   }
 
   Future<void> _loadMessages({bool silent = false}) async {
@@ -220,6 +220,11 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
             ),
           )
           .toList();
+      final wasNearBottom = _isNearBottom;
+      final restoreScroll = preserveChatScroll(
+        _scrollController,
+        reverse: true,
+      );
 
       bool hasChanged = false;
       final currentConfirmed = _messages.where((m) => !m.isPending).toList();
@@ -247,8 +252,10 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
           _isLoading = false;
         });
 
-        if (!silent || (hasChanged && _isNearBottom)) {
+        if (!silent || (hasChanged && wasNearBottom)) {
           _scrollToEnd();
+        } else {
+          restoreScroll();
         }
       }
     } catch (e) {
@@ -281,7 +288,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       _isSending = true;
       _processingChoiceId = isChoiceAction ? choiceId : null;
     });
-    _scrollToEnd();
+    _scrollToEnd(animated: true);
 
     try {
       AyueV3FinalResponse? response;
@@ -348,7 +355,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
           );
         }
       });
-      _scrollToEnd();
+      _scrollToEnd(animated: true);
     } catch (e) {
       if (mounted &&
           pendingIndex < _messages.length &&
@@ -434,14 +441,18 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     _scrollToEnd();
   }
 
-  void _scrollToEnd() {
+  void _scrollToEnd({bool animated = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scrollController.hasClients) return;
-      _scrollController.animateTo(
-        _scrollController.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 120),
-        curve: Curves.easeOut,
-      );
+      if (animated) {
+        _scrollController.animateTo(
+          0,
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOut,
+        );
+      } else {
+        _scrollController.jumpTo(0);
+      }
     });
   }
 
@@ -549,12 +560,15 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
                   ? const Center(child: TypingIndicator(label: '阿月看一下...'))
                   : ListView.builder(
                       controller: _scrollController,
+                      reverse: true,
                       padding: const EdgeInsets.fromLTRB(16, 18, 16, 20),
                       itemCount: _messages.length,
                       itemBuilder: (context, index) {
-                        final message = _messages[index];
-                        final bool? nextIsMe = (index + 1 < _messages.length)
-                            ? _messages[index + 1].isMe
+                        final messageIndex = _messages.length - 1 - index;
+                        final message = _messages[messageIndex];
+                        final bool? nextIsMe =
+                            (messageIndex + 1 < _messages.length)
+                            ? _messages[messageIndex + 1].isMe
                             : null;
                         final bool? isNextSameSender = nextIsMe != null
                             ? (nextIsMe == message.isMe)

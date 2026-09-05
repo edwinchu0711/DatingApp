@@ -3,10 +3,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app_session.dart';
 import 'cache/app_cache.dart';
 import 'image_cache_repository.dart';
+import 'image_optimization_service.dart';
 import 'package:appwrite/appwrite.dart';
 import 'package:appwrite/enums.dart';
 import 'package:appwrite/models.dart' as models;
 import 'package:flutter/foundation.dart';
+import 'package:image_picker/image_picker.dart';
 import 'appwrite_config.dart';
 import 'mock_auth_service.dart';
 
@@ -281,9 +283,9 @@ class AuthService {
         $createdAt: DateTime.now().toIso8601String(),
         $updatedAt: DateTime.now().toIso8601String(),
         bucketId: AppwriteConfig.bucketId,
-        name: filename,
+        name: 'profile_photo.webp',
         signature: '',
-        mimeType: 'image/jpeg',
+        mimeType: 'image/webp',
         sizeOriginal: bytes.length,
         chunksTotal: 1,
         chunksUploaded: 1,
@@ -291,19 +293,18 @@ class AuthService {
       );
     }
     AppSession.instance.requireWrite();
-    final isPng =
-        bytes.length >= 4 &&
-        bytes[0] == 137 &&
-        bytes[1] == 80 &&
-        bytes[2] == 78 &&
-        bytes[3] == 71;
-    final uploadName = isPng
-        ? filename.replaceFirst(RegExp(r'\.[^.]+$'), '.png')
-        : filename;
+    final optimized = await ImageOptimizationService.instance.optimize(
+      bytes,
+      profile: ImageOptimizationProfile.avatar,
+      filename: filename,
+    );
     final file = await _storage.createFile(
       bucketId: AppwriteConfig.bucketId,
       fileId: ID.unique(),
-      file: InputFile.fromBytes(bytes: bytes, filename: uploadName),
+      file: InputFile.fromBytes(
+        bytes: optimized.bytes,
+        filename: optimized.filename,
+      ),
     );
     return file;
   }
@@ -317,9 +318,9 @@ class AuthService {
         $createdAt: DateTime.now().toIso8601String(),
         $updatedAt: DateTime.now().toIso8601String(),
         bucketId: AppwriteConfig.bucketId,
-        name: 'mock_photo.jpg',
+        name: 'mock_photo.webp',
         signature: '',
-        mimeType: 'image/jpeg',
+        mimeType: 'image/webp',
         sizeOriginal: 1024,
         chunksTotal: 1,
         chunksUploaded: 1,
@@ -327,10 +328,20 @@ class AuthService {
       );
     }
     AppSession.instance.requireWrite();
+    final source = await XFile(filePath).readAsBytes();
+    final sourceName = Uri.file(filePath).pathSegments.last;
+    final optimized = await ImageOptimizationService.instance.optimize(
+      source,
+      profile: ImageOptimizationProfile.avatar,
+      filename: sourceName,
+    );
     final file = await _storage.createFile(
       bucketId: AppwriteConfig.bucketId,
       fileId: ID.unique(),
-      file: InputFile.fromPath(path: filePath),
+      file: InputFile.fromBytes(
+        bytes: optimized.bytes,
+        filename: optimized.filename,
+      ),
     );
     return file;
   }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dating_app/services/chat_service.dart';
 import 'package:dating_app/widgets/intervention_widgets.dart';
 import 'package:dating_app/widgets/report_user_sheet.dart';
@@ -91,51 +93,60 @@ void main() {
     expect(find.text('01:00'), findsNothing);
   });
 
-  testWidgets('receiver safety card waits for feedback then shows receipt', (
-    tester,
-  ) async {
-    const directive = InterventionDirective(
-      action: 'show_safety_info_card',
-      title: '已加強保護這段對話',
-      body: '這是一則新的安全提示。',
-      showFeedbackButtons: true,
-    );
-    var visible = true;
-    final submitted = <String>[];
+  testWidgets(
+    'receiver safety card reacts immediately and stays until closed',
+    (tester) async {
+      const directive = InterventionDirective(
+        action: 'show_safety_info_card',
+        title: '已加強保護這段對話',
+        body: '這是一則新的安全提示。',
+        showFeedbackButtons: true,
+      );
+      var visible = true;
+      final submitted = <String>[];
+      final responseGate = Completer<void>();
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: StatefulBuilder(
-            builder: (context, setState) => visible
-                ? TransientReceiverSafetyCard(
-                    interventionId: 'risk-new-1',
-                    directive: directive,
-                    onExpired: () => setState(() => visible = false),
-                    onSubmitFeedback: (feedback) async {
-                      submitted.add(feedback);
-                    },
-                  )
-                : const SizedBox.shrink(),
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => visible
+                  ? TransientReceiverSafetyCard(
+                      interventionId: 'risk-new-1',
+                      directive: directive,
+                      onDismiss: () => setState(() => visible = false),
+                      onSubmitFeedback: (feedback) async {
+                        submitted.add(feedback);
+                        await responseGate.future;
+                      },
+                    )
+                  : const SizedBox.shrink(),
+            ),
           ),
         ),
-      ),
-    );
+      );
 
-    expect(find.byType(ReceiverSafetyCard), findsOneWidget);
-    await tester.pump(const Duration(seconds: 10));
-    expect(find.byType(ReceiverSafetyCard), findsOneWidget);
+      expect(find.byType(ReceiverSafetyCard), findsOneWidget);
+      await tester.pump(const Duration(seconds: 10));
+      expect(find.byType(ReceiverSafetyCard), findsOneWidget);
 
-    await tester.tap(find.text('沒問題'));
-    await tester.pump();
-    expect(submitted, <String>['comfortable']);
-    expect(find.text('已收到你的回覆'), findsOneWidget);
+      await tester.tap(find.text('沒問題'));
+      await tester.pump();
+      expect(submitted, <String>['comfortable']);
+      expect(find.textContaining('正在送出'), findsOneWidget);
 
-    await tester.pump(const Duration(milliseconds: 2900));
-    expect(find.byType(ReceiverSafetyCard), findsOneWidget);
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(find.byType(ReceiverSafetyCard), findsNothing);
-  });
+      await tester.pump(const Duration(seconds: 10));
+      expect(find.byType(ReceiverSafetyCard), findsOneWidget);
+      responseGate.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('已收到你的回覆'), findsOneWidget);
+      expect(find.byTooltip('關閉提示'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('關閉提示'));
+      await tester.pump();
+      expect(find.byType(ReceiverSafetyCard), findsNothing);
+    },
+  );
 
   testWidgets(
     'receiver safety card stays open when feedback submission fails',
@@ -152,7 +163,7 @@ void main() {
             body: TransientReceiverSafetyCard(
               interventionId: 'risk-failed-feedback',
               directive: directive,
-              onExpired: () {},
+              onDismiss: () {},
               onSubmitFeedback: (_) async {
                 throw StateError('offline');
               },
@@ -172,13 +183,12 @@ void main() {
     },
   );
 
-  testWidgets('sanction-exempted sender banner exposes a close button', (
+  testWidgets('every non-blocking sender banner exposes a close button', (
     tester,
   ) async {
     const directive = InterventionDirective(
       action: 'show_reflection_banner',
-      body: '你先前的訊息已處置過，目前對話仍在安全觀察中。',
-      sanctionExempted: true,
+      body: '好的對話建立在雙方都舒適的節奏上。',
     );
     var visible = true;
 

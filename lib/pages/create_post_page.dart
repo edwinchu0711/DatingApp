@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../models/post_model.dart';
+import '../services/image_optimization_service.dart';
 import '../services/post_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
@@ -299,6 +300,12 @@ class _CreatePostPageState extends State<CreatePostPage>
   Widget _buildUploadOverlay(BuildContext context) {
     final value = _total == 0 ? 0.0 : _uploaded / _total;
     final isError = _uploadError != null;
+    final uploadFailure = _uploadError;
+    final errorMessage =
+        uploadFailure is PostUploadException &&
+            uploadFailure.cause is ImageOptimizationException
+        ? uploadFailure.cause.toString()
+        : '部分相片未能成功送出，請檢查網路連線狀態後重試。';
 
     return Positioned.fill(
       child: Container(
@@ -411,7 +418,7 @@ class _CreatePostPageState extends State<CreatePostPage>
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    '部分相片未能成功送出，請檢查網路連線狀態後重試。',
+                    errorMessage,
                     style: TextStyle(
                       color: DreamyColors.textSubColor(context),
                       fontSize: 13,
@@ -570,39 +577,77 @@ class _CreatePostPageState extends State<CreatePostPage>
   }
 
   Widget _buildMediaSection(BuildContext context) {
-    return Column(
-      children: [
-        if (_selectedImages.isNotEmpty) ...[
-          _buildSelectedGalleryCard(context),
-          const SizedBox(height: 12),
-        ],
-        _buildInlinePhotoGridSection(context),
-      ],
-    );
+    return _selectedImages.isEmpty
+        ? _buildInlinePhotoGridSection(context)
+        : _buildSelectedGalleryCard(context);
   }
 
   Widget _buildInlinePhotoGridSection(BuildContext context) {
-    if (_selectedImages.length >= _maxImages) return const SizedBox.shrink();
-    if (kIsWeb) {
-      return OutlinedButton.icon(
-        onPressed: _pickFromWeb,
-        icon: const Icon(Icons.photo_library_outlined),
-        label: const Text('選擇照片'),
-      );
-    }
-    return ChatImagePickerSheet(
-      key: ValueKey(_selectedImages.length),
-      maxSelection: _maxImages - _selectedImages.length,
-      onImagesPicked: _addPickedImages,
-      actionLabel: '選取照片後加入貼文',
+    return DriftCard(
+      radius: 16,
+      padding: const EdgeInsets.all(20),
+      fill: DreamyColors.surface(context).withValues(alpha: 0.88),
+      border: Border.all(
+        color: DreamyColors.brand(context).withValues(alpha: 0.32),
+        width: 1.2,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Align(
+            child: Container(
+              width: 58,
+              height: 58,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: DreamyColors.brand(context).withValues(alpha: 0.13),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                Icons.add_photo_alternate_outlined,
+                size: 30,
+                color: DreamyColors.brand(context),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            '加入 1–5 張照片',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: DreamyColors.textPrimaryColor(context),
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            '從相簿挑選這一刻，選好後再一次加入貼文。',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: DreamyColors.textSubColor(context),
+              fontSize: 12.5,
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: 16),
+          GlowButton(
+            onPressed: _pickFromWeb,
+            height: 48,
+            radius: 16,
+            icon: Icons.photo_library_outlined,
+            child: const Text('選擇照片'),
+          ),
+        ],
+      ),
     );
   }
 
   Widget _buildSelectedGalleryCard(BuildContext context) {
     return DriftCard(
-      radius: 6,
+      radius: 16,
       padding: const EdgeInsets.all(16),
-      fill: DreamyColors.surface(context).withValues(alpha: 0.75),
+      fill: DreamyColors.surface(context).withValues(alpha: 0.88),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -651,23 +696,26 @@ class _CreatePostPageState extends State<CreatePostPage>
             ],
           ),
           const SizedBox(height: 14),
-          SizedBox(
-            height: 130,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              physics: const BouncingScrollPhysics(),
-              itemCount:
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final columns = constraints.maxWidth >= 560 ? 5 : 3;
+              final count =
                   _selectedImages.length +
-                  (_selectedImages.length < _maxImages ? 1 : 0),
-              separatorBuilder: (_, _) => const SizedBox(width: 10),
-              itemBuilder: (ctx, i) {
-                if (i < _selectedImages.length) {
-                  return _buildImageThumbnailItem(context, i);
-                } else {
-                  return _buildAddMoreTile(context);
-                }
-              },
-            ),
+                  (_selectedImages.length < _maxImages ? 1 : 0);
+              return GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: count,
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: columns,
+                  crossAxisSpacing: 10,
+                  mainAxisSpacing: 10,
+                ),
+                itemBuilder: (ctx, i) => i < _selectedImages.length
+                    ? _buildImageThumbnailItem(context, i)
+                    : _buildAddMoreTile(context),
+              );
+            },
           ),
         ],
       ),
@@ -678,10 +726,8 @@ class _CreatePostPageState extends State<CreatePostPage>
     final imagePath = _selectedImages[index].path;
     final webBytes = _webPreviewBytes[imagePath];
     return Container(
-      width: 104,
-      height: 130,
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: DreamyColors.border(context).withValues(alpha: 0.6),
         ),
@@ -690,17 +736,15 @@ class _CreatePostPageState extends State<CreatePostPage>
       child: Stack(
         children: [
           ClipRRect(
-            borderRadius: BorderRadius.circular(5),
+            borderRadius: BorderRadius.circular(11),
             child: kIsWeb && webBytes != null
                 ? Image.memory(
                     webBytes,
                     fit: BoxFit.cover,
-                    width: 104,
-                    height: 130,
+                    width: double.infinity,
+                    height: double.infinity,
                     errorBuilder: (context, error, stackTrace) => Container(
                       color: DreamyColors.surface2(context),
-                      width: 104,
-                      height: 130,
                       child: Icon(
                         Icons.broken_image_rounded,
                         color: DreamyColors.textSubColor(context),
@@ -710,12 +754,10 @@ class _CreatePostPageState extends State<CreatePostPage>
                 : Image.file(
                     File(imagePath),
                     fit: BoxFit.cover,
-                    width: 104,
-                    height: 130,
+                    width: double.infinity,
+                    height: double.infinity,
                     errorBuilder: (context, error, stackTrace) => Container(
                       color: DreamyColors.surface2(context),
-                      width: 104,
-                      height: 130,
                       child: Icon(
                         Icons.broken_image_rounded,
                         color: DreamyColors.textSubColor(context),
@@ -762,13 +804,11 @@ class _CreatePostPageState extends State<CreatePostPage>
   Widget _buildAddMoreTile(BuildContext context) {
     return InkWell(
       onTap: _pickFromWeb,
-      borderRadius: BorderRadius.circular(6),
+      borderRadius: BorderRadius.circular(12),
       child: Container(
-        width: 104,
-        height: 130,
         decoration: BoxDecoration(
-          color: DreamyColors.surface2(context).withValues(alpha: 0.5),
-          borderRadius: BorderRadius.circular(6),
+          color: DreamyColors.surface2(context).withValues(alpha: 0.82),
+          borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: DreamyColors.brand(context).withValues(alpha: 0.4),
             width: 1.5,

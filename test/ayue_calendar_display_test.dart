@@ -1,6 +1,11 @@
 import 'package:dating_app/pages/ayue_calendar_page.dart';
+import 'package:dating_app/services/app_session.dart';
 import 'package:dating_app/services/ayue_v3_api_service.dart';
+import 'package:dating_app/services/cache/app_cache.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/memory_cache_store.dart';
 
 void main() {
   test('calendar event model reads the typed all-day flag', () {
@@ -49,4 +54,70 @@ void main() {
       );
     });
   });
+
+  testWidgets(
+    'cached calendar defaults missing access to on and keeps actions visible',
+    (tester) async {
+      final previousCache = AppCache.instanceForTesting;
+      final previousUser = AppSession.instance.user;
+      final previousMode = AppSession.instance.mode;
+      final cache = AppCache(store: MemoryCacheStore());
+      AppCache.instanceForTesting = cache;
+      AppSession.instance.user = <String, dynamic>{'\$id': 'owner'};
+      AppSession.instance.mode = SessionMode.offline;
+      addTearDown(() {
+        AppCache.instanceForTesting = previousCache;
+        AppSession.instance.user = previousUser;
+        AppSession.instance.mode = previousMode;
+      });
+      await cache.save('owner', 'calendar', '90-days', <String, dynamic>{
+        'events': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'event_id': 'event-1',
+            'source_type': 'personal',
+            'status': 'confirmed',
+            'title': '晚餐',
+            'start_at': '2026-09-05T18:00:00+08:00',
+            'end_at': '2026-09-05T19:00:00+08:00',
+            'all_day': false,
+            'timezone': 'Asia/Taipei',
+            'location': '',
+            'notes': '',
+            'participants': <String>[],
+            'revision': 1,
+          },
+        ],
+      });
+
+      await tester.pumpWidget(
+        const MaterialApp(home: AyueCalendarPage(userId: 'owner')),
+      );
+      await tester.pumpAndSettle();
+
+      final access = tester.widget<SwitchListTile>(find.byType(SwitchListTile));
+      expect(access.value, isTrue);
+      expect(find.widgetWithText(TextButton, '取消'), findsOneWidget);
+      final cancel = tester.widget<TextButton>(
+        find.widgetWithText(TextButton, '取消'),
+      );
+      expect(cancel.onPressed, isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      final snapshot = await cache.load('owner', 'calendar', '90-days');
+      await cache.save('owner', 'calendar', '90-days', <String, dynamic>{
+        ...snapshot!,
+        'mediator_access': false,
+      });
+      await tester.pumpWidget(
+        const MaterialApp(home: AyueCalendarPage(userId: 'owner')),
+      );
+      await tester.pumpAndSettle();
+      final disabledAccess = tester.widget<SwitchListTile>(
+        find.byType(SwitchListTile),
+      );
+      expect(disabledAccess.value, isFalse);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }

@@ -13,11 +13,14 @@ import 'package:image_picker/image_picker.dart';
 import '../services/chat_image_cache.dart';
 import '../services/chat_list_cache.dart';
 import '../services/chat_service.dart';
+import '../services/image_optimization_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../services/notification_api_service.dart';
 import '../services/push_notification_service.dart';
 import '../services/receiver_intervention_tracker.dart';
+import '../services/receiver_feedback_cache.dart';
 import '../services/risk_test_controls.dart';
+import '../services/sender_cooldown_cache.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/chat_gif_content.dart';
 import '../widgets/chat_image_content.dart';
@@ -142,6 +145,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   ChatMessage? _receiverCardTarget;
   final ReceiverInterventionTracker _receiverInterventions =
       ReceiverInterventionTracker();
+  final ReceiverFeedbackCache _receiverFeedbackCache = ReceiverFeedbackCache();
 
   String? _noticeMessage;
   bool _isNoticeError = false;
@@ -150,6 +154,8 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   // 寄件方介入狀態（指令驅動）
   InterventionDirective? _senderBannerDirective;
   final SenderCooldownController _senderCooldown = SenderCooldownController();
+  final SenderCooldownCache _senderCooldownCache = SenderCooldownCache();
+  bool _cooldownCacheReady = false;
 
   // 收件方介入狀態（指令驅動）
   // 初次載入只建立歷史基線；停留期間才顯示新收到的 receiver directive。
@@ -180,7 +186,15 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     _hasMediatorUnread = widget.mediatorUnreadCount > 0;
     _scrollController.addListener(_onScrollChanged);
     _openCachedConversation();
-    _loadRiskState();
+    final cachedCooldown = _senderCooldownCache.peekRemaining(
+      widget.currentUserId,
+      _conversationId,
+    );
+    if (cachedCooldown > 0) {
+      _senderCooldown.start(cachedCooldown);
+      _cooldownCacheReady = true;
+    }
+    unawaited(_restoreCachedCooldownThenSync());
     _startPolling();
     _startMediatorUnreadPolling();
   }
@@ -220,13 +234,20 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         .reversed
         .toList();
     _isLoading = false;
-    // Seed safety history without replaying a cached intervention.
-    _receiverInterventions.ingest(_messages, otherUserId: widget.otherUserId);
+    // Cached history is display-only. Only the first authoritative server
+    // response may establish the safety-card baseline; otherwise a stale room
+    // snapshot makes old interventions look newly arrived on the first poll.
   }
 
   @override
   Future<void> refreshCachedRoom() => _loadMessages();
   Future<void> _openCachedConversation() async {
+    final localState = await _receiverFeedbackCache.loadState(
+      widget.currentUserId,
+      _conversationId,
+    );
+    _receiverInterventions.markSeenAll(localState.feedbackByMessage.keys);
+    _receiverInterventions.restoreLastPromptedAt(localState.lastPromptedAt);
     await bindRoomCache(widget.currentUserId, 'pair:$_conversationId');
     if (!mounted) return;
     if (AppSession.instance.readOnly) {
@@ -303,6 +324,35 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     );
   }
 
+  Future<void> _syncReceiverFeedbackState(List<ChatMessage> messages) async {
+    final candidateIds = <String>{
+      for (final message in messages)
+        if (message.triggeredByMsgId.isNotEmpty &&
+            message.receiverDirective != null &&
+            !message.receiverDirective!.suppressed &&
+            message.receiverDirective!.action != 'show_ambient_icon' &&
+            !_receiverInterventions.hasSeen(message.triggeredByMsgId))
+          message.triggeredByMsgId,
+    };
+    if (candidateIds.isEmpty) return;
+    try {
+      final statuses = await _chatService.getReceiverFeedbackStatuses(
+        currentUserId: widget.currentUserId,
+        contactId: widget.otherUserId,
+        triggeredByMessageIds: candidateIds,
+      );
+      _receiverInterventions.markSeenAll(statuses.keys);
+      await _receiverFeedbackCache.merge(
+        widget.currentUserId,
+        _conversationId,
+        statuses,
+      );
+    } catch (error) {
+      // Feedback reconciliation must not block genuinely new safety guidance.
+      debugPrint('Failed to sync receiver feedback state: $error');
+    }
+  }
+
   bool _passesReceiverThrottle(InterventionDirective directive) {
     final window = directive.displayThrottleSeconds;
     if (window <= 0) return true;
@@ -324,11 +374,18 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   Future<void> _submitReceiverFeedback(String choice) async {
     final target = _receiverCardTarget;
     if (target == null) return;
+    final interventionId = target.triggeredByMsgId;
     try {
       await _chatService.submitFeedback(
-        triggeredByMsgId: target.triggeredByMsgId,
+        triggeredByMsgId: interventionId,
         role: 'receiver',
         feedback: choice,
+      );
+      _receiverInterventions.markSeen(interventionId);
+      await _receiverFeedbackCache.merge(
+        widget.currentUserId,
+        _conversationId,
+        <String, String>{interventionId: choice},
       );
     } catch (e) {
       debugPrint('Failed to submit feedback: $e');
@@ -356,6 +413,20 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     }
   }
 
+  Future<void> _restoreCachedCooldownThenSync() async {
+    final cached = await _senderCooldownCache.remaining(
+      widget.currentUserId,
+      _conversationId,
+    );
+    if (!mounted) return;
+    setState(() => _cooldownCacheReady = true);
+    if (cached > 0) {
+      if (_showImagePicker) setState(() => _showImagePicker = false);
+      _senderCooldown.start(cached);
+    }
+    await _loadRiskState();
+  }
+
   Future<void> _loadRiskState() async {
     try {
       final conversationId = _chatService.getRoomId(
@@ -374,13 +445,20 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       );
       if (!mounted) return;
       if (skippedForTesting) {
+        await _senderCooldownCache.clear(widget.currentUserId, conversationId);
         _senderCooldown.stop();
         return;
       }
-      if (_showImagePicker && snapshot.remainingCooldown > 0) {
+      final effective = await _senderCooldownCache.mergeServerRemaining(
+        widget.currentUserId,
+        conversationId,
+        snapshot.remainingCooldown,
+      );
+      if (!mounted) return;
+      if (_showImagePicker && effective > 0) {
         setState(() => _showImagePicker = false);
       }
-      _senderCooldown.start(snapshot.remainingCooldown);
+      _senderCooldown.start(effective);
     } catch (e) {
       debugPrint('Failed to restore risk state: $e');
     }
@@ -534,6 +612,13 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       }
       setState(markRoomSynced);
       final reconciled = reconcileChatMessages(_messages, messages);
+      final firstLiveHistory = !_receiverInterventions.historySeeded;
+      if (firstLiveHistory) {
+        _receiverInterventions.ingest(
+          reconciled,
+          otherUserId: widget.otherUserId,
+        );
+      }
       final changed = _isLoading || !_sameMessages(_messages, reconciled);
       if (!changed) return;
       unawaited(_prefetchRemoteImages(reconciled));
@@ -541,14 +626,24 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         _messages = reconciled;
         _isLoading = false;
       });
-      final candidate = _nextReceiverCandidate();
+      await _syncReceiverFeedbackState(reconciled);
+      if (!mounted) return;
+      final candidate = firstLiveHistory ? null : _nextReceiverCandidate();
       if (candidate != null) {
         final d = candidate.receiverDirective!;
         if (_passesReceiverThrottle(d)) {
+          _receiverInterventions.markPrompted(candidate);
           setState(() {
             _receiverCardTarget = candidate;
             _lastInterventionShownAt[d.action] = DateTime.now();
           });
+          unawaited(
+            _receiverFeedbackCache.markPromptShown(
+              widget.currentUserId,
+              _conversationId,
+              candidate.timestamp,
+            ),
+          );
         }
       }
       restoreScroll();
@@ -734,7 +829,13 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         if (directive.cooldownSeconds > 0 && !skippedForTesting) {
           if (_showImagePicker) setState(() => _showImagePicker = false);
           _senderCooldown.start(directive.cooldownSeconds);
-          unawaited(_loadRiskState());
+          unawaited(
+            _senderCooldownCache.remember(
+              widget.currentUserId,
+              conversationId,
+              directive.cooldownSeconds,
+            ),
+          );
         }
         await showDialog<void>(
           context: context,
@@ -768,6 +869,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     // Give immediate visual feedback. On Web, SharedPreferences persistence can
     // take long enough that awaiting it first makes the first tap look ignored.
     _senderCooldown.stop();
+    unawaited(_senderCooldownCache.clear(widget.currentUserId, conversationId));
     _showInlineNotice('測試帳號：已解除本機冷卻。');
 
     final skipped = await RiskTestControls.skipCooldown(
@@ -790,12 +892,34 @@ class _ChatRoomPageState extends State<ChatRoomPage>
 
   void _toggleImagePicker() {
     if (!roomActionsEnabled || _isSendingImage) return;
+    if (kIsWeb) {
+      // Browser file inputs must be opened during the original click gesture.
+      // Mounting the inline picker first defers ImagePicker to initState and
+      // browsers reject that delayed request as lacking user activation.
+      FocusScope.of(context).unfocus();
+      unawaited(_pickWebImage());
+      return;
+    }
     if (!_showImagePicker) {
       FocusScope.of(context).unfocus();
     }
     setState(() {
       _showImagePicker = !_showImagePicker;
     });
+  }
+
+  Future<void> _pickWebImage() async {
+    try {
+      final picked = await ChatImagePickerSheet.pick(context);
+      if (picked != null && mounted) {
+        await _onImagePickedFromInline(picked);
+      }
+    } catch (error) {
+      debugPrint('Web image pick error: $error');
+      if (mounted) {
+        _showInlineNotice('目前無法開啟圖片，請稍後再試。', isError: true);
+      }
+    }
   }
 
   Future<void> _onImagePickedFromInline(XFile picked) async {
@@ -964,7 +1088,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                 ),
                 interventionId: _receiverCardTarget!.triggeredByMsgId,
                 directive: _receiverCardTarget!.receiverDirective!,
-                onExpired: _dismissReceiverCard,
+                onDismiss: _dismissReceiverCard,
                 onSubmitFeedback: _submitReceiverFeedback,
                 onSubmitReport: _submitReceiverReport,
                 onAction: _handleReceiverAction,
@@ -1511,15 +1635,22 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                   ),
                 ),
               ),
-              GestureDetector(
-                onTap: () {
+              IconButton(
+                tooltip: '關閉提示',
+                onPressed: () {
                   _noticeTimer?.cancel();
                   setState(() => _noticeMessage = null);
                 },
-                child: Icon(
+                icon: Icon(
                   Icons.close_rounded,
                   size: 16,
                   color: DreamyColors.textSubColor(context),
+                ),
+                padding: EdgeInsets.zero,
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints.tightFor(
+                  width: 44,
+                  height: 44,
                 ),
               ),
             ],
@@ -1534,6 +1665,16 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     String? localMessageId, {
     required String contentLabel,
   }) {
+    if (error is ImageOptimizationException) {
+      if (localMessageId != null) {
+        setState(
+          () =>
+              _messages.removeWhere((message) => message.id == localMessageId),
+        );
+      }
+      _showInlineNotice(error.message, isError: true);
+      return;
+    }
     final statusCode = error is ChatServiceException ? error.statusCode : null;
     if (statusCode == 403 || statusCode == 503) {
       if (localMessageId != null) {
@@ -1593,16 +1734,15 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                 if (_senderBannerDirective != null)
                   SenderReflectionBanner(
                     directive: _senderBannerDirective!,
-                    onDismiss: _senderBannerDirective!.sanctionExempted
-                        ? () {
-                            setState(() => _senderBannerDirective = null);
-                          }
-                        : null,
+                    onDismiss: () {
+                      setState(() => _senderBannerDirective = null);
+                    },
                   ),
                 ListenableBuilder(
                   listenable: _senderCooldown,
                   builder: (context, _) {
                     final cooling = _senderCooldown.isCooling;
+                    final controlsLocked = cooling || !_cooldownCacheReady;
                     return Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -1647,7 +1787,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                           children: [
                             IconButton(
                               tooltip: '傳送圖片',
-                              onPressed: _isSendingImage || cooling
+                              onPressed: _isSendingImage || controlsLocked
                                   ? null
                                   : _toggleImagePicker,
                               icon: Icon(
@@ -1665,7 +1805,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                               child: ChatComposerInput(
                                 controller: _messageController,
                                 focusNode: _messageFocusNode,
-                                enabled: roomActionsEnabled && !cooling,
+                                enabled: roomActionsEnabled && !controlsLocked,
                                 onTap: () {
                                   if (_showImagePicker) {
                                     setState(() {
@@ -1691,7 +1831,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                             ),
                             const SizedBox(width: 8),
                             GlowButton(
-                              onPressed: !roomActionsEnabled || cooling
+                              onPressed: !roomActionsEnabled || controlsLocked
                                   ? null
                                   : _sendMessage,
                               height: isDrift ? 38 : 48,
