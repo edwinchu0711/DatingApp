@@ -414,6 +414,13 @@ class AppTheme {
           ? Brightness.light
           : Brightness.dark,
       scaffoldBackgroundColor: config.background,
+      pageTransitionsTheme: PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: PredictiveBackPageTransitionsBuilder(
+            fallbackColor: config.background,
+          ),
+        },
+      ),
       colorScheme: scheme,
       appBarTheme: AppBarTheme(
         backgroundColor: Colors.transparent,
@@ -501,10 +508,7 @@ class AppTheme {
             : isDrift
             ? config.surfaceContainerLow
             : const Color(0xFF2A2A2A),
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 14,
-          vertical: 8,
-        ),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(
             isRetro

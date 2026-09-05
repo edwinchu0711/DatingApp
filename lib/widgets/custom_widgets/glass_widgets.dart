@@ -298,6 +298,7 @@ class GlassInput extends StatelessWidget {
   final FocusNode? focusNode;
   final int? maxLines;
   final int? maxLength;
+  final String? counterText;
   final bool enabled;
   final ValueChanged<String>? onSubmitted;
 
@@ -315,6 +316,7 @@ class GlassInput extends StatelessWidget {
     this.focusNode,
     this.maxLines = 1,
     this.maxLength,
+    this.counterText,
     this.enabled = true,
     this.onSubmitted,
   });
@@ -341,6 +343,7 @@ class GlassInput extends StatelessWidget {
         isDense: true,
         contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         labelText: label,
+        counterText: counterText,
         labelStyle: TextStyle(
           fontSize: 13,
           color: DreamyColors.textSubColor(context),
@@ -432,6 +435,7 @@ class AnimatedInputField extends StatelessWidget {
   final FocusNode? focusNode;
   final int? maxLines;
   final int? maxLength;
+  final String? counterText;
 
   const AnimatedInputField({
     super.key,
@@ -447,6 +451,7 @@ class AnimatedInputField extends StatelessWidget {
     this.focusNode,
     this.maxLines = 1,
     this.maxLength,
+    this.counterText,
   });
 
   @override
@@ -464,6 +469,7 @@ class AnimatedInputField extends StatelessWidget {
       focusNode: focusNode,
       maxLines: maxLines,
       maxLength: maxLength,
+      counterText: counterText,
     );
   }
 }
@@ -488,6 +494,7 @@ class SystemInputField extends StatelessWidget {
   final EdgeInsetsGeometry? contentPadding;
   final double? borderWidth;
   final Color? borderColor;
+  final BorderRadius? borderRadius;
 
   const SystemInputField({
     super.key,
@@ -508,11 +515,13 @@ class SystemInputField extends StatelessWidget {
     this.contentPadding,
     this.borderWidth,
     this.borderColor,
+    this.borderRadius,
   });
 
   @override
   Widget build(BuildContext context) {
     final isDrift = DreamyColors.isEtherealDrift(context);
+    final effectiveBorderRadius = borderRadius ?? BorderRadius.circular(10);
     return TextField(
       controller: controller,
       focusNode: focusNode,
@@ -552,11 +561,11 @@ class SystemInputField extends StatelessWidget {
         ),
         counterText: counterText,
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: effectiveBorderRadius,
           borderSide: BorderSide.none,
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: effectiveBorderRadius,
           borderSide: BorderSide(
             color:
                 borderColor ??
@@ -565,14 +574,14 @@ class SystemInputField extends StatelessWidget {
           ),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: effectiveBorderRadius,
           borderSide: BorderSide(
             color: borderColor ?? DreamyColors.brand(context),
             width: borderWidth ?? 1.5,
           ),
         ),
         disabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: effectiveBorderRadius,
           borderSide: BorderSide(
             color:
                 borderColor ??

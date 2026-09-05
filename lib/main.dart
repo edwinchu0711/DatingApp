@@ -81,7 +81,15 @@ class MyApp extends StatelessWidget {
                       ? Brightness.light
                       : Brightness.dark,
                 ),
-                child: SessionBoundary(child: child ?? const SizedBox.shrink()),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    const RepaintBoundary(
+                      child: DreamyBackground(child: SizedBox.expand()),
+                    ),
+                    SessionBoundary(child: child ?? const SizedBox.shrink()),
+                  ],
+                ),
               );
             },
             home: const AuthCheck(),

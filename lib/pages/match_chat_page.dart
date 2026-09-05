@@ -13,10 +13,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../services/ai_room_cache.dart';
 import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
+import '../services/device_location_service.dart';
 import '../services/event_intro_card_filter.dart';
 import '../services/matchmaking_api_service.dart';
 import '../services/notification_api_service.dart';
 import '../services/push_notification_service.dart';
+import '../services/streaming_text_pacer.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import '../widgets/chat_choice_controls.dart';
@@ -89,7 +91,9 @@ class _MatchChatPageState extends State<MatchChatPage>
   final Set<String> _pendingCardActions = {};
   final Set<String> _finishedCardActions = {};
   final Set<String> _selectedMentionIds = {};
+  final GlobalKey _mentionButtonKey = GlobalKey();
   List<Map<String, dynamic>> _mentionContacts = const [];
+  bool _isLoadingMentionContacts = true;
   String _assessmentState = '';
   String _assessmentKind = '';
   int? _assessmentRevision;
@@ -98,7 +102,7 @@ class _MatchChatPageState extends State<MatchChatPage>
   int _recentContextRevision = 0;
   int _contextPollGeneration = 0;
   int? _streamingEntryIndex;
-  final StringBuffer _streamingBuffer = StringBuffer();
+  late final StreamingTextPacer _streamingTextPacer;
   String? _processingChoiceId;
 
   // Multi-room surface: the title of the current room and the cached room list
@@ -121,6 +125,7 @@ class _MatchChatPageState extends State<MatchChatPage>
   @override
   void initState() {
     super.initState();
+    _streamingTextPacer = StreamingTextPacer(onText: _renderStreamingText);
     _scrollController.addListener(_onHistoryScroll);
     _initializeUser();
   }
@@ -201,6 +206,9 @@ class _MatchChatPageState extends State<MatchChatPage>
     }
 
     setState(() => _userId = user.$id);
+    // Contacts are independent from room history. Start this immediately so
+    // the mention action is ready when the composer becomes interactive.
+    unawaited(_loadMentionContacts(user.$id));
     await bindRoomCache(user.$id, 'public:${widget.aiRoomId ?? 'legacy'}');
     if (!mounted) return;
     if (AppSession.instance.readOnly) {
@@ -415,7 +423,6 @@ class _MatchChatPageState extends State<MatchChatPage>
 
       _isInitializing = false;
     });
-    unawaited(_loadMentionContacts(userId));
     if (jumpAfterLoad) {
       _jumpToBottom();
     } else {
@@ -479,7 +486,6 @@ class _MatchChatPageState extends State<MatchChatPage>
           : int.tryParse(json['assessment_revision']?.toString() ?? '');
       _isInitializing = false;
     });
-    unawaited(_loadMentionContacts(userId));
     unawaited(_loadAiRooms());
     if (jumpAfterLoad) {
       _jumpToBottom();
@@ -546,9 +552,14 @@ class _MatchChatPageState extends State<MatchChatPage>
     });
     _scrollToEnd();
     _streamingEntryIndex = null;
-    _streamingBuffer.clear();
+    _streamingTextPacer.reset();
 
     try {
+      final locationService = DeviceLocationService.instance;
+      if (locationService.state.enabled &&
+          locationService.activeSnapshot == null) {
+        await locationService.refreshIfEnabled();
+      }
       AyueV3FinalResponse? response;
       await for (final event in _ayueV3Service.streamPublicMessage(
         userId: userId,
@@ -558,6 +569,7 @@ class _MatchChatPageState extends State<MatchChatPage>
         aiRoomId: widget.aiRoomId,
         choiceId: choiceId,
         choiceAction: choiceAction,
+        deviceLocation: locationService.activeSnapshot,
       )) {
         if (!mounted) return;
         if (event.type == 'run_started') {
@@ -589,6 +601,7 @@ class _MatchChatPageState extends State<MatchChatPage>
       if (response == null) {
         throw const AyueV3ApiException('連線中斷，請稍後再試。');
       }
+      await _streamingTextPacer.drain();
       if (!mounted) return;
       _clearProgress();
       _applyFinalState(response);
@@ -648,7 +661,7 @@ class _MatchChatPageState extends State<MatchChatPage>
         });
       }
       _streamingEntryIndex = null;
-      _streamingBuffer.clear();
+      _streamingTextPacer.reset();
       final mediatorCard = response.mediatorCard;
       if (mediatorCard != null) {
         final metadata = mediatorCard['metadata'];
@@ -667,12 +680,25 @@ class _MatchChatPageState extends State<MatchChatPage>
         _scrollToEnd();
       }
     } catch (e) {
+      final streamingIndex = _streamingEntryIndex;
+      if (mounted &&
+          _streamingTextPacer.hasVisibleText &&
+          streamingIndex != null &&
+          streamingIndex < _messages.length) {
+        setState(() {
+          _messages[streamingIndex] = _ChatEntry(
+            text: '${_streamingTextPacer.visibleText}\n\n（回覆中斷）',
+            isMe: false,
+            timestamp: _messages[streamingIndex].timestamp,
+          );
+        });
+      }
       if (mounted) _showError(e.toString());
       unawaited(_refreshChoiceStates());
     } finally {
       _clearProgress();
       _streamingEntryIndex = null;
-      _streamingBuffer.clear();
+      _streamingTextPacer.reset();
       if (mounted) {
         setState(() {
           _isSending = false;
@@ -844,6 +870,9 @@ class _MatchChatPageState extends State<MatchChatPage>
   }
 
   Future<void> _loadMentionContacts(String userId) async {
+    if (mounted && !_isLoadingMentionContacts) {
+      setState(() => _isLoadingMentionContacts = true);
+    }
     try {
       final contacts = await _ayueV3Service.getContacts(userId);
       if (!mounted) return;
@@ -855,9 +884,11 @@ class _MatchChatPageState extends State<MatchChatPage>
                   contact['id']?.toString().isNotEmpty == true,
             )
             .toList();
+        _isLoadingMentionContacts = false;
       });
     } catch (_) {
       // Mention selection is optional and must not block Public Ayue.
+      if (mounted) setState(() => _isLoadingMentionContacts = false);
     }
   }
 
@@ -909,20 +940,21 @@ class _MatchChatPageState extends State<MatchChatPage>
   }
 
   void _appendStreamingToken(String fragment) {
-    if (!mounted || fragment.isEmpty) return;
+    _streamingTextPacer.add(fragment);
+  }
+
+  void _renderStreamingText(String visibleText) {
+    if (!mounted || visibleText.isEmpty) return;
     final index = _streamingEntryIndex;
     setState(() {
-      _streamingBuffer.write(fragment);
       if (index != null && index < _messages.length) {
         _messages[index] = _ChatEntry(
-          text: _streamingBuffer.toString(),
+          text: visibleText,
           isMe: false,
           timestamp: _messages[index].timestamp,
         );
       } else {
-        _messages.add(
-          _ChatEntry(text: _streamingBuffer.toString(), isMe: false),
-        );
+        _messages.add(_ChatEntry(text: visibleText, isMe: false));
         _streamingEntryIndex = _messages.length - 1;
         if (_showProgress) _progressTimer?.cancel();
       }
@@ -2249,18 +2281,34 @@ class _MatchChatPageState extends State<MatchChatPage>
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    if (_mentionContacts.isNotEmpty) ...[
-                      IconButton(
-                        tooltip: '提及已接受的聯絡人',
-                        onPressed: disabled || _isSending
-                            ? null
-                            : _showMentionPicker,
-                        icon: const Icon(Icons.alternate_email_rounded),
+                    SizedBox(
+                      key: _mentionButtonKey,
+                      child: Tooltip(
+                        message: _isLoadingMentionContacts
+                            ? '正在載入可提及的聯絡人'
+                            : '提及已接受的聯絡人',
+                        child: GlowButton(
+                          key: const ValueKey('match-chat-mention-button'),
+                          onPressed: disabled || _isSending
+                              ? null
+                              : _showMentionPicker,
+                          outlined: true,
+                          height: isDrift ? 38 : 48,
+                          radius: isDrift ? 18 : 24,
+                          padding: EdgeInsets.symmetric(
+                            horizontal: isDrift ? 10 : 14,
+                          ),
+                          child: Icon(
+                            Icons.alternate_email_rounded,
+                            size: isDrift ? 18 : 24,
+                          ),
+                        ),
                       ),
-                      const SizedBox(width: 2),
-                    ],
+                    ),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: ChatComposerInput(
+                        key: const ValueKey('match-chat-composer-input'),
                         controller: _messageController,
                         enabled:
                             !disabled &&
@@ -2268,10 +2316,19 @@ class _MatchChatPageState extends State<MatchChatPage>
                         onSubmitted: (_) => _sendMessage(),
                         hint: '說一點最近的你...',
                         fontSize: isDrift ? 15 : 16,
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: isDrift ? 12 : 14,
+                        ),
+                        borderWidth: 2,
+                        borderColor: DreamyColors.border(context).withValues(
+                          alpha: DreamyColors.isLight(context) ? 0.9 : 1.0,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 8),
                     GlowButton(
+                      key: const ValueKey('match-chat-send-button'),
                       onPressed: disabled || _isSending ? null : _sendMessage,
                       height: isDrift ? 38 : 48,
                       radius: isDrift ? 18 : 24,
@@ -2344,30 +2401,150 @@ class _MatchChatPageState extends State<MatchChatPage>
   }
 
   Future<void> _showMentionPicker() async {
-    final selected = await showModalBottomSheet<String>(
+    if (_isLoadingMentionContacts) {
+      _showError('正在載入可提及的聯絡人，請稍候。');
+      return;
+    }
+    if (_mentionContacts.isEmpty) {
+      _showError('目前沒有可提及的已接受聯絡人。');
+      return;
+    }
+    final anchorContext = _mentionButtonKey.currentContext;
+    final anchor = anchorContext?.findRenderObject();
+    final overlay = Overlay.of(context).context.findRenderObject();
+    if (anchor is! RenderBox || overlay is! RenderBox) return;
+
+    const itemHeight = 40.0;
+    const menuGap = 8.0;
+    const maxMenuHeight = 216.0;
+    final anchorOffset = anchor.localToGlobal(Offset.zero, ancestor: overlay);
+    final menuWidth = (overlay.size.width - 24.0)
+        .clamp(180.0, 260.0)
+        .toDouble();
+    final menuColor = DreamyColors.chatInputBackground(context);
+    final borderColor = DreamyColors.border(context);
+    final textColor = DreamyColors.textPrimaryColor(context);
+
+    final selected = await showGeneralDialog<String>(
       context: context,
-      builder: (sheetContext) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
+      barrierDismissible: true,
+      barrierLabel: '提及聯絡人',
+      barrierColor: Colors.transparent,
+      transitionDuration: const Duration(milliseconds: 200),
+      pageBuilder: (_, _, _) => const SizedBox.shrink(),
+      transitionBuilder: (dialogContext, animation, secondaryAnimation, _) {
+        final curvedAnimation = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        );
+        return Stack(
           children: [
-            const ListTile(
-              title: Text('提及聯絡人'),
-              subtitle: Text('只會顯示後端確認已接受配對的對象，最多 3 位。'),
-            ),
-            ..._mentionContacts.map(
-              (contact) => ListTile(
-                leading: const Icon(Icons.person_outline),
-                title: Text(contact['name']?.toString() ?? '聯絡人'),
-                enabled:
-                    !_selectedMentionIds.contains(contact['id']?.toString()) &&
-                    _selectedMentionIds.length < 3,
-                onTap: () =>
-                    Navigator.pop(sheetContext, contact['id']?.toString()),
+            Positioned(
+              left: anchorOffset.dx,
+              bottom: overlay.size.height - anchorOffset.dy + menuGap,
+              child: SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(0.0, 0.16),
+                  end: Offset.zero,
+                ).animate(curvedAnimation),
+                child: FadeTransition(
+                  opacity: curvedAnimation,
+                  child: ScaleTransition(
+                    alignment: Alignment.bottomLeft,
+                    scale: Tween<double>(
+                      begin: 0.88,
+                      end: 1.0,
+                    ).animate(curvedAnimation),
+                    child: Material(
+                      color: Colors.transparent,
+                      child: Container(
+                        width: menuWidth,
+                        constraints: const BoxConstraints(
+                          maxHeight: maxMenuHeight,
+                        ),
+                        decoration: BoxDecoration(
+                          color: menuColor,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: borderColor, width: 1),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.16),
+                              blurRadius: 16,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(16),
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: _mentionContacts.map((contact) {
+                                final id = contact['id']?.toString() ?? '';
+                                final alreadySelected = _selectedMentionIds
+                                    .contains(id);
+                                final enabled =
+                                    id.isNotEmpty &&
+                                    !alreadySelected &&
+                                    _selectedMentionIds.length < 3;
+                                return InkWell(
+                                  key: ValueKey('mention-contact-$id'),
+                                  onTap: enabled
+                                      ? () =>
+                                            Navigator.of(dialogContext).pop(id)
+                                      : null,
+                                  child: Container(
+                                    height: itemHeight,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          alreadySelected
+                                              ? Icons.check_rounded
+                                              : Icons.person_outline,
+                                          size: 17,
+                                          color: textColor.withValues(
+                                            alpha: enabled ? 0.72 : 0.34,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            contact['name']?.toString() ??
+                                                '聯絡人',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: textColor.withValues(
+                                                alpha: enabled ? 0.9 : 0.4,
+                                              ),
+                                              fontSize: 13,
+                                              height: 1.15,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ),
           ],
-        ),
-      ),
+        );
+      },
     );
     if (!mounted || selected?.isNotEmpty != true) return;
     setState(() => _selectedMentionIds.add(selected!));
@@ -2472,6 +2649,7 @@ class _MatchChatPageState extends State<MatchChatPage>
     _proactiveTimer?.cancel();
     _progressTimer?.cancel();
     _matchStatusTimer?.cancel();
+    _streamingTextPacer.dispose();
     _messageController.dispose();
     _scrollController.removeListener(_onHistoryScroll);
     _scrollController.dispose();

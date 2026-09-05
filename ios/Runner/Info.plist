@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Folks 會在您使用 App 時取得目前位置，以提供附近資訊查詢。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>需要存取您的相簿以選擇要發布的照片</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

@@ -1785,22 +1785,30 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
-                            IconButton(
-                              tooltip: '傳送圖片',
-                              onPressed: _isSendingImage || controlsLocked
-                                  ? null
-                                  : _toggleImagePicker,
-                              icon: Icon(
-                                _showImagePicker
-                                    ? Icons.keyboard_hide_outlined
-                                    : Icons.image_outlined,
+                            Tooltip(
+                              message: '傳送圖片',
+                              child: GlowButton(
+                                onPressed: _isSendingImage || controlsLocked
+                                    ? null
+                                    : _toggleImagePicker,
+                                outlined: true,
+                                height: isDrift ? 38 : 48,
+                                radius: isDrift ? 18 : 24,
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: isDrift ? 10 : 14,
+                                ),
+                                child: Icon(
+                                  _showImagePicker
+                                      ? Icons.keyboard_hide_outlined
+                                      : Icons.image_outlined,
+                                  size: isDrift ? 18 : 24,
+                                  color: _showImagePicker
+                                      ? DreamyColors.brand(context)
+                                      : null,
+                                ),
                               ),
-                              color: _showImagePicker
-                                  ? DreamyColors.brand(context)
-                                  : DreamyColors.textSubColor(context),
-                              visualDensity: VisualDensity.compact,
                             ),
-                            const SizedBox(width: 4),
+                            const SizedBox(width: 8),
                             Expanded(
                               child: ChatComposerInput(
                                 controller: _messageController,

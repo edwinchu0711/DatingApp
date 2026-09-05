@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../services/app_session.dart';
 import '../services/auth_service.dart';
+import '../services/device_location_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../widgets/custom_widgets.dart';
 import '../widgets/app_onboarding_dialog.dart';
@@ -16,10 +20,11 @@ class MainPage extends StatefulWidget {
   State<MainPage> createState() => _MainPageState();
 }
 
-class _MainPageState extends State<MainPage> {
+class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
   final GlobalKey<ChatListPageState> _chatListKey = GlobalKey();
+  final DeviceLocationService _deviceLocation = DeviceLocationService.instance;
   int _selectedIndex = 1;
   bool _didCheckOnboarding = false;
 
@@ -34,9 +39,29 @@ class _MainPageState extends State<MainPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_refreshLocationOnEntry());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _showOnboardingIfNeeded();
     });
+  }
+
+  Future<void> _refreshLocationOnEntry() async {
+    final userId = AppSession.instance.userId;
+    if (userId != null) await _deviceLocation.refreshOnAppEntry(userId);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_deviceLocation.refreshIfEnabled());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
 
   Future<void> _showOnboardingIfNeeded() async {
