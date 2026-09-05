@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/app_session.dart';
+import 'custom_widgets/dreamy_colors.dart';
 import 'custom_widgets/glass_widgets.dart';
 
 /// Only chat composers opt into this keyboard policy. Other forms retain theirs.
@@ -17,6 +18,7 @@ class ChatComposerInput extends StatelessWidget {
   final Color? borderColor;
   final BorderRadius? borderRadius;
   final StrutStyle? strutStyle;
+  final double? minHeight;
   const ChatComposerInput({
     super.key,
     required this.controller,
@@ -31,6 +33,7 @@ class ChatComposerInput extends StatelessWidget {
     this.borderColor,
     this.borderRadius,
     this.strutStyle,
+    this.minHeight,
   });
   bool get _canSend =>
       enabled &&
@@ -65,22 +68,27 @@ class ChatComposerInput extends StatelessWidget {
         }
         return KeyEventResult.handled;
       },
-      child: SystemInputField(
-        controller: controller,
-        focusNode: focusNode,
-        onTap: onTap,
-        enabled: enabled && !AppSession.instance.readOnly,
-        minLines: 1,
-        maxLines: 5,
-        keyboardType: TextInputType.multiline,
-        textInputAction: TextInputAction.newline,
-        hint: hint,
-        fontSize: fontSize,
-        contentPadding: contentPadding,
-        borderWidth: borderWidth,
-        borderColor: borderColor,
-        borderRadius: borderRadius,
-        strutStyle: _effectiveStrutStyle,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          minHeight: minHeight ?? (DreamyColors.isEtherealDrift(context) ? 38 : 48),
+        ),
+        child: SystemInputField(
+          controller: controller,
+          focusNode: focusNode,
+          onTap: onTap,
+          enabled: enabled && !AppSession.instance.readOnly,
+          minLines: 1,
+          maxLines: 5,
+          keyboardType: TextInputType.multiline,
+          textInputAction: TextInputAction.newline,
+          hint: hint,
+          fontSize: fontSize,
+          contentPadding: contentPadding,
+          borderWidth: borderWidth,
+          borderColor: borderColor,
+          borderRadius: borderRadius,
+          strutStyle: _effectiveStrutStyle,
+        ),
       ),
     ),
   );

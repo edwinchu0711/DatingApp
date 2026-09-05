@@ -2318,7 +2318,7 @@ class _MatchChatPageState extends State<MatchChatPage>
                         fontSize: isDrift ? 15 : 16,
                         contentPadding: EdgeInsets.symmetric(
                           horizontal: 12,
-                          vertical: isDrift ? 9.5 : 14,
+                          vertical: isDrift ? 11.5 : 16,
                         ),
                         borderWidth: 2,
                         borderColor: DreamyColors.border(context).withValues(
