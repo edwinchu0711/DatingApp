@@ -16,6 +16,7 @@ class ChatComposerInput extends StatelessWidget {
   final double? borderWidth;
   final Color? borderColor;
   final BorderRadius? borderRadius;
+  final StrutStyle? strutStyle;
   const ChatComposerInput({
     super.key,
     required this.controller,
@@ -29,11 +30,19 @@ class ChatComposerInput extends StatelessWidget {
     this.borderWidth,
     this.borderColor,
     this.borderRadius,
+    this.strutStyle,
   });
   bool get _canSend =>
       enabled &&
       !AppSession.instance.readOnly &&
       controller.text.trim().isNotEmpty;
+  StrutStyle get _effectiveStrutStyle =>
+      strutStyle ??
+      StrutStyle(
+        fontSize: fontSize ?? 16.0,
+        height: 1.0,
+        forceStrutHeight: true,
+      );
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: AppSession.instance,
@@ -71,6 +80,7 @@ class ChatComposerInput extends StatelessWidget {
         borderWidth: borderWidth,
         borderColor: borderColor,
         borderRadius: borderRadius,
+        strutStyle: _effectiveStrutStyle,
       ),
     ),
   );

@@ -495,6 +495,7 @@ class SystemInputField extends StatelessWidget {
   final double? borderWidth;
   final Color? borderColor;
   final BorderRadius? borderRadius;
+  final StrutStyle? strutStyle;
 
   const SystemInputField({
     super.key,
@@ -516,6 +517,7 @@ class SystemInputField extends StatelessWidget {
     this.borderWidth,
     this.borderColor,
     this.borderRadius,
+    this.strutStyle,
   });
 
   @override
@@ -534,9 +536,11 @@ class SystemInputField extends StatelessWidget {
       keyboardType: keyboardType,
       onSubmitted: onSubmitted,
       cursorColor: DreamyColors.textPrimaryColor(context),
+      strutStyle: strutStyle,
       style: TextStyle(
         color: DreamyColors.textPrimaryColor(context),
         fontSize: fontSize ?? (isDrift ? 13 : 14),
+        height: strutStyle != null ? (strutStyle!.height ?? 1.0) : null,
       ),
       decoration: InputDecoration(
         hintText: hint,
