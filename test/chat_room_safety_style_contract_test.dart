@@ -38,7 +38,7 @@ void main() {
     expect(staleStateGuard, greaterThan(persistence));
   });
 
-  test('sanction-exempted sender banner is dismissible in the chat room', () {
+  test('every non-blocking sender banner is dismissible in the chat room', () {
     final source = File('lib/pages/chat_room_page.dart').readAsStringSync();
     final methodStart = source.indexOf('Widget _buildBottomInputArea()');
     final methodEnd = source.indexOf(
@@ -49,10 +49,48 @@ void main() {
     expect(methodEnd, greaterThan(methodStart));
 
     final methodSource = source.substring(methodStart, methodEnd);
-    expect(
-      methodSource,
-      contains('onDismiss: _senderBannerDirective!.sanctionExempted'),
-    );
+    expect(methodSource, contains('onDismiss: ()'));
     expect(methodSource, contains('_senderBannerDirective = null'));
+    expect(methodSource, isNot(contains('sanctionExempted ?')));
+  });
+
+  test('cached history cannot make an old safety card look newly arrived', () {
+    final source = File('lib/pages/chat_room_page.dart').readAsStringSync();
+    final snapshotStart = source.indexOf('void applyRoomSnapshot(');
+    final snapshotEnd = source.indexOf(
+      '\n  @override\n  Future<void> refreshCachedRoom()',
+      snapshotStart,
+    );
+    final loadStart = source.indexOf('Future<void> _loadMessages() async');
+    final loadEnd = source.indexOf(
+      '\n  Future<void> _prefetchRemoteImages(',
+      loadStart,
+    );
+
+    expect(snapshotStart, greaterThan(0));
+    expect(snapshotEnd, greaterThan(snapshotStart));
+    expect(loadStart, greaterThan(0));
+    expect(loadEnd, greaterThan(loadStart));
+    expect(
+      source.substring(snapshotStart, snapshotEnd),
+      isNot(contains('_receiverInterventions.ingest(')),
+    );
+    final loadSource = source.substring(loadStart, loadEnd);
+    expect(loadSource, contains('final firstLiveHistory ='));
+    expect(loadSource, contains('firstLiveHistory ? null'));
+  });
+
+  test('web image picker is opened from the original click handler', () {
+    final source = File('lib/pages/chat_room_page.dart').readAsStringSync();
+    final methodStart = source.indexOf('void _toggleImagePicker()');
+    final methodEnd = source.indexOf(
+      '\n  Future<void> _onImagePickedFromInline(',
+      methodStart,
+    );
+    final methodSource = source.substring(methodStart, methodEnd);
+
+    expect(methodSource, contains('if (kIsWeb)'));
+    expect(methodSource, contains('unawaited(_pickWebImage())'));
+    expect(methodSource, contains('ChatImagePickerSheet.pick(context)'));
   });
 }

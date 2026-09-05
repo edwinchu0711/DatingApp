@@ -10,6 +10,7 @@ class CalendarCache {
     bool access,
     int ticket,
   ) => AppCache.instance.save(user, 'calendar', '90-days', {
+    'version': 2,
     'events': events.map(calendarEventJson).toList(),
     'mediator_access': access,
     'saved_at': DateTime.now().toIso8601String(),

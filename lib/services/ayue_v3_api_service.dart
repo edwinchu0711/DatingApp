@@ -1,4 +1,5 @@
 import 'app_session.dart';
+import 'device_location_service.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -85,6 +86,7 @@ class AyueV3FinalResponse {
   final bool profileUpdatePending;
   final String? profileProcessRunKey;
   final bool calendarStateChanged;
+  final bool matchStateChanged;
   final String matchReadinessState;
   final num? matchReadinessScore;
   final String agentVersion;
@@ -105,6 +107,7 @@ class AyueV3FinalResponse {
     required this.profileUpdatePending,
     required this.profileProcessRunKey,
     required this.calendarStateChanged,
+    required this.matchStateChanged,
     required this.matchReadinessState,
     required this.matchReadinessScore,
     required this.agentVersion,
@@ -133,6 +136,7 @@ class AyueV3FinalResponse {
       profileUpdatePending: json['profile_update_pending'] == true,
       profileProcessRunKey: json['profile_process_run_key']?.toString(),
       calendarStateChanged: json['calendar_state_changed'] == true,
+      matchStateChanged: json['match_state_changed'] == true,
       matchReadinessState: json['match_readiness_state']?.toString() ?? '',
       matchReadinessScore: json['match_readiness_score'] is num
           ? json['match_readiness_score'] as num
@@ -149,12 +153,16 @@ class AyueChatChoice {
   final String state;
   final String? selected;
   final double expiresAt;
+  final String confirmLabel;
+  final String cancelLabel;
 
   const AyueChatChoice({
     required this.id,
     required this.state,
     required this.selected,
     required this.expiresAt,
+    this.confirmLabel = '確認',
+    this.cancelLabel = '取消',
   });
 
   bool get isExpired =>
@@ -168,7 +176,15 @@ class AyueChatChoice {
     'state': isExpired ? 'expired' : state,
     'selected': selected,
     'expires_at': expiresAt,
+    if (confirmLabel != '確認') 'confirm_label': confirmLabel,
+    if (cancelLabel != '取消') 'cancel_label': cancelLabel,
   };
+
+  static String _label(Object? value, String fallback) {
+    if (value is! String) return fallback;
+    final label = value.trim();
+    return label.isNotEmpty && label.length <= 24 ? label : fallback;
+  }
 
   static AyueChatChoice? tryParse(Object? raw) {
     if (raw is! Map) return null;
@@ -180,6 +196,8 @@ class AyueChatChoice {
       id: id,
       state: json['state']?.toString() ?? 'failed',
       selected: json['selected']?.toString(),
+      confirmLabel: _label(json['confirm_label'], '確認'),
+      cancelLabel: _label(json['cancel_label'], '取消'),
       expiresAt: expires is num
           ? expires.toDouble()
           : double.tryParse(expires?.toString() ?? '') ?? 0,
@@ -421,6 +439,63 @@ class AyueMatchProposalProjection {
     return proposalFrom(metadata)?['match_id']?.toString().trim() ?? '';
   }
 
+  static String? namespaceOf(Map<String, dynamic> metadata) {
+    for (final value in [
+      metadata['proposal_namespace'],
+      proposalFrom(metadata)?['proposal_namespace'],
+    ]) {
+      if (value is String &&
+          const {
+            'relationship_match',
+            'event_invitation',
+          }.contains(value.trim())) {
+        return value.trim();
+      }
+    }
+    return null;
+  }
+
+  static Map<String, dynamic>? eventFrom(Map<String, dynamic> metadata) {
+    final raw = metadata['event'] ?? proposalFrom(metadata)?['event'];
+    return raw is Map ? Map<String, dynamic>.from(raw) : null;
+  }
+
+  static bool isEventInvitation(Map<String, dynamic> metadata) {
+    final namespace = namespaceOf(metadata);
+    return namespace == 'event_invitation' ||
+        (namespace == null && eventFrom(metadata) != null);
+  }
+
+  static List<String> declineReasons(Map<String, dynamic> metadata) {
+    final proposal = proposalFrom(metadata);
+    List<String> strings(List values) => values
+        .whereType<String>()
+        .where((value) => value.trim().isNotEmpty)
+        .toSet()
+        .toList();
+    for (final raw in [
+      metadata['decline_reason_options'],
+      proposal?['decline_reason_options'],
+    ]) {
+      // An explicitly empty canonical list must not revive stale legacy tags.
+      if (raw is List) return strings(raw);
+    }
+    for (final raw in [
+      metadata['distinctive_tags'],
+      proposal?['distinctive_tags'],
+    ]) {
+      if (raw is List && strings(raw).isNotEmpty) return strings(raw);
+    }
+    for (final raw in [
+      metadata['other_context'],
+      proposal?['current_context'],
+      proposal?['contrast_label'],
+    ]) {
+      if (raw is String && raw.trim().isNotEmpty) return [raw];
+    }
+    return const [];
+  }
+
   static String reason(
     Map<String, dynamic> metadata, {
     required bool isReceiver,
@@ -432,26 +507,99 @@ class AyueMatchProposalProjection {
     final canonical =
         metadata['viewer_reason']?.toString().trim() ??
         proposalText('viewer_reason');
-    if (canonical.isNotEmpty) return canonical;
+    if (canonical.isNotEmpty) return _withNickname(metadata, canonical);
     final primary = isReceiver
         ? proposalText('receiver_reason')
         : proposalText('recommendation_reason');
-    if (primary.isNotEmpty) return primary;
+    if (primary.isNotEmpty) return _withNickname(metadata, primary);
     final compatibility = isReceiver
         ? proposalText('recommendation_reason')
         : proposalText('receiver_reason');
-    return compatibility.isNotEmpty ? compatibility : fallbackText;
+    return _withNickname(
+      metadata,
+      compatibility.isNotEmpty ? compatibility : fallbackText,
+    );
+  }
+
+  static String nicknameOf(Map<String, dynamic> metadata) {
+    if ((metadata['canonical_status'] ?? metadata['status']) == 'unavailable') {
+      return '';
+    }
+    final raw = metadata.containsKey('counterparty_nickname')
+        ? metadata['counterparty_nickname']
+        : proposalFrom(metadata)?['counterparty_nickname'];
+    return raw is String ? String.fromCharCodes(raw.trim().runes.take(30)) : '';
+  }
+
+  static String _withNickname(Map<String, dynamic> metadata, String text) {
+    final nickname = nicknameOf(metadata);
+    if (nickname.isEmpty) return text;
+    final introduction = '這次的牽線對象是「$nickname」。';
+    if (text.startsWith(introduction)) return text;
+    return text.trim().isEmpty ? introduction : '$introduction\n$text';
   }
 
   static bool isTerminal(String status) {
-    return const {'accepted', 'declined', 'expired'}.contains(status);
+    return const {
+      'accepted',
+      'declined',
+      'expired',
+      'unavailable',
+    }.contains(status);
   }
 
-  static String terminalLabel(String status) {
+  static Map<String, dynamic> mergeState(
+    Map<String, dynamic> metadata,
+    Map<String, dynamic> state,
+  ) {
+    if (matchId(metadata) != state['match_id']?.toString()) return metadata;
+    final oldRevision =
+        _nullableInt(metadata['proposal_revision']) ??
+        _nullableInt(proposalFrom(metadata)?['proposal_revision']) ??
+        0;
+    final newRevision = _nullableInt(state['proposal_revision']);
+    if (newRevision != null && newRevision < oldRevision) return metadata;
+    final oldStatus = metadata['canonical_status']?.toString() ?? '';
+    final status = state['status']?.toString() ?? '';
+    if (isTerminal(oldStatus) &&
+        oldStatus != 'unavailable' &&
+        !isTerminal(status)) {
+      return metadata;
+    }
+    final namespace = namespaceOf(state);
+    final event = eventFrom(state);
+    return {
+      ...metadata,
+      if (status.isNotEmpty) 'canonical_status': status,
+      if (state['stage']?.toString().isNotEmpty == true)
+        'stage': state['stage'],
+      'proposal_revision': ?newRevision,
+      if (state['decision_action']?.toString().isNotEmpty == true)
+        'decision_action': state['decision_action'],
+      if (state['viewer_reason']?.toString().trim().isNotEmpty == true)
+        'viewer_reason': state['viewer_reason'],
+      if (state.containsKey('counterparty_nickname'))
+        'counterparty_nickname': nicknameOf(state),
+      'proposal_namespace': ?namespace,
+      'event': ?event,
+      if (state['decline_reason_options'] is List)
+        'decline_reason_options': declineReasons(state),
+      if (state['chat_reused'] is bool) 'chat_reused': state['chat_reused'],
+    };
+  }
+
+  static String terminalLabel(
+    String status, {
+    String decisionAction = '',
+    bool chatReused = false,
+  }) {
+    if (status == 'declined' && decisionAction == 'cancel') return '這張提案已撤回。';
+    if (status == 'accepted' && chatReused) return '雙方都已接受，沿用既有聊天室。';
     return switch (status) {
       'accepted' => '雙方都已接受，聊天室已開啟。',
       'declined' => '這張提案已婉拒。',
       'expired' => '這張提案已過期。',
+      'unavailable' => '目前無法確認這張提案，請稍後重新整理。',
       _ => '已處理',
     };
   }
@@ -463,6 +611,8 @@ class AyueMatchDecisionResult {
   final String otherId;
   final String otherName;
   final int? revision;
+  final String proposalNamespace;
+  final bool chatReused;
 
   const AyueMatchDecisionResult({
     required this.status,
@@ -470,6 +620,8 @@ class AyueMatchDecisionResult {
     required this.otherId,
     required this.otherName,
     this.revision,
+    this.proposalNamespace = '',
+    this.chatReused = false,
   });
 
   bool get isAccepted => newStatus == 'accepted';
@@ -485,6 +637,8 @@ class AyueMatchDecisionResult {
             json['proposal_revision'] ??
             json['revision'],
       ),
+      proposalNamespace: json['proposal_namespace']?.toString() ?? '',
+      chatReused: json['chat_reused'] == true,
     );
   }
 }
@@ -746,6 +900,7 @@ class AyueV3ApiService {
     String? aiRoomId,
     String? choiceId,
     String? choiceAction,
+    DeviceLocationSnapshot? deviceLocation,
   }) async* {
     final request =
         http.Request('POST', Uri.parse('$baseUrl/api/direct_chat/stream'))
@@ -761,6 +916,8 @@ class AyueV3ApiService {
             if (choiceId?.isNotEmpty == true) 'choice_id': choiceId,
             if (choiceAction?.isNotEmpty == true) 'choice_action': choiceAction,
             if (aiRoomId != null && aiRoomId.isNotEmpty) 'ai_room_id': aiRoomId,
+            if (deviceLocation != null)
+              'device_location': deviceLocation.toRequestJson(),
           });
     final response = await _client
         .send(request)
@@ -798,6 +955,7 @@ class AyueV3ApiService {
     final request =
         http.Request('POST', Uri.parse('$baseUrl/api/mediator/private/stream'))
           ..headers['Content-Type'] = 'application/json'
+          ..headers['X-Ayue-Stream-Tokens'] = 'v1'
           ..body = jsonEncode(<String, dynamic>{
             'user_id': userId,
             'other_id': otherId,
@@ -877,6 +1035,7 @@ class AyueV3ApiService {
     required String action,
     required String expectedStatus,
     int? expectedRevision,
+    String? proposalNamespace,
     List<String> explicitReasons = const [],
   }) async {
     final json = await _post('/api/match/decision', <String, dynamic>{
@@ -885,9 +1044,31 @@ class AyueV3ApiService {
       'action': action,
       'expected_status': expectedStatus,
       'expected_revision': ?expectedRevision,
+      if (proposalNamespace?.trim().isNotEmpty == true)
+        'proposal_namespace': proposalNamespace!.trim(),
       'explicit_reasons': explicitReasons,
     });
     return AyueMatchDecisionResult.fromJson(json);
+  }
+
+  Future<String> resolveAcceptedChatTarget({
+    required String userId,
+    required String matchId,
+    required AyueMatchDecisionResult decision,
+  }) async {
+    if (decision.status != 'success' || !decision.isAccepted) return '';
+    if (decision.otherId.trim().isNotEmpty) return decision.otherId.trim();
+    // The write may have succeeded while its optional navigation read failed.
+    // Recover from canonical state once; never repeat the decision request.
+    try {
+      final state = await getMatchState(userId: userId, matchId: matchId);
+      if (state['status'] == 'accepted' && state['other_id'] is String) {
+        return (state['other_id'] as String).trim();
+      }
+    } catch (_) {
+      // The caller still presents the committed acceptance, not a failed write.
+    }
+    return '';
   }
 
   Future<List<AyueCalendarEvent>> getCalendarEvents({

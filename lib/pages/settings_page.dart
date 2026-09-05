@@ -1,4 +1,3 @@
-import '../services/appwrite_config.dart';
 import '../widgets/cached_app_image.dart';
 import '../widgets/avatar_image_picker.dart';
 import 'dart:io';
@@ -9,8 +8,10 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/post_model.dart';
+import '../navigation/app_page_route.dart';
 import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
+import '../services/device_location_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../services/post_service.dart';
 import '../services/notification_api_service.dart';
@@ -19,6 +20,7 @@ import '../theme/app_theme.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import '../widgets/post_detail_modal.dart';
+import '../widgets/profile_post_grid.dart';
 import 'create_post_page.dart';
 import 'ayue_memory_page.dart';
 import 'blocked_users_page.dart';
@@ -63,6 +65,8 @@ class _SettingsPageState extends State<SettingsPage> {
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
   final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
   final PushNotificationService _pushService = PushNotificationService.instance;
+  final DeviceLocationService _deviceLocationService =
+      DeviceLocationService.instance;
 
   bool _isLoading = true;
   bool _isSavingFrequency = false;
@@ -89,8 +93,13 @@ class _SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     _pushService.addListener(_onPushStateChanged);
+    _deviceLocationService.addListener(_onDeviceLocationChanged);
     _loadUserData();
     _postsScrollController.addListener(_onPostsScroll);
+  }
+
+  void _onDeviceLocationChanged() {
+    if (mounted) setState(() {});
   }
 
   void _onPushStateChanged() {
@@ -169,6 +178,7 @@ class _SettingsPageState extends State<SettingsPage> {
         return;
       }
       _userId = user.$id;
+      await _deviceLocationService.bindUser(user.$id);
 
       final results = await Future.wait<Object?>([
         _loadPosts(),
@@ -253,6 +263,25 @@ class _SettingsPageState extends State<SettingsPage> {
     ).showSnackBar(SnackBar(content: Text(_pushService.health.detail)));
   }
 
+  Future<void> _updateDeviceLocation(bool enabled) async {
+    final userId = _userId;
+    if (userId == null || _deviceLocationService.state.isBusy) return;
+    final success = await _deviceLocationService.setEnabled(userId, enabled);
+    if (!mounted) return;
+    final state = _deviceLocationService.state;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          success
+              ? (enabled
+                    ? '定位已開啟：${state.snapshot?.displayName ?? ''}'
+                    : '已恢復手動所在地。')
+              : state.message ?? '定位未能開啟，已繼續使用手動所在地。',
+        ),
+      ),
+    );
+  }
+
   String _normalizeFrequency(String value) {
     const allowed = {'none', '60', '3600', '86400'};
     return allowed.contains(value) ? value : 'none';
@@ -332,6 +361,8 @@ class _SettingsPageState extends State<SettingsPage> {
         onUpdateProactiveFrequency: _updateProactiveFrequency,
         onUpdateGlobalNotifications: _updateGlobalNotifications,
         onRepairNotifications: _repairNotifications,
+        deviceLocationState: _deviceLocationService.state,
+        onDeviceLocationChanged: _updateDeviceLocation,
         onProfileUpdated: _loadUserData,
         onLogout: _logout,
       ).buildTab(context);
@@ -379,15 +410,10 @@ class _SettingsPageState extends State<SettingsPage> {
                       horizontal: kDriftContainerPaddingMobile,
                       vertical: kDriftStackGapLg,
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _buildDriftAbout(context),
-                        const SizedBox(height: kDriftSectionMargin),
-                        _buildPostsSection(context),
-                      ],
-                    ),
+                    child: _buildDriftAbout(context),
                   ),
+                  const SizedBox(height: kDriftSectionMargin),
+                  _buildPostsSection(context),
                 ],
               ),
       ),
@@ -560,7 +586,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 DriftGlassCircleButton(
                   onTap: () => Navigator.push(
                     context,
-                    MaterialPageRoute(
+                    AppPageRoute(
                       builder: (context) => ProfileEditPage(
                         userData: _userData,
                         userId: _userId,
@@ -575,7 +601,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 DriftGlassCircleButton(
                   onTap: () => Navigator.push(
                     context,
-                    MaterialPageRoute(
+                    AppPageRoute(
                       builder: (context) => ProfileEditPage(
                         userData: _userData,
                         userId: _userId,
@@ -631,7 +657,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final photoId = _getPhotoId();
     final published = await Navigator.push<bool>(
       context,
-      MaterialPageRoute(
+      AppPageRoute(
         builder: (context) => CreatePostPage(
           userId: _userId ?? '',
           userName: name,
@@ -646,26 +672,31 @@ class _SettingsPageState extends State<SettingsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            const Text(
-              '動態貼文',
-              style: TextStyle(
-                color: kDriftPrimary,
-                fontSize: 18,
-                fontWeight: FontWeight.w600,
-                letterSpacing: -0.01,
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: kDriftContainerPaddingMobile,
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                '動態貼文',
+                style: TextStyle(
+                  color: kDriftPrimary,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: -0.01,
+                ),
               ),
-            ),
-            DriftGlassCircleButton(
-              onTap: _openCreatePost,
-              icon: Icons.add_rounded,
-              size: 34,
-              filled: true,
-              iconColor: DreamyColors.textPrimaryColor(context),
-            ),
-          ],
+              DriftGlassCircleButton(
+                onTap: _openCreatePost,
+                icon: Icons.add_rounded,
+                size: 34,
+                filled: true,
+                iconColor: DreamyColors.textPrimaryColor(context),
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: kDriftStackGapMd),
         if (_isLoadingPosts)
@@ -680,18 +711,28 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           )
         else if (_postsLoadError)
-          DreamyEmptyState(
-            icon: Icons.wifi_off_rounded,
-            title: '讀不到動態',
-            message: '點一下重新載入',
-            actionLabel: '重新載入',
-            onAction: _loadPosts,
+          Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: kDriftContainerPaddingMobile,
+            ),
+            child: DreamyEmptyState(
+              icon: Icons.wifi_off_rounded,
+              title: '讀不到動態',
+              message: '點一下重新載入',
+              actionLabel: '重新載入',
+              onAction: _loadPosts,
+            ),
           )
         else if (_posts.isEmpty)
-          const DreamyEmptyState(
-            icon: Icons.add_a_photo_outlined,
-            title: '還沒有發布任何動態',
-            message: '點擊上方 + 按鈕發布第一篇動態吧 ✨',
+          const Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: kDriftContainerPaddingMobile,
+            ),
+            child: DreamyEmptyState(
+              icon: Icons.add_a_photo_outlined,
+              title: '還沒有發布任何動態',
+              message: '點擊上方 + 按鈕發布第一篇動態吧 ✨',
+            ),
           )
         else
           _buildPostsGrid(context),
@@ -702,18 +743,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _buildPostsGrid(BuildContext context) {
     return Column(
       children: [
-        GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 2,
-            childAspectRatio: 4 / 5,
-            crossAxisSpacing: 8,
-            mainAxisSpacing: 8,
-          ),
-          itemCount: _posts.length,
-          itemBuilder: (ctx, i) => _buildPostTile(context, _posts[i]),
-        ),
+        ProfilePostGrid(posts: _posts, onPostTap: _openPostDetail),
         if (_isLoadingMorePosts)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 16),
@@ -729,22 +759,6 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _buildPostTile(BuildContext context, PostModel post) {
-    return GestureDetector(
-      onTap: () => _openPostDetail(post),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(12),
-        child: CachedAppImage(
-          id: post.imageIds.first,
-          bucket: AppwriteConfig.postsBucketId,
-          fit: BoxFit.cover,
-          width: double.infinity,
-          height: double.infinity,
-        ),
-      ),
-    );
-  }
-
   Future<void> _openPostDetail(PostModel post) async {
     await showPostDetailModal(
       context,
@@ -752,6 +766,13 @@ class _SettingsPageState extends State<SettingsPage> {
       isOwner: true,
       onDeleted: () {
         setState(() => _posts.removeWhere((p) => p.id == post.id));
+      },
+      onUpdated: (updated) {
+        if (!mounted) return;
+        setState(() {
+          final index = _posts.indexWhere((item) => item.id == updated.id);
+          if (index >= 0) _posts[index] = updated;
+        });
       },
       postService: _postService,
     );
@@ -813,7 +834,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             onTap: () => Navigator.push(
               context,
-              MaterialPageRoute(
+              AppPageRoute(
                 builder: (context) => ProfileEditPage(
                   userData: _userData,
                   userId: _userId,
@@ -834,10 +855,25 @@ class _SettingsPageState extends State<SettingsPage> {
                 ? null
                 : () => Navigator.push<void>(
                     context,
-                    MaterialPageRoute(
+                    AppPageRoute(
                       builder: (_) => AyueMemoryPage(userId: _userId!),
                     ),
                   ),
+          ),
+          _settingTile(
+            icon: Icons.my_location_rounded,
+            title: '定位',
+            subtitle: _deviceLocationService.state.subtitle,
+            trailing: Switch(
+              value: _deviceLocationService.state.enabled,
+              onChanged:
+                  _userId == null ||
+                      _deviceLocationService.state.isBusy ||
+                      !_deviceLocationService.state.isSupported
+                  ? null
+                  : _updateDeviceLocation,
+              activeThumbColor: DreamyColors.brand(context),
+            ),
           ),
           _settingTile(
             icon: Icons.notifications_outlined,
@@ -947,7 +983,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ? null
                 : () => Navigator.push<void>(
                     context,
-                    MaterialPageRoute(
+                    AppPageRoute(
                       builder: (_) => BlockedUsersPage(userId: _userId!),
                     ),
                   ),
@@ -1091,6 +1127,7 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void dispose() {
     _pushService.removeListener(_onPushStateChanged);
+    _deviceLocationService.removeListener(_onDeviceLocationChanged);
     _matchmakingService.dispose();
     _ayueV3Service.dispose();
     _postsScrollController.removeListener(_onPostsScroll);
@@ -1118,6 +1155,8 @@ class ProfileEditPage extends StatefulWidget {
 class _ProfileEditPageState extends State<ProfileEditPage> {
   final AuthService _authService = AuthService();
   final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
+  final DeviceLocationService _deviceLocationService =
+      DeviceLocationService.instance;
   bool _isLoading = false;
   bool _isLoadingLocation = true;
   bool _locationLoaded = false;
@@ -1136,6 +1175,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   @override
   void initState() {
     super.initState();
+    _deviceLocationService.addListener(_onDeviceLocationChanged);
     _nameController = TextEditingController(
       text: widget.userData?['name'] ?? '',
     );
@@ -1152,6 +1192,10 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
     _locationDistrictController = TextEditingController();
     _selectedRegion = widget.userData?['region'];
     _loadProfileLocation();
+  }
+
+  void _onDeviceLocationChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _loadProfileLocation() async {
@@ -1204,7 +1248,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
     if (mounted) setState(() => _isLoading = true);
 
     try {
-      if (_locationLoaded) {
+      if (_locationLoaded && !_deviceLocationService.state.enabled) {
         await _ayueV3Service.updateProfileLocation(
           userId: widget.userId!,
           city: _locationCityController.text.trim(),
@@ -1402,22 +1446,72 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   }
 
   Widget _buildProfileLocationEditor() {
+    final deviceState = _deviceLocationService.state;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
           '所在地（僅用於附近資訊查詢）',
-          style: Theme.of(
-            context,
-          ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+          style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+              ),
         ),
         const SizedBox(height: 6),
         Text(
-          '只儲存城市與行政區，不需要填寫詳細地址。',
-          style: TextStyle(color: DreamyColors.textSubColor(context)),
+          deviceState.enabled
+              ? '顯示到道路、不包含門牌；精確座標只用於當次附近查詢。'
+              : '只儲存城市與行政區，不需要填寫詳細地址。',
+          style: TextStyle(
+            fontSize: 12.5,
+            color: DreamyColors.textSubColor(context),
+            height: 1.4,
+          ),
         ),
         const SizedBox(height: 12),
-        if (_isLoadingLocation)
+        if (deviceState.enabled) ...[
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+            decoration: BoxDecoration(
+              color: DreamyColors.surface2(context),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: DreamyColors.border(context)),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.my_location_rounded,
+                  color: DreamyColors.brand(context),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    deviceState.snapshot?.displayName ?? '正在取得目前位置…',
+                    style: TextStyle(
+                      color: DreamyColors.textPrimaryColor(context),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (deviceState.isBusy)
+                  const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '定位開啟時不會覆寫你原本手動設定的所在地。',
+            style: TextStyle(
+              color: DreamyColors.textSubColor(context),
+              fontSize: 12,
+            ),
+          ),
+        ] else if (_isLoadingLocation)
           const Center(child: CircularProgressIndicator())
         else if (_locationLoadError != null) ...[
           Text(
@@ -1437,6 +1531,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
             hint: '例如：高雄市',
             prefixIcon: Icons.location_city_outlined,
             maxLength: 20,
+            counterText: '',
           ),
           const SizedBox(height: 12),
           AnimatedInputField(
@@ -1445,6 +1540,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
             hint: '例如：鹽埕區',
             prefixIcon: Icons.place_outlined,
             maxLength: 20,
+            counterText: '',
           ),
         ],
       ],
@@ -1453,6 +1549,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
 
   @override
   void dispose() {
+    _deviceLocationService.removeListener(_onDeviceLocationChanged);
     _nameController.dispose();
     _phoneController.dispose();
     _ageController.dispose();
@@ -1592,6 +1689,8 @@ class DriftSettingsPage extends StatelessWidget {
   final Function(String) onUpdateProactiveFrequency;
   final ValueChanged<bool> onUpdateGlobalNotifications;
   final VoidCallback onRepairNotifications;
+  final DeviceLocationState deviceLocationState;
+  final ValueChanged<bool> onDeviceLocationChanged;
   final VoidCallback onProfileUpdated;
   final VoidCallback onLogout;
 
@@ -1607,6 +1706,8 @@ class DriftSettingsPage extends StatelessWidget {
     required this.onUpdateProactiveFrequency,
     required this.onUpdateGlobalNotifications,
     required this.onRepairNotifications,
+    required this.deviceLocationState,
+    required this.onDeviceLocationChanged,
     required this.onProfileUpdated,
     required this.onLogout,
   });
@@ -1779,7 +1880,7 @@ class DriftSettingsPage extends StatelessWidget {
             ),
             onTap: () => Navigator.push(
               context,
-              MaterialPageRoute(
+              AppPageRoute(
                 builder: (context) => ProfileEditPage(
                   userData: userData,
                   userId: userId,
@@ -1802,10 +1903,28 @@ class DriftSettingsPage extends StatelessWidget {
                 ? null
                 : () => Navigator.push<void>(
                     context,
-                    MaterialPageRoute(
+                    AppPageRoute(
                       builder: (_) => AyueMemoryPage(userId: userId!),
                     ),
                   ),
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.my_location_rounded,
+            title: '定位',
+            subtitle: deviceLocationState.subtitle,
+            trailing: Switch(
+              value: deviceLocationState.enabled,
+              onChanged:
+                  userId == null ||
+                      deviceLocationState.isBusy ||
+                      !deviceLocationState.isSupported
+                  ? null
+                  : onDeviceLocationChanged,
+              activeThumbColor: DreamyColors.brand(context),
+              activeTrackColor: DreamyColors.bubbleUser(context),
+            ),
           ),
           _driftDivider(context),
           _driftTile(
@@ -1906,7 +2025,7 @@ class DriftSettingsPage extends StatelessWidget {
                 ? null
                 : () => Navigator.push<void>(
                     context,
-                    MaterialPageRoute(
+                    AppPageRoute(
                       builder: (_) => BlockedUsersPage(userId: userId!),
                     ),
                   ),

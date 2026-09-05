@@ -1,13 +1,14 @@
-import '../services/appwrite_config.dart';
 import '../widgets/cached_app_image.dart';
 
 import 'package:flutter/material.dart';
 
 import '../models/post_model.dart';
+import '../navigation/app_page_route.dart';
 import '../services/auth_service.dart';
 import '../services/post_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
+import '../widgets/profile_post_grid.dart';
 import 'post_detail_page.dart';
 
 class PublicProfilePage extends StatefulWidget {
@@ -121,7 +122,7 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
   Future<void> _openPost(PostModel post) async {
     await Navigator.push(
       context,
-      MaterialPageRoute(
+      AppPageRoute(
         builder: (ctx) => PostDetailPage(
           post: post,
           isOwner: false,
@@ -222,23 +223,23 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
                       _buildBioSection(context),
                       const SizedBox(height: 24),
                       _buildPostsHeader(context),
-                      const SizedBox(height: 12),
-                      _buildPostsContent(context),
-                      if (_isLoadingMore)
-                        const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 16),
-                          child: Center(
-                            child: SizedBox(
-                              width: 24,
-                              height: 24,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            ),
-                          ),
-                        ),
-                      const SizedBox(height: 40),
                     ],
                   ),
                 ),
+                const SizedBox(height: 12),
+                _buildPostsContent(context),
+                if (_isLoadingMore)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 16),
+                    child: Center(
+                      child: SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 40),
               ],
             ),
             _buildTopNavBar(context),
@@ -647,90 +648,37 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
   Widget _buildPostsContent(BuildContext context) {
     if (_isLoadingPosts) {
       return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 32),
+        padding: EdgeInsets.symmetric(
+          horizontal: kDriftContainerPaddingMobile,
+          vertical: 32,
+        ),
         child: Center(child: TypingIndicator(label: '讀取動態中')),
       );
     }
     if (_loadError) {
-      return DreamyEmptyState(
-        icon: Icons.wifi_off_rounded,
-        title: '讀不到動態',
-        message: '點一下重新載入',
-        actionLabel: '重新載入',
-        onAction: _loadPosts,
+      return Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: kDriftContainerPaddingMobile,
+        ),
+        child: DreamyEmptyState(
+          icon: Icons.wifi_off_rounded,
+          title: '讀不到動態',
+          message: '點一下重新載入',
+          actionLabel: '重新載入',
+          onAction: _loadPosts,
+        ),
       );
     }
     if (_posts.isEmpty) {
-      return const DreamyEmptyState(
-        icon: Icons.photo_library_outlined,
-        title: '對方還沒有發布動態',
-        message: '有新動態會顯示在這裡喔',
+      return const Padding(
+        padding: EdgeInsets.symmetric(horizontal: kDriftContainerPaddingMobile),
+        child: DreamyEmptyState(
+          icon: Icons.photo_library_outlined,
+          title: '對方還沒有發布動態',
+          message: '有新動態會顯示在這裡喔',
+        ),
       );
     }
-
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        childAspectRatio: 4 / 5,
-        crossAxisSpacing: 10,
-        mainAxisSpacing: 10,
-      ),
-      itemCount: _posts.length,
-      itemBuilder: (ctx, i) {
-        final post = _posts[i];
-        final hasMultipleImages = post.imageIds.length > 1;
-
-        return GestureDetector(
-          onTap: () => _openPost(post),
-          child: Container(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(16),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.2),
-                  blurRadius: 6,
-                  offset: const Offset(0, 3),
-                ),
-              ],
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(16),
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: CachedAppImage(
-                      id: post.imageIds.first,
-                      bucket: AppwriteConfig.postsBucketId,
-                      fit: BoxFit.cover,
-                      width: double.infinity,
-                      height: double.infinity,
-                    ),
-                  ),
-                  if (hasMultipleImages)
-                    Positioned(
-                      top: 8,
-                      right: 8,
-                      child: Container(
-                        padding: const EdgeInsets.all(4),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.5),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          Icons.collections_rounded,
-                          size: 14,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
+    return ProfilePostGrid(posts: _posts, onPostTap: _openPost);
   }
 }

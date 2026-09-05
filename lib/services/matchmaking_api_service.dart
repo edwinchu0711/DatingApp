@@ -61,6 +61,7 @@ class ProactiveCheckResponse {
   final String otherId;
   final int unreadCount;
   final String proposalRoomId;
+  final String originRoomId;
   final Map<String, dynamic> metadata;
 
   const ProactiveCheckResponse({
@@ -71,6 +72,7 @@ class ProactiveCheckResponse {
     this.otherId = '',
     this.unreadCount = 0,
     this.proposalRoomId = '',
+    this.originRoomId = '',
     this.metadata = const {},
   });
 
@@ -92,6 +94,7 @@ class ProactiveCheckResponse {
       otherId: json['other_id']?.toString() ?? '',
       unreadCount: _intFromJson(json['unread_count']),
       proposalRoomId: json['proposal_room_id']?.toString() ?? '',
+      originRoomId: json['origin_room_id']?.toString() ?? '',
       metadata: metadata,
     );
   }

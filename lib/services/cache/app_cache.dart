@@ -6,7 +6,10 @@ import 'cache_store.dart';
 /// Serialized writes and account generations prevent late requests resurrecting
 /// data after logout. Cache failures never turn successful API reads into errors.
 class AppCache {
-  static final AppCache instance = AppCache();
+  static final AppCache _defaultInstance = AppCache();
+  @visibleForTesting
+  static AppCache? instanceForTesting;
+  static AppCache get instance => instanceForTesting ?? _defaultInstance;
   final CacheStore store;
   final Map<String, Map<String, dynamic>> _snapshots = {};
   final Map<String, int> _generations = {};

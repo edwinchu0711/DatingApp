@@ -21,6 +21,7 @@ class ChatImagePickerSheet extends StatefulWidget {
   final int maxSelection;
   final ValueChanged<List<XFile>>? onImagesPicked;
   final String actionLabel;
+  final ScrollController? galleryScrollController;
 
   const ChatImagePickerSheet({
     super.key,
@@ -29,9 +30,10 @@ class ChatImagePickerSheet extends StatefulWidget {
     this.maxSelection = 1,
     this.onImagesPicked,
     this.actionLabel = '點選照片傳送',
+    this.galleryScrollController,
   });
 
-  /// Returns the picked image (already converted to JPEG), or null on cancel.
+  /// Returns the picked image in a readable source format, or null on cancel.
   static Future<XFile?> pick(BuildContext context) async {
     if (kIsWeb) {
       return ImagePicker().pickImage(
@@ -78,11 +80,28 @@ class ChatImagePickerSheet extends StatefulWidget {
     }
     return await showModalBottomSheet<List<XFile>>(
           context: context,
+          backgroundColor: Colors.transparent,
+          barrierColor: Colors.black.withValues(alpha: 0.58),
           isScrollControlled: true,
-          builder: (sheetContext) => ChatImagePickerSheet(
-            maxSelection: maxImages,
-            actionLabel: '選取照片後確認',
-            onImagesPicked: (files) => Navigator.pop(sheetContext, files),
+          builder: (sheetContext) => DraggableScrollableSheet(
+            initialChildSize: 0.78,
+            minChildSize: 0.65,
+            maxChildSize: 0.94,
+            expand: false,
+            builder: (context, scrollController) => ClipRRect(
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(26),
+              ),
+              child: ColoredBox(
+                color: DreamyColors.surface(sheetContext),
+                child: ChatImagePickerSheet(
+                  maxSelection: maxImages,
+                  actionLabel: '最多再選 $maxImages 張',
+                  galleryScrollController: scrollController,
+                  onImagesPicked: (files) => Navigator.pop(sheetContext, files),
+                ),
+              ),
+            ),
           ),
         ) ??
         [];
@@ -289,12 +308,10 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
     }
   }
 
-  Future<File> _ensureJpgFormat(File file) async {
+  Future<File> _ensureReadableFormat(File file) async {
     final path = file.path.toLowerCase();
     final isHeic = path.endsWith('.heic') || path.endsWith('.heif');
-    if (!isHeic && (path.endsWith('.jpg') || path.endsWith('.jpeg'))) {
-      return file;
-    }
+    if (!isHeic) return file;
     try {
       final tempDir = Directory.systemTemp;
       final targetPath =
@@ -332,7 +349,7 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
     try {
       final rawFile = await entity.file ?? await entity.originFile;
       if (rawFile == null) throw StateError('無法讀取照片，請先下載原始照片');
-      final file = await _ensureJpgFormat(rawFile);
+      final file = await _ensureReadableFormat(rawFile);
       final picked = XFile(file.path, name: file.uri.pathSegments.last);
       if (!mounted) return;
       if (widget.onImagesPicked != null) {
@@ -501,110 +518,140 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      top: false,
-      child: SizedBox(
-        height: widget.onImagesPicked == null ? 280 : 340,
-        child: Column(
-          children: [
-            const SizedBox(height: 10),
-            Container(
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: DreamyColors.border(context),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 12, 6),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  InkWell(
-                    onTap: _albums.length > 1 ? _showAlbumPickerSheet : null,
-                    borderRadius: BorderRadius.circular(20),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 4,
-                      ),
-                      child: Row(
-                        children: [
-                          Text(
-                            _selectedAlbum?.name ?? '相簿相片',
-                            style: TextStyle(
-                              color: DreamyColors.textPrimaryColor(context),
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          if (_albums.length > 1) ...[
-                            const SizedBox(width: 4),
-                            Icon(
-                              Icons.keyboard_arrow_down_rounded,
-                              color: DreamyColors.textSubColor(context),
-                              size: 20,
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
+    final isMultiSelect = widget.onImagesPicked != null;
+    final content = Column(
+      children: [
+        const SizedBox(height: 10),
+        Container(
+          width: 40,
+          height: 4,
+          decoration: BoxDecoration(
+            color: DreamyColors.border(context),
+            borderRadius: BorderRadius.circular(2),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 12, 6),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              InkWell(
+                onTap: _albums.length > 1 ? _showAlbumPickerSheet : null,
+                borderRadius: BorderRadius.circular(20),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 4,
                   ),
-                  Row(
+                  child: Row(
                     children: [
                       Text(
+                        _selectedAlbum?.name ?? '相簿相片',
+                        style: TextStyle(
+                          color: DreamyColors.textPrimaryColor(context),
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (_albums.length > 1) ...[
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          color: DreamyColors.textSubColor(context),
+                          size: 20,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              Flexible(
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
                         widget.actionLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: DreamyColors.textSubColor(context),
                           fontSize: 12.5,
                         ),
                       ),
-                      if (widget.onClose != null) ...[
-                        const SizedBox(width: 8),
-                        IconButton(
-                          icon: const Icon(Icons.close_rounded, size: 20),
-                          color: DreamyColors.textSubColor(context),
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(
-                            minWidth: 28,
-                            minHeight: 28,
-                          ),
-                          onPressed: widget.onClose,
+                    ),
+                    if (widget.onClose != null) ...[
+                      const SizedBox(width: 8),
+                      IconButton(
+                        icon: const Icon(Icons.close_rounded, size: 20),
+                        color: DreamyColors.textSubColor(context),
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 28,
+                          minHeight: 28,
                         ),
-                      ],
+                        onPressed: widget.onClose,
+                      ),
                     ],
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-            Divider(
-              height: 1,
-              color: DreamyColors.border(context).withValues(alpha: 0.5),
-            ),
-            Expanded(
-              child: NotificationListener<ScrollNotification>(
-                onNotification: (notice) {
-                  if (notice.metrics.extentAfter < 200) _loadMore();
-                  return false;
-                },
-                child: _buildPhotoGrid(context),
-              ),
-            ),
-            if (widget.onImagesPicked != null)
-              TextButton(
+            ],
+          ),
+        ),
+        Divider(
+          height: 1,
+          color: DreamyColors.border(context).withValues(alpha: 0.5),
+        ),
+        Expanded(
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (notice) {
+              if (notice.metrics.extentAfter < 200) _loadMore();
+              return false;
+            },
+            child: _buildPhotoGrid(context),
+          ),
+        ),
+        if (isMultiSelect)
+          SafeArea(
+            top: false,
+            minimum: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+            child: SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: FilledButton.icon(
                 onPressed: _selected.isEmpty
                     ? null
                     : () {
                         widget.onImagesPicked!(_selected.values.toList());
                         if (mounted) setState(_selected.clear);
                       },
-                child: Text('加入 ${_selected.length} 張照片'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: DreamyColors.brand(context),
+                  foregroundColor: DreamyColors.brandForeground(context),
+                  disabledBackgroundColor: DreamyColors.surface2(context),
+                  disabledForegroundColor: DreamyColors.textSubColor(context),
+                  side: BorderSide(
+                    color: _selected.isEmpty
+                        ? DreamyColors.border(context)
+                        : DreamyColors.brand(context),
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                ),
+                icon: const Icon(Icons.add_photo_alternate_outlined, size: 20),
+                label: Text('加入 ${_selected.length} 張照片'),
               ),
-          ],
-        ),
-      ),
+            ),
+          ),
+      ],
+    );
+    return SafeArea(
+      top: false,
+      child: isMultiSelect ? content : SizedBox(height: 280, child: content),
     );
   }
 
@@ -652,6 +699,7 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
       );
     }
     return GridView.builder(
+      controller: widget.galleryScrollController,
       physics: const BouncingScrollPhysics(),
       padding: const EdgeInsets.all(10),
       itemCount: _assets.length,

@@ -12,11 +12,18 @@ import '../services/ayue_v3_api_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../services/notification_api_service.dart';
 import '../services/push_notification_service.dart';
+import '../services/streaming_text_pacer.dart';
 import '../widgets/chat_gif_content.dart';
 import '../widgets/chat_choice_controls.dart';
 import '../widgets/custom_widgets.dart';
 
 const String kMediatorDateCoordinationQuickAction = '幫我問對方要不要一起安排約會';
+
+@visibleForTesting
+bool shouldShowPrivateWaitingIndicator({
+  required bool isPending,
+  required String text,
+}) => isPending && (text.trim().isEmpty || text.trim() == '阿月看一下...');
 
 class MediatorPrivateChatPage extends StatefulWidget {
   final String currentUserId;
@@ -54,13 +61,14 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     '你看完我們最近聊天，有什麼觀察？',
   ];
 
-  final StringBuffer _streamingBuffer = StringBuffer();
+  late final StreamingTextPacer _streamingTextPacer;
   int? _streamingPendingIndex;
   String? _processingChoiceId;
 
   @override
   void initState() {
     super.initState();
+    _streamingTextPacer = StreamingTextPacer(onText: _renderStreamingText);
     unawaited(_activatePrivateChat());
     unawaited(_loadNotificationPreference());
     _openCachedConversation();
@@ -144,6 +152,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       ..addAll(
         (snapshot['messages'] as List? ?? []).whereType<Map>().map(
           (m) => _PrivateChatEntry(
+            id: m['id']?.toString() ?? '',
+            timestamp: (m['timestamp'] as num?)?.toDouble() ?? 0,
             text: m['content']?.toString() ?? '',
             isMe: m['is_me'] == true,
             metadata: Map<String, dynamic>.from(m['metadata'] as Map? ?? {}),
@@ -180,9 +190,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
 
   bool get _isNearBottom {
     if (!_scrollController.hasClients) return true;
-    final max = _scrollController.position.maxScrollExtent;
-    final current = _scrollController.offset;
-    return (max - current) < 120;
+    return _scrollController.offset < 120;
   }
 
   Future<void> _loadMessages({bool silent = false}) async {
@@ -220,6 +228,11 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
             ),
           )
           .toList();
+      final wasNearBottom = _isNearBottom;
+      final restoreScroll = preserveChatScroll(
+        _scrollController,
+        reverse: true,
+      );
 
       bool hasChanged = false;
       final currentConfirmed = _messages.where((m) => !m.isPending).toList();
@@ -247,8 +260,10 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
           _isLoading = false;
         });
 
-        if (!silent || (hasChanged && _isNearBottom)) {
+        if (!silent || (hasChanged && wasNearBottom)) {
           _scrollToEnd();
+        } else {
+          restoreScroll();
         }
       }
     } catch (e) {
@@ -281,7 +296,9 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       _isSending = true;
       _processingChoiceId = isChoiceAction ? choiceId : null;
     });
-    _scrollToEnd();
+    _scrollToEnd(animated: true);
+    _streamingPendingIndex = pendingIndex;
+    _streamingTextPacer.reset();
 
     try {
       AyueV3FinalResponse? response;
@@ -304,7 +321,6 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
             );
           });
         } else if (event.type == 'token') {
-          _streamingPendingIndex ??= pendingIndex;
           _appendStreamingToken(event.text ?? '', pendingIndex);
         } else if (event.type == 'final') {
           response = event.response;
@@ -312,11 +328,10 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
           throw AyueV3ApiException(event.reply ?? '阿月悄悄話暫時無法回覆。');
         }
       }
-      _streamingPendingIndex = null;
-      _streamingBuffer.clear();
       if (response == null) {
         throw const AyueV3ApiException('阿月悄悄話連線中斷，請稍後再試。');
       }
+      await _streamingTextPacer.drain();
       if (!mounted) return;
       if (response.calendarStateChanged) {
         AppSession.instance.calendarRevision.value++;
@@ -348,17 +363,29 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
           );
         }
       });
-      _scrollToEnd();
+      _streamingPendingIndex = null;
+      _streamingTextPacer.reset();
+      _scrollToEnd(animated: true);
     } catch (e) {
+      final hasPartial = _streamingTextPacer.hasVisibleText;
       if (mounted &&
           pendingIndex < _messages.length &&
           _messages[pendingIndex].isPending) {
-        setState(() => _messages.removeAt(pendingIndex));
+        setState(() {
+          if (hasPartial) {
+            _messages[pendingIndex] = _PrivateChatEntry(
+              text: '${_streamingTextPacer.visibleText}\n\n（回覆中斷）',
+              isMe: false,
+            );
+          } else {
+            _messages.removeAt(pendingIndex);
+          }
+        });
       }
       _streamingPendingIndex = null;
-      _streamingBuffer.clear();
+      _streamingTextPacer.reset();
       if (mounted) _showError(e.toString());
-      unawaited(_loadMessages(silent: true));
+      if (!hasPartial) unawaited(_loadMessages(silent: true));
     } finally {
       if (mounted) {
         setState(() {
@@ -420,12 +447,17 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
   }
 
   void _appendStreamingToken(String fragment, int pendingIndex) {
-    if (!mounted || fragment.isEmpty) return;
+    if (pendingIndex != _streamingPendingIndex) return;
+    _streamingTextPacer.add(fragment);
+  }
+
+  void _renderStreamingText(String visibleText) {
+    final pendingIndex = _streamingPendingIndex;
+    if (!mounted || pendingIndex == null || visibleText.isEmpty) return;
     setState(() {
-      _streamingBuffer.write(fragment);
       if (pendingIndex < _messages.length) {
         _messages[pendingIndex] = _PrivateChatEntry(
-          text: _streamingBuffer.toString(),
+          text: visibleText,
           isMe: false,
           isPending: true,
         );
@@ -434,14 +466,18 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     _scrollToEnd();
   }
 
-  void _scrollToEnd() {
+  void _scrollToEnd({bool animated = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scrollController.hasClients) return;
-      _scrollController.animateTo(
-        _scrollController.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 120),
-        curve: Curves.easeOut,
-      );
+      if (animated) {
+        _scrollController.animateTo(
+          0,
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOut,
+        );
+      } else {
+        _scrollController.jumpTo(0);
+      }
     });
   }
 
@@ -549,12 +585,15 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
                   ? const Center(child: TypingIndicator(label: '阿月看一下...'))
                   : ListView.builder(
                       controller: _scrollController,
+                      reverse: true,
                       padding: const EdgeInsets.fromLTRB(16, 18, 16, 20),
                       itemCount: _messages.length,
                       itemBuilder: (context, index) {
-                        final message = _messages[index];
-                        final bool? nextIsMe = (index + 1 < _messages.length)
-                            ? _messages[index + 1].isMe
+                        final messageIndex = _messages.length - 1 - index;
+                        final message = _messages[messageIndex];
+                        final bool? nextIsMe =
+                            (messageIndex + 1 < _messages.length)
+                            ? _messages[messageIndex + 1].isMe
                             : null;
                         final bool? isNextSameSender = nextIsMe != null
                             ? (nextIsMe == message.isMe)
@@ -623,6 +662,10 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
   Widget _buildBubble(_PrivateChatEntry entry, {bool? isNextSameSender}) {
     final text = entry.text;
     final isMe = entry.isMe;
+    final showWaitingIndicator = shouldShowPrivateWaitingIndicator(
+      isPending: entry.isPending,
+      text: text,
+    );
     final isDrift = DreamyColors.isEtherealDrift(context);
     final double bottomMargin = isNextSameSender == true
         ? (isDrift ? 4.0 : 6.0)
@@ -676,7 +719,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
                   width: 0.5,
                 ),
               ),
-              child: entry.isPending
+              child: showWaitingIndicator
                   ? const TypingIndicator(label: '阿月看一下...')
                   : Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -764,6 +807,14 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
                     onSubmitted: (_) => _sendMessage(),
                     hint: '問阿月關於這個人...',
                     fontSize: isDrift ? 15 : 16,
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: isDrift ? 12 : 14,
+                    ),
+                    borderWidth: 2,
+                    borderColor: DreamyColors.border(context).withValues(
+                      alpha: DreamyColors.isLight(context) ? 0.9 : 1.0,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -803,6 +854,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       ),
     );
     _pollingTimer?.cancel();
+    _streamingTextPacer.dispose();
     _matchmakingService.dispose();
     _ayueV3Service.dispose();
     _messageController.dispose();

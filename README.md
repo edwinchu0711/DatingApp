@@ -70,7 +70,9 @@
 
 - 以自然對話方式進行 **Big Five 性格測評**，AI 會引導使用者聊天並逐步建立性格模型。
 - 測評完成（`is_big_five_complete`）後自動切換至 **深度性格探索（deep_profile）** 狀態，持續深化理解。
-- 支援 **初始興趣 seeding**：首次對話可帶入興趣關鍵字，讓 AI 更精準開場。
+- 註冊流程詢問的是使用者平常活動／興趣，保存為 Mongo profile 的 `initial_interest`；不是把一次性的「最近想做什麼」當成長期興趣。
+- 支援 **初始興趣 seeding**：首次進入只向後端取得一個具體、依興趣客製化的問題；等待時顯示 loading，不先插入第二個罐頭問句。沒有興趣資料時才問一個「平常都在做什麼」的問題。
+- 已保存的 opening／回答會在重新進入時恢復；相容歷史端點暫時為空也不重送 opening request，失敗時提供明確重試。
 - 對話紀錄持久化於後端，重新進入頁面會載入歷史訊息。
 
 ### 4. AI 紅娘配對對話
@@ -78,7 +80,12 @@
 > 檔案：`lib/pages/match_chat_page.dart`、`MatchmakingApiService.sendAssistantMessage`
 
 - **與阿月聊聊此刻感受**：使用者可隨意談論最近的心情、偏好，阿月會軟化 AI 語氣（`_softenAiCopy`）後回覆。
-- **配對推薦卡片（Mediator Card）**：阿月會在對話中穿插互動式卡片，推薦配對對象，使用者可直接在卡片上 **接受 / 拒絕**。
+- **可持久化配對進度**：開始搜尋後輪詢 canonical `/api/match/status`，同頁更新 queued/running step；不必離開頁面再進來才看到進度。
+- **Namespaced 配對推薦卡片（Mediator Card）**：一般 `relationship_match` 與活動 `event_invitation` 各有獨立 live slot，可同時存在而不互相覆蓋。
+- 卡片由 `/api/match/state` hydration；新卡與歷史卡都可顯示 viewer-bound 對方暱稱與配對理由。Event 卡另保留公開活動、場地、台灣時間、來源及 `chat_reused`。
+- 決策成功後立即套用 canonical 狀態：第一方接受顯示等待對方／取消邀請，不需切頁；只有雙方接受且後端回傳授權對象才開啟聊天室。
+- 婉拒可選「只婉拒，不記錄」或勾選 server 提供的原因後「記錄原因並婉拒」；只有後者會送 `explicit_reasons`，交由後端寫成 owner 的 `AVOIDS -> Concept`。
+- 歷史／持久快取會過濾舊版缺少 namespace、沒有理由的 `incoming_match_intro` 重複卡，不影響正常文字與正式可操作提案。
 - **三句自動開門**：當使用者在同一對話中發送滿三則訊息後，自動開啟配對結果頁，引導查看推薦。
 - **訊息類型區分**：支援一般文字訊息與 `mediator_card` 類型卡片訊息。
 
@@ -95,7 +102,9 @@
 **配對結果頁（MatchResultsPage）：**
 - 向後端請求配對（`/api/match`），回傳 `MatchCandidate` 列表。
 - 每位候選人附帶：顯示名稱、對比標籤（contrast_label）、推薦理由、特色標籤。
-- 支援 **接受配對** 與 **拒絕配對（可附明確原因）**。
+- 舊式結果頁仍保留 `/api/match/accept`、`/api/match/decline` 相容流程；阿月聊天室內的新提案統一使用帶 expected status/revision 的 `/api/match/decision`。
+- 支援接受、婉拒與等待中的取消邀請；409 只刷新 canonical state，不自動重送原決策。
+- Event invitation 雙方接受後沿用或建立 canonical pair room，並以 match-scoped key 顯示一次 `event_invitation_accepted` 活動介紹卡；既有配對也會看到本次活動開場，不建立第二段關係。
 
 ### 6. 一對一私密聊天
 
@@ -146,9 +155,10 @@
 
 - 阿月會 **主動** 發送訊息或配對卡片，不需要使用者先開口。
 - 透過 `/api/proactive_check`（每 5 秒輪詢）偵測新事件：
-  - `match_proposal` / `incoming_match_interest`：新配對提案 → 顯示為 Mediator Card。
+  - `match_proposal` / `incoming_match_interest`：一般或 Event 新提案 → 依 namespace 顯示／更新對應 Mediator Card。
   - `match_connected`：配對被接受 → 自動開啟與對方的聊天室。
   - 一般關心訊息：以打字動畫飛入。
+- Proactive event 與頁面初始化都會再讀 canonical match state；較舊的輪詢／快取結果不能復活已接受、婉拒或過期卡片。
 - **頻率可調**：使用者在設定頁可選擇主動關心頻率 — 關閉 / 每分鐘 / 每 10 分鐘 / 每天。
 
 ### 11. 個人設定頁
@@ -294,8 +304,14 @@ lib/
 | `/api/messages/ai_assistant` | GET | 取得阿月對話歷史 |
 | `/api/proactive_check` | GET | 主動關心輪詢 |
 | `/api/match` | POST | 請求配對推薦 |
-| `/api/match/accept` | POST | 接受配對 |
-| `/api/match/decline` | POST | 拒絕配對（可附原因） |
+| `/api/match/request` | POST | 在阿月聊天室建立持久化配對搜尋 job |
+| `/api/match/status` | GET | 取得搜尋進度與一般／Event 獨立 live slot |
+| `/api/match/state` | GET | 依 match ID hydrate canonical 卡片、暱稱、公開 Event 與拒絕選項 |
+| `/api/match/decision` | POST | 以 namespace + expected status/revision 接受、婉拒或取消 |
+| `/api/match/cancel` | POST | 取消 queued/running 配對搜尋 |
+| `/api/match/accept` | POST | 舊式配對結果頁接受相容入口 |
+| `/api/match/decline` | POST | 舊式配對結果頁婉拒相容入口 |
+| `/api/match/events/discover/status` | GET | 讀取 Event discovery singleton job 公開進度 |
 | `/api/notifications` | GET | 取得配對邀請通知 |
 | `/api/contacts` | GET | 取得聯絡人清單 |
 | `/api/mediator/private` | POST | 發送阿月私聊訊息 |

@@ -1,5 +1,6 @@
 import 'app_session.dart';
 import 'image_cache_repository.dart';
+import 'image_optimization_service.dart';
 import 'package:appwrite/appwrite.dart';
 import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
@@ -15,21 +16,46 @@ abstract class PostStorage {
 
 abstract class PostDb {
   Future<PostModel> insert(Map<String, dynamic> data, String userId);
+  Future<PostModel> update(String docId, Map<String, dynamic> data);
   Future<void> remove(String docId);
   Future<List<PostModel>> query(String userId, int limit, int offset);
+}
+
+class PostMediaDraft {
+  final String? existingId;
+  final XFile? newFile;
+
+  const PostMediaDraft.existing(String id) : existingId = id, newFile = null;
+  const PostMediaDraft.picked(XFile file) : existingId = null, newFile = file;
+
+  bool get isExisting => existingId != null;
 }
 
 class PostService {
   final PostStorage _storage;
   final PostDb _db;
+  final Future<void> Function(String id) _invalidateImage;
 
   PostService()
-      : _storage = _LivePostStorage(),
-        _db = _LivePostDb();
+    : _storage = _LivePostStorage(),
+      _db = _LivePostDb(),
+      _invalidateImage = _invalidatePostImage;
 
-  PostService.withDeps({PostStorage? storage, PostDb? db})
-      : _storage = storage ?? _LivePostStorage(),
-        _db = db ?? _LivePostDb();
+  PostService.withDeps({
+    PostStorage? storage,
+    PostDb? db,
+    Future<void> Function(String id)? invalidateImage,
+  }) : _storage = storage ?? _LivePostStorage(),
+       _db = db ?? _LivePostDb(),
+       _invalidateImage = invalidateImage ?? _invalidatePostImage;
+
+  static Future<void> _invalidatePostImage(String id) =>
+      ImageCacheRepository.instance.invalidate(
+        ImageCacheRepository.instance.resource(
+          id,
+          bucket: AppwriteConfig.postsBucketId,
+        ),
+      );
 
   static bool isNetworkError(Object e) {
     final s = e.toString().toLowerCase();
@@ -63,13 +89,15 @@ class PostService {
     final startCount = uploadedIds.length;
     final total = images.length;
     final failed = <int>[];
+    Object? lastUploadError;
 
     Future<void> uploadOne(int imgIndex) async {
       try {
         final id = await _storage.uploadFile(images[imgIndex]);
         uploadedIds.add(id);
-      } catch (_) {
+      } catch (error) {
         failed.add(imgIndex);
+        lastUploadError = error;
       }
       onProgress?.call(uploadedIds.length, total);
     }
@@ -90,13 +118,16 @@ class PostService {
         } catch (e) {
           stillFailed.add(idx);
           lastError = e;
+          lastUploadError = e;
         }
       }
       if (stillFailed.isNotEmpty) {
         throw PostUploadException(
           uploadedIds: uploadedIds,
           failedCount: stillFailed.length,
-          isNetworkError: lastError != null && PostService.isNetworkError(lastError),
+          isNetworkError:
+              lastError != null && PostService.isNetworkError(lastError),
+          cause: lastUploadError,
         );
       }
     }
@@ -115,6 +146,7 @@ class PostService {
         uploadedIds: uploadedIds,
         failedCount: 0,
         isNetworkError: false,
+        cause: e,
       );
     }
   }
@@ -125,14 +157,13 @@ class PostService {
     String? userPhotoId,
     String? caption,
     required List<String> imageIds,
-  }) =>
-      _writeDocument(
-        userId: userId,
-        userName: userName,
-        userPhotoId: userPhotoId,
-        caption: caption,
-        imageIds: imageIds,
-      );
+  }) => _writeDocument(
+    userId: userId,
+    userName: userName,
+    userPhotoId: userPhotoId,
+    caption: caption,
+    imageIds: imageIds,
+  );
 
   Future<PostModel> _writeDocument({
     required String userId,
@@ -152,11 +183,14 @@ class PostService {
     return _db.insert(data, userId);
   }
 
-  Future<void> deletePost({required PostModel post, required String userId}) async {
+  Future<void> deletePost({
+    required PostModel post,
+    required String userId,
+  }) async {
     AppSession.instance.requireWrite();
     await _db.remove(post.id);
     for (final id in post.imageIds) {
-      await ImageCacheRepository.instance.invalidate(ImageCacheRepository.instance.resource(id, bucket: AppwriteConfig.postsBucketId));
+      await _invalidateImage(id);
     }
     for (final id in post.imageIds) {
       try {
@@ -165,6 +199,87 @@ class PostService {
         debugPrint('post orphan file delete failed: $e');
       }
     }
+  }
+
+  Future<PostModel> updatePost({
+    required PostModel post,
+    required String? caption,
+    required List<PostMediaDraft> media,
+    void Function(int uploaded, int total)? onProgress,
+  }) async {
+    AppSession.instance.requireWrite();
+    if (media.isEmpty || media.length > 5) {
+      throw ArgumentError.value(
+        media.length,
+        'media',
+        'must contain 1 to 5 images',
+      );
+    }
+
+    final uploadedIds = <String>[];
+    final orderedIds = <String>[];
+    final seenExistingIds = <String>{};
+    final newTotal = media.where((item) => !item.isExisting).length;
+    var uploaded = 0;
+    late PostModel updated;
+    try {
+      for (final item in media) {
+        final existingId = item.existingId;
+        if (existingId != null) {
+          if (!post.imageIds.contains(existingId) ||
+              !seenExistingIds.add(existingId)) {
+            throw ArgumentError.value(
+              existingId,
+              'media',
+              'unknown existing image',
+            );
+          }
+          orderedIds.add(existingId);
+          continue;
+        }
+        final file = item.newFile;
+        if (file == null) throw ArgumentError('invalid post media item');
+        final id = await _storage.uploadFile(file);
+        uploadedIds.add(id);
+        orderedIds.add(id);
+        uploaded++;
+        onProgress?.call(uploaded, newTotal);
+      }
+
+      final normalizedCaption = caption?.trim();
+      updated = await _db.update(post.id, <String, dynamic>{
+        'caption': normalizedCaption?.isEmpty == true
+            ? ''
+            : normalizedCaption ?? '',
+        'imageIds': orderedIds,
+      });
+    } catch (_) {
+      for (final id in uploadedIds) {
+        try {
+          await _storage.deleteFile(id);
+        } catch (e) {
+          debugPrint('post edit orphan cleanup failed: $e');
+        }
+      }
+      rethrow;
+    }
+
+    final removedIds = post.imageIds
+        .where((id) => !orderedIds.contains(id))
+        .toList(growable: false);
+    for (final id in removedIds) {
+      try {
+        await _invalidateImage(id);
+      } catch (e) {
+        debugPrint('post replaced image cache invalidation failed: $e');
+      }
+      try {
+        await _storage.deleteFile(id);
+      } catch (e) {
+        debugPrint('post replaced file delete failed: $e');
+      }
+    }
+    return updated;
   }
 
   Future<void> cleanupOrphans(List<String> fileIds) async {
@@ -180,7 +295,10 @@ class PostService {
   Future<List<int>> getImageBytes(String fileId) async {
     if (_storage is! _LivePostStorage) return _storage.readBytes(fileId);
     return ImageCacheRepository.instance.load(
-      ImageCacheRepository.instance.resource(fileId, bucket: AppwriteConfig.postsBucketId),
+      ImageCacheRepository.instance.resource(
+        fileId,
+        bucket: AppwriteConfig.postsBucketId,
+      ),
     );
   }
 }
@@ -192,13 +310,22 @@ class _LivePostStorage implements PostStorage {
 
   @override
   Future<String> uploadFile(XFile file) async {
-    final bytes = await file.readAsBytes();
-    final filename =
-        file.name.isNotEmpty ? file.name : 'photo_${DateTime.now().millisecondsSinceEpoch}.jpg';
+    final source = await file.readAsBytes();
+    final filename = file.name.isNotEmpty
+        ? file.name
+        : 'photo_${DateTime.now().millisecondsSinceEpoch}.jpg';
+    final optimized = await ImageOptimizationService.instance.optimize(
+      source,
+      profile: ImageOptimizationProfile.content,
+      filename: filename,
+    );
     final f = await _storage.createFile(
       bucketId: AppwriteConfig.postsBucketId,
       fileId: ID.unique(),
-      file: InputFile.fromBytes(bytes: bytes, filename: filename),
+      file: InputFile.fromBytes(
+        bytes: optimized.bytes,
+        filename: optimized.filename,
+      ),
     );
     return f.$id;
   }
@@ -238,6 +365,17 @@ class _LivePostDb implements PostDb {
         Permission.update(Role.user(userId)),
         Permission.delete(Role.user(userId)),
       ],
+    );
+    return PostModel.fromDocument(doc);
+  }
+
+  @override
+  Future<PostModel> update(String docId, Map<String, dynamic> data) async {
+    final doc = await _db.updateDocument(
+      databaseId: AppwriteConfig.databaseId,
+      collectionId: AppwriteConfig.postsCollectionId,
+      documentId: docId,
+      data: data,
     );
     return PostModel.fromDocument(doc);
   }

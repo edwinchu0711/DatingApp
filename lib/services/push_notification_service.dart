@@ -2,6 +2,7 @@ import 'app_session.dart';
 import 'dart:async';
 
 import 'package:appwrite/appwrite.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -89,6 +90,16 @@ class PushNotificationService extends ChangeNotifier
   NotificationPreferences get preferences => _preferences;
   ActiveNotificationContext? get activeContext => _activeContext;
 
+  bool get isSupported {
+    if (kIsWeb) return true;
+    return switch (defaultTargetPlatform) {
+      TargetPlatform.android ||
+      TargetPlatform.iOS ||
+      TargetPlatform.macOS => true,
+      _ => false,
+    };
+  }
+
   bool isExactChatActive(NotificationSurface surface, String conversationId) {
     final current = _activeContext;
     return _visible &&
@@ -175,6 +186,9 @@ class PushNotificationService extends ChangeNotifier
   }
 
   Future<bool> shouldOfferEnablePrompt(String userId) async {
+    // Desktop Linux/Windows have no firebase_messaging implementation. Also
+    // avoid racing the asynchronous Firebase bootstrap on supported platforms.
+    if (!isSupported || Firebase.apps.isEmpty) return false;
     final prefs = await SharedPreferences.getInstance();
     if (prefs.getBool('$_promptedPrefPrefix:$userId') == true) return false;
     await loadPreferences();
@@ -470,9 +484,12 @@ class PushNotificationService extends ChangeNotifier
   Future<void> _sendPresence() {
     // Read context when the queue runs; a slow request cannot overwrite a newer
     // local context after a quick calendar round trip.
-    _presenceQueue = _presenceQueue.then((_) => _reportPresence()).catchError((Object _) {});
+    _presenceQueue = _presenceQueue
+        .then((_) => _reportPresence())
+        .catchError((Object _) {});
     return _presenceQueue;
   }
+
   Future<void> _reportPresence() async {
     if (AppSession.instance.readOnly) return;
     final context = _activeContext;

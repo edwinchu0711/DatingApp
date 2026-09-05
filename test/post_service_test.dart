@@ -26,6 +26,7 @@ class _FakeStorage implements PostStorage {
 class _FakeDb implements PostDb {
   Map<String, dynamic>? lastData;
   bool failInsert = false;
+  bool failUpdate = false;
   @override
   Future<PostModel> insert(Map<String, dynamic> data, String userId) async {
     if (failInsert) throw Exception('db insert failed');
@@ -42,10 +43,26 @@ class _FakeDb implements PostDb {
   }
 
   @override
+  Future<PostModel> update(String docId, Map<String, dynamic> data) async {
+    if (failUpdate) throw Exception('db update failed');
+    lastData = data;
+    return PostModel(
+      id: docId,
+      userId: 'u1',
+      userName: 'N',
+      caption: data['caption']?.toString(),
+      imageIds: (data['imageIds'] as List).cast<String>(),
+      createdAt: DateTime.utc(2026, 7, 30),
+      updatedAt: DateTime.utc(2026, 7, 31),
+    );
+  }
+
+  @override
   Future<void> remove(String docId) async {}
 
   @override
-  Future<List<PostModel>> query(String userId, int limit, int offset) async => [];
+  Future<List<PostModel>> query(String userId, int limit, int offset) async =>
+      [];
 }
 
 XFile _xf(String name) => XFile('/tmp/$name.jpg');
@@ -83,20 +100,23 @@ void main() {
       expect(storage.uploadCalls, 4); // 3 initial + 1 retry
     });
 
-    test('throws PostUploadException when retry still fails, keeps uploaded ids', () async {
-      // image 2 fails both attempts
-      final storage = _FakeStorage({2, 4});
-      final db = _FakeDb();
-      final svc = PostService.withDeps(storage: storage, db: db);
-      expect(
-        () => svc.createPost(
-          userId: 'u1',
-          userName: 'N',
-          images: [_xf('a'), _xf('b'), _xf('c')],
-        ),
-        throwsA(isA<PostUploadException>()),
-      );
-    });
+    test(
+      'throws PostUploadException when retry still fails, keeps uploaded ids',
+      () async {
+        // image 2 fails both attempts
+        final storage = _FakeStorage({2, 4});
+        final db = _FakeDb();
+        final svc = PostService.withDeps(storage: storage, db: db);
+        expect(
+          () => svc.createPost(
+            userId: 'u1',
+            userName: 'N',
+            images: [_xf('a'), _xf('b'), _xf('c')],
+          ),
+          throwsA(isA<PostUploadException>()),
+        );
+      },
+    );
 
     test('resumeUploadedIds skips already-uploaded images', () async {
       final storage = _FakeStorage(const {});
@@ -114,29 +134,31 @@ void main() {
   });
 
   group('createPost document-write failure', () {
-    test('throws PostUploadException with failedCount 0 when db fails', () async {
-      final storage = _FakeStorage(const {});
-      final db = _FakeDb()..failInsert = true;
-      final svc = PostService.withDeps(storage: storage, db: db);
-      try {
-        await svc.createPost(
-          userId: 'u1',
-          userName: 'N',
-          images: [_xf('a')],
-        );
-        fail('should have thrown');
-      } on PostUploadException catch (e) {
-        expect(e.failedCount, 0);
-        expect(e.uploadedIds, ['file_1']);
-        expect(e.isNetworkError, isFalse);
-      }
-    });
+    test(
+      'throws PostUploadException with failedCount 0 when db fails',
+      () async {
+        final storage = _FakeStorage(const {});
+        final db = _FakeDb()..failInsert = true;
+        final svc = PostService.withDeps(storage: storage, db: db);
+        try {
+          await svc.createPost(userId: 'u1', userName: 'N', images: [_xf('a')]);
+          fail('should have thrown');
+        } on PostUploadException catch (e) {
+          expect(e.failedCount, 0);
+          expect(e.uploadedIds, ['file_1']);
+          expect(e.isNetworkError, isFalse);
+        }
+      },
+    );
   });
 
   group('isNetworkError detection', () {
     test('marks network exception as network error', () {
       // AppwriteException with code 0 / connection -> treated as network
-      expect(PostService.isNetworkError(Exception('connection refused')), isTrue);
+      expect(
+        PostService.isNetworkError(Exception('connection refused')),
+        isTrue,
+      );
     });
     test('marks server 5xx as NOT network (server side)', () {
       // We treat non-network as server; helper is conservative

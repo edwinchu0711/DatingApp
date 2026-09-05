@@ -8,6 +8,7 @@ class PostModel {
   final String? caption;
   final List<String> imageIds;
   final DateTime createdAt;
+  final DateTime updatedAt;
 
   const PostModel({
     required this.id,
@@ -17,11 +18,15 @@ class PostModel {
     this.caption,
     required this.imageIds,
     required this.createdAt,
-  });
+    DateTime? updatedAt,
+  }) : updatedAt = updatedAt ?? createdAt;
 
   factory PostModel.fromDocument(Document d) {
     final data = d.data;
     final rawImageIds = data['imageIds'] as List<dynamic>? ?? const [];
+    final createdAt = DateTime.parse(
+      data['createdAt']?.toString() ?? DateTime.now().toUtc().toIso8601String(),
+    );
     return PostModel(
       id: d.$id,
       userId: data['userId']?.toString() ?? '',
@@ -29,30 +34,38 @@ class PostModel {
       userPhotoId: _nullableString(data['userPhotoId']),
       caption: _nullableString(data['caption']),
       imageIds: rawImageIds.map((e) => e.toString()).toList(),
-      createdAt: DateTime.parse(
-        data['createdAt']?.toString() ?? DateTime.now().toUtc().toIso8601String(),
-      ),
+      createdAt: createdAt,
+      updatedAt: DateTime.tryParse(d.$updatedAt) ?? createdAt,
     );
   }
 
   Map<String, dynamic> toJson() => {
-        'userId': userId,
-        'userName': userName,
-        if (userPhotoId != null) 'userPhotoId': userPhotoId,
-        if (caption != null) 'caption': caption,
-        'imageIds': imageIds,
-        'createdAt': createdAt.toUtc().toIso8601String(),
-      };
+    'userId': userId,
+    'userName': userName,
+    if (userPhotoId != null) 'userPhotoId': userPhotoId,
+    if (caption != null) 'caption': caption,
+    'imageIds': imageIds,
+    'createdAt': createdAt.toUtc().toIso8601String(),
+  };
 
-  PostModel copyWith({List<String>? imageIds, String? caption}) => PostModel(
-        id: id,
-        userId: userId,
-        userName: userName,
-        userPhotoId: userPhotoId,
-        caption: caption ?? this.caption,
-        imageIds: imageIds ?? this.imageIds,
-        createdAt: createdAt,
-      );
+  static const Object _keepCaption = Object();
+
+  PostModel copyWith({
+    List<String>? imageIds,
+    Object? caption = _keepCaption,
+    DateTime? updatedAt,
+  }) => PostModel(
+    id: id,
+    userId: userId,
+    userName: userName,
+    userPhotoId: userPhotoId,
+    caption: identical(caption, _keepCaption)
+        ? this.caption
+        : caption as String?,
+    imageIds: imageIds ?? this.imageIds,
+    createdAt: createdAt,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
 }
 
 String? _nullableString(dynamic v) =>
@@ -68,10 +81,12 @@ class PostUploadException implements Exception {
   final List<String> uploadedIds;
   final int failedCount;
   final bool isNetworkError;
+  final Object? cause;
   PostUploadException({
     required this.uploadedIds,
     required this.failedCount,
     required this.isNetworkError,
+    this.cause,
   });
   @override
   String toString() =>

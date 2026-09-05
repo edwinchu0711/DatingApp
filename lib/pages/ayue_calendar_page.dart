@@ -69,7 +69,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
               (e) => AyueCalendarEvent.fromJson(Map<String, dynamic>.from(e)),
             )
             .toList();
-        _mediatorAccess = saved['mediator_access'] == true;
+        _mediatorAccess = saved['mediator_access'] != false;
         _loading = false;
       });
     }
@@ -125,7 +125,14 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
         userId: widget.userId,
         enabled: enabled,
       );
-      if (mounted) setState(() => _mediatorAccess = saved);
+      if (!mounted) return;
+      setState(() => _mediatorAccess = saved);
+      await CalendarCache().save(
+        widget.userId,
+        _events,
+        _mediatorAccess,
+        AppCache.instance.generation(widget.userId),
+      );
     } catch (error) {
       if (!mounted) return;
       setState(() => _mediatorAccess = previous);
@@ -333,18 +340,24 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
                 padding: const EdgeInsets.only(bottom: 10),
                 child: _CalendarEventCard(
                   event: event,
+                  showReschedule:
+                      event.sourceType == 'date' && event.status == 'confirmed',
                   onReschedule:
                       _canEdit &&
                           event.sourceType == 'date' &&
                           event.status == 'confirmed'
                       ? () => _rescheduleEvent(event)
                       : null,
+                  showWithdraw:
+                      event.sourceType == 'date' &&
+                      event.status == 'pending_reconfirmation',
                   onWithdraw:
                       _canEdit &&
                           event.sourceType == 'date' &&
                           event.status == 'pending_reconfirmation'
                       ? () => _withdrawReschedule(event)
                       : null,
+                  showCancel: event.status != 'cancelled',
                   onCancel: !_canEdit || event.status == 'cancelled'
                       ? null
                       : () => _cancelEvent(event),
@@ -363,12 +376,18 @@ class _CalendarEventCard extends StatelessWidget {
   final VoidCallback? onCancel;
   final VoidCallback? onReschedule;
   final VoidCallback? onWithdraw;
+  final bool showCancel;
+  final bool showReschedule;
+  final bool showWithdraw;
 
   const _CalendarEventCard({
     required this.event,
     this.onCancel,
     this.onReschedule,
     this.onWithdraw,
+    this.showCancel = false,
+    this.showReschedule = false,
+    this.showWithdraw = false,
   });
 
   @override
@@ -517,53 +536,54 @@ class _CalendarEventCard extends StatelessWidget {
               ),
             ),
           ],
-          if (onCancel != null ||
-              onReschedule != null ||
-              onWithdraw != null) ...[
+          if (showCancel || showReschedule || showWithdraw) ...[
             const SizedBox(height: 8),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                if (onCancel != null)
-                  TextButton(
-                    onPressed: onCancel,
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
+            SizedBox(
+              height: 40,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  if (showCancel)
+                    TextButton(
+                      onPressed: onCancel,
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        textStyle: const TextStyle(fontSize: 12),
                       ),
-                      textStyle: const TextStyle(fontSize: 12),
+                      child: const Text('取消'),
                     ),
-                    child: const Text('取消'),
-                  ),
-                if (onReschedule != null)
-                  FilledButton.tonal(
-                    onPressed: onReschedule,
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
+                  if (showReschedule)
+                    FilledButton.tonal(
+                      onPressed: onReschedule,
+                      style: FilledButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        textStyle: const TextStyle(fontSize: 12),
                       ),
-                      textStyle: const TextStyle(fontSize: 12),
+                      child: const Text('提出改期'),
                     ),
-                    child: const Text('提出改期'),
-                  ),
-                if (onWithdraw != null)
-                  OutlinedButton(
-                    onPressed: onWithdraw,
-                    style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
+                  if (showWithdraw)
+                    OutlinedButton(
+                      onPressed: onWithdraw,
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        textStyle: const TextStyle(fontSize: 12),
                       ),
-                      textStyle: const TextStyle(fontSize: 12),
+                      child: const Text('撤回改期'),
                     ),
-                    child: const Text('撤回改期'),
-                  ),
-              ],
+                ],
+              ),
             ),
           ],
         ],
