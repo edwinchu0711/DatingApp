@@ -135,4 +135,26 @@ void main() {
       expect(source, contains('generation != _proposalHydrationGeneration'));
     },
   );
+
+  test(
+    'Hub-origin proactive results merge their original-room source entry',
+    () {
+      final source = File('lib/pages/match_chat_page.dart').readAsStringSync();
+      final pollStart = source.indexOf('Future<void> _checkProactiveMessage()');
+      final pollEnd = source.indexOf(
+        'bool _sourceEntryIsNavigationPointer',
+        pollStart,
+      );
+      final poll = source.substring(pollStart, pollEnd);
+      expect(poll, contains('response.sourceEntry'));
+      expect(poll, contains('_mergeProactiveSourceEntry'));
+      expect(poll, contains('hubOrigin && sourceEntryMerged'));
+      expect(
+        poll.indexOf('_mergeProactiveSourceEntry'),
+        lessThan(poll.indexOf('response.originRoomId != currentRoomId')),
+      );
+      expect(source, contains('_deduplicateChatEntries'));
+      expect(source, contains('_localProactiveSourceEntryKey'));
+    },
+  );
 }

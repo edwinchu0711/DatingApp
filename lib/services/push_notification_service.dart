@@ -10,11 +10,36 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../pages/chat_room_page.dart';
 import '../pages/match_chat_page.dart';
+import '../pages/match_hub_page.dart';
 import '../pages/mediator_private_chat_page.dart';
 import 'appwrite_config.dart';
 import 'auth_service.dart';
 import 'notification_api_service.dart';
 import 'web_push_bridge.dart';
+
+/// Keep the invitation identity on notification taps, including legacy rooms.
+@visibleForTesting
+Widget publicAyueNotificationDestination(
+  Map<String, dynamic> data,
+  String userId,
+) {
+  final room = '${data['destination_room_id'] ?? data['chat_ai_room_id'] ?? ''}'
+      .trim();
+  final focus = '${data['focus_match_id'] ?? data['match_id'] ?? ''}'.trim();
+  final namespace = '${data['proposal_namespace'] ?? ''}'.trim();
+  if (room.endsWith('::match_hub') || room.contains('::proposal::')) {
+    return MatchHubPage(
+      userId: userId,
+      initialFocusMatchId: focus.isNotEmpty
+          ? focus
+          : room.contains('::proposal::')
+          ? room.split('::proposal::').last
+          : null,
+      initialFocusNamespace: namespace.isEmpty ? null : namespace,
+    );
+  }
+  return MatchChatPage(aiRoomId: room.isEmpty ? null : room);
+}
 
 enum PushHealthStatus {
   unsupported,
@@ -578,7 +603,7 @@ class PushNotificationService extends ChangeNotifier
     final contactId = data['chat_contact_id']?.toString() ?? '';
     final contactName = data['chat_contact_name']?.toString() ?? '對方';
     final conversationId = data['chat_conversation_id']?.toString() ?? '';
-    final aiRoomId = data['chat_ai_room_id']?.toString() ?? '';
+    final focusMatchId = data['focus_match_id']?.toString() ?? '';
     final user = await _authService.getCurrentUser();
     final navigator = navigatorKey.currentState;
     if (user == null || navigator == null) return;
@@ -599,10 +624,11 @@ class PushNotificationService extends ChangeNotifier
         otherUserName: contactName,
       );
     } else if (surface == NotificationSurface.publicAyue.wireName) {
-      page = MatchChatPage(aiRoomId: aiRoomId.isEmpty ? null : aiRoomId);
+      page = publicAyueNotificationDestination(data, user.$id);
     }
     if (page == null) return;
-    if (_activeContext?.surface.wireName == surface &&
+    if (focusMatchId.isEmpty &&
+        _activeContext?.surface.wireName == surface &&
         _activeContext?.conversationId == conversationId) {
       return;
     }
