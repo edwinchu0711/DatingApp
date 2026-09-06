@@ -410,6 +410,8 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     } catch (e) {
       debugPrint('Failed to submit report: $e');
       _showInlineNotice('送出失敗，請稍後再試。', isError: true);
+      // 讓卡片知道這次沒送出去：ReceiverSafetyCard 依此保留卡片與已輸入的文字。
+      rethrow;
     }
   }
 
@@ -470,6 +472,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         _dismissReceiverCard();
         return;
       case 'leave_conversation':
+        _dismissReceiverCard();
         if (mounted) Navigator.of(context).pop();
         return;
       case 'block_user':
