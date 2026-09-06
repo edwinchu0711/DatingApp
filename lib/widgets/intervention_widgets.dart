@@ -249,6 +249,19 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
                     ],
                   ),
                 ),
+                if (!d.showFeedbackButtons && widget.onDismiss != null)
+                  IconButton(
+                    tooltip: '關閉提示',
+                    onPressed: widget.onDismiss,
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 44,
+                      height: 44,
+                    ),
+                    color: DreamyColors.textSubColor(context),
+                  ),
               ],
             ),
             if (d.showFeedbackButtons && !_feedbackSubmitted) ...[
