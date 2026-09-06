@@ -394,7 +394,7 @@ class _MatchingPageState extends State<MatchingPage>
                   title: '阿月牽線',
                   subtitle: _hubPendingCount > 0
                       ? '待你回覆 $_hubPendingCount 張牽線'
-                      : '近期、指定主題與活動邀請都在這裡',
+                      : '近期、指定主題與活動牽線邀請都在這裡',
                   badgeCount: _hubPendingCount,
                   showUnreadDot: _hubUnreadCount > 0,
                   onTap: _openMatchHub,
@@ -709,7 +709,7 @@ class _MatchingPageState extends State<MatchingPage>
             title: '阿月牽線',
             subtitle: _hubPendingCount > 0
                 ? '待你回覆 $_hubPendingCount 張牽線'
-                : '近期、指定主題與活動邀請都在這裡',
+                : '近期、指定主題與活動牽線邀請都在這裡',
             badgeCount: _hubPendingCount,
             showUnreadDot: _hubUnreadCount > 0,
             onTap: _openMatchHub,

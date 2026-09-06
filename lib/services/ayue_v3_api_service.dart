@@ -205,6 +205,42 @@ class AyueChatChoice {
   }
 }
 
+/// Result of ensuring the account-scoped Public Ayue introduction.
+///
+/// The server owns the copy and its durable message identity. A missing or
+/// malformed message is represented as null so an older server can still be
+/// read without the client inventing a duplicate local bubble.
+class AyuePublicOnboardingResult {
+  final int version;
+  final bool created;
+  final Map<String, dynamic>? message;
+
+  const AyuePublicOnboardingResult({
+    required this.version,
+    required this.created,
+    this.message,
+  });
+
+  factory AyuePublicOnboardingResult.fromJson(Map<String, dynamic> json) {
+    final rawMessage = json['message'];
+    return AyuePublicOnboardingResult(
+      version: _nullableInt(json['version']) ?? 0,
+      created: json['created'] == true,
+      message: rawMessage is Map ? Map<String, dynamic>.from(rawMessage) : null,
+    );
+  }
+
+  String get messageId {
+    final raw = message;
+    if (raw == null) return '';
+    for (final value in [raw['message_id'], raw['_id'], raw['id']]) {
+      final id = value?.toString().trim() ?? '';
+      if (id.isNotEmpty) return id;
+    }
+    return '';
+  }
+}
+
 class AyuePublicConversationState {
   final List<Map<String, dynamic>> messages;
   final String assessmentState;
@@ -919,6 +955,22 @@ class AyueV3ApiService {
       if (before != null) 'before': '$before',
     });
     return AyuePublicConversationState.fromJson(json);
+  }
+
+  /// Idempotently creates or returns the persisted first-room introduction.
+  ///
+  /// This endpoint is intentionally separate from history reads: the normal
+  /// Public Ayue room can start its ensure request in parallel with history,
+  /// while retries and multiple devices converge on one server message id.
+  Future<AyuePublicOnboardingResult> ensurePublicAyueOnboarding(
+    String userId, {
+    String? aiRoomId,
+  }) async {
+    final body = <String, dynamic>{'user_id': userId};
+    final roomId = aiRoomId?.trim() ?? '';
+    if (roomId.isNotEmpty) body['ai_room_id'] = roomId;
+    final json = await _post('/api/public-ayue/onboarding/ensure', body);
+    return AyuePublicOnboardingResult.fromJson(json);
   }
 
   Future<AyueRecentContextState> getRecentContextStatus({
