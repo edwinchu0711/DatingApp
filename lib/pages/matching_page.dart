@@ -15,6 +15,7 @@ import '../widgets/custom_widgets.dart';
 import '../widgets/decline_reason_dialog.dart';
 import 'chat_room_page.dart';
 import 'match_chat_page.dart';
+import 'match_hub_page.dart';
 
 class MatchingPage extends StatefulWidget {
   const MatchingPage({super.key});
@@ -45,6 +46,15 @@ class _MatchingPageState extends State<MatchingPage>
   bool _isLoadingAnalysis = true;
   bool _reduceMotion = false;
   int _ayueUnreadCount = 0;
+  int _hubPendingCount = 0;
+  int _hubUnreadCount = 0;
+  // A successful status response with no hub id means the server is an older
+  // rollout (or has the feature flag disabled). Keep the old chat entry in
+  // that case; a failed status read leaves this true so cached Hub content can
+  // still be opened offline.
+  bool _hubSupported = true;
+  bool _hubSummaryInFlight = false;
+  final int _sessionEpoch = AppSession.instance.epoch;
 
   // 「最近消息」：尚未確認的約會訊息（pending_partner 待回覆 / active 待確認）。
   List<AyuePendingDate> _pendingDates = const [];
@@ -116,7 +126,7 @@ class _MatchingPageState extends State<MatchingPage>
     )..repeat();
     _pendingDatesRefresh = VisibleRefreshController(
       interval: const Duration(seconds: 5),
-      onRefresh: _refreshPendingDates,
+      onRefresh: _refreshVisibleSections,
     );
     unawaited(_loadAnalysis());
   }
@@ -175,6 +185,7 @@ class _MatchingPageState extends State<MatchingPage>
       return;
     }
     _userId = user.$id;
+    unawaited(_refreshHubSummary());
     try {
       final analysis = await _matchmakingService.getMatchingAnalysis(user.$id);
       final invitations = await _matchmakingService.getNotifications(user.$id);
@@ -182,12 +193,27 @@ class _MatchingPageState extends State<MatchingPage>
           .listAiRooms(user.$id)
           .catchError((_) => <Map<String, dynamic>>[]);
       final ayueUnreadCount = aiRooms.fold<int>(0, (total, room) {
+        final roomKind = room['room_kind']?.toString();
+        if (roomKind == 'match_hub' ||
+            roomKind == 'legacy_proposal' ||
+            room['is_proposal_room'] == true) {
+          return total;
+        }
         final raw = room['unread_count'];
         final count = raw is num
             ? raw.toInt()
             : int.tryParse(raw?.toString() ?? '') ?? 0;
         return total + count;
       });
+      final hubUnreadCount = aiRooms
+          .where((room) => room['room_kind']?.toString() == 'match_hub')
+          .fold<int>(0, (total, room) {
+            final raw = room['unread_count'];
+            final count = raw is num
+                ? raw.toInt()
+                : int.tryParse(raw?.toString() ?? '') ?? 0;
+            return total + count;
+          });
       final displayNames = <String, String>{};
       for (final invitation in invitations) {
         displayNames[invitation.fromUserId] = await _resolveDisplayName(
@@ -201,6 +227,7 @@ class _MatchingPageState extends State<MatchingPage>
         _invitations = invitations;
         _invitationDisplayNames = displayNames;
         _ayueUnreadCount = ayueUnreadCount;
+        _hubUnreadCount = hubUnreadCount;
         _isLoadingAnalysis = false;
       });
     } catch (e) {
@@ -209,6 +236,30 @@ class _MatchingPageState extends State<MatchingPage>
       _showError(e.toString());
     }
     await _refreshPendingDates(markLoadingComplete: true);
+  }
+
+  Future<void> _refreshVisibleSections() async {
+    if (ModalRoute.of(context)?.isCurrent == false) return;
+    await Future.wait([_refreshPendingDates(), _refreshHubSummary()]);
+  }
+
+  Future<void> _refreshHubSummary() async {
+    final userId = _userId;
+    if (userId == null || _hubSummaryInFlight) return;
+    _hubSummaryInFlight = true;
+    try {
+      final status = await _ayueV3Service.getMatchStatus(userId);
+      if (!mounted || AppSession.instance.epoch != _sessionEpoch) return;
+      setState(() {
+        _hubPendingCount = status.pendingActionCount;
+        _hubSupported =
+            status.matchHubV1Enabled ?? status.hubRoomId.trim().isNotEmpty;
+      });
+    } catch (_) {
+      // A transport failure must not reset an existing invitation count.
+    } finally {
+      _hubSummaryInFlight = false;
+    }
   }
 
   Future<void> _refreshPendingDates({bool markLoadingComplete = false}) async {
@@ -260,11 +311,8 @@ class _MatchingPageState extends State<MatchingPage>
     await _loadAnalysis();
   }
 
-  /// 「找阿月配對」是完整配對與性格探索的固定入口；其他 AI 房仍可在
-  /// 聊天室內切換，但不應取代這個永久 legacy 房。
-  ///
-  /// 從本機讀取上次房間直接開啟；目的頁只有在伺服器明確回報
-  /// 房間不存在時才降級到固定房，斷網時仍可閱讀該房快取。
+  /// 恢復上次一般阿月對話；舊版留下的牽線／提案房記錄回到預設對話。
+  /// 房間不存在時由目的頁降級，斷網時仍可閱讀一般房間快取。
   bool _openingAiChat = false;
   Future<void> _openAiChat() async {
     if (_openingAiChat) return;
@@ -278,7 +326,11 @@ class _MatchingPageState extends State<MatchingPage>
       if (!mounted) return;
       await _openPage(
         MatchChatPage(
-          aiRoomId: lastRoomId == null || lastRoomId.isEmpty
+          aiRoomId:
+              lastRoomId == null ||
+                  lastRoomId.isEmpty ||
+                  lastRoomId.endsWith('::match_hub') ||
+                  lastRoomId.contains('::proposal::')
               ? null
               : lastRoomId,
         ),
@@ -286,6 +338,12 @@ class _MatchingPageState extends State<MatchingPage>
     } finally {
       _openingAiChat = false;
     }
+  }
+
+  Future<void> _openMatchHub() async {
+    final userId = AppSession.instance.userId ?? _userId;
+    if (userId == null || userId.isEmpty) return;
+    await _openPage(MatchHubPage(userId: userId));
   }
 
   Route<T> _dreamRoute<T>(Widget page) {
@@ -324,11 +382,23 @@ class _MatchingPageState extends State<MatchingPage>
               const SizedBox(height: 22),
               _buildEntranceCard(
                 icon: Icons.auto_awesome,
-                title: '找阿月配對',
-                subtitle: '聊聊你的此刻',
+                title: '和阿月聊聊',
+                subtitle: '回到上次的一般對話',
                 badgeCount: _ayueUnreadCount,
                 onTap: _openAiChat,
               ),
+              const SizedBox(height: 12),
+              if (_hubSupported)
+                _buildEntranceCard(
+                  icon: Icons.favorite_rounded,
+                  title: '阿月牽線',
+                  subtitle: _hubPendingCount > 0
+                      ? '待你回覆 $_hubPendingCount 張牽線'
+                      : '近期、指定主題與活動邀請都在這裡',
+                  badgeCount: _hubPendingCount,
+                  showUnreadDot: _hubUnreadCount > 0,
+                  onTap: _openMatchHub,
+                ),
               if (!_isLoadingAnalysis && _invitations.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 _buildInvitationSection(),
@@ -356,78 +426,50 @@ class _MatchingPageState extends State<MatchingPage>
     final radarSignal = isDark
         ? DreamyColors.tertiaryFixedDim(context)
         : tertiary;
-
     return Scaffold(
       backgroundColor: Colors.transparent,
-      extendBodyBehindAppBar: true,
-      body: DreamyBackground(
-        child: SafeArea(
-          bottom: false,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              // 以可用高度對基準高度的比例縮放間距與最近消息高度，
-              // 讓大小螢幕的節奏與比例一致。基準 800（典型手機可視高度）。
-              final scale = (constraints.maxHeight / 800).clamp(0.8, 1.4);
-              // 間距隨螢幕線性成長，但封頂避免極大螢幕過寬。
-              final topPad = 36 * scale;
-              final heroGap = 54 * scale;
-              final sectionGap = (42 * scale).clamp(42.0, 70.0);
-              final optimGap = (30 * scale).clamp(30.0, 47.0);
-              // 最近消息固定貼底，與導覽列保留一段空隙（不碰導覽列）。
-              final navBarClear =
-                  60.0 +
-                  10.0 +
-                  MediaQuery.of(context).padding.bottom +
-                  18 * scale;
-
-              return Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: kDriftContainerPaddingMobile,
+      body: SizedBox.expand(
+        child: DreamyBackground(
+          child: SafeArea(
+            bottom: false,
+            child: ListView(
+              key: const ValueKey('matching-page-scroll'),
+              physics: const ClampingScrollPhysics(),
+              padding: EdgeInsets.fromLTRB(
+                kDriftContainerPaddingMobile,
+                24,
+                kDriftContainerPaddingMobile,
+                108 + MediaQuery.paddingOf(context).bottom,
+              ),
+              children: [
+                _buildAyueHero(
+                  context,
+                  tokens,
+                  isDark,
+                  tertiary,
+                  radarSignal,
+                  heroGap: 20,
+                  titleGap: 8,
                 ),
-                child: Column(
-                  children: [
-                    // 上方內容（hero + 邀請 + 優化）：內容自然排列，
-                    // 多餘空間由 Spacer 吸收（集中於此處與最近消息之間），
-                    // 內容過長時可捲動，避免撐破版面。
-                    Expanded(
-                      child: ListView(
-                        physics: const ClampingScrollPhysics(),
-                        padding: EdgeInsets.only(top: topPad),
-                        shrinkWrap: true,
-                        children: [
-                          _buildAyueHero(
-                            context,
-                            tokens,
-                            isDark,
-                            tertiary,
-                            radarSignal,
-                            heroGap: heroGap,
-                            titleGap: 8 * scale,
-                          ),
-                          if (!_isLoadingAnalysis &&
-                              _invitations.isNotEmpty) ...[
-                            SizedBox(height: sectionGap),
-                            _buildDriftInvitations(),
-                          ],
-                          if (!_isLoadingAnalysis &&
-                              _analysis.optimizationItems.isNotEmpty) ...[
-                            SizedBox(height: optimGap),
-                            _buildDriftOptimization(),
-                          ],
-                        ],
-                      ),
-                    ),
-                    // 最近消息固定貼底（導覽列上方），高度隨內容與螢幕縮放。
-                    _buildDriftRecentMessages(
-                      scale: scale,
-                      navBarClear: navBarClear,
-                      totalHeight: constraints.maxHeight,
-                    ),
-                    SizedBox(height: navBarClear),
-                  ],
+                const SizedBox(height: 28),
+                _buildDriftEntryButtons(context, 1),
+                const SizedBox(height: 28),
+                if (!_isLoadingAnalysis && _invitations.isNotEmpty) ...[
+                  _buildDriftInvitations(),
+                  const SizedBox(height: 24),
+                ],
+                _buildDriftRecentMessages(
+                  scale: 1,
+                  navBarClear: 0,
+                  totalHeight: 0,
                 ),
-              );
-            },
+                if (!_isLoadingAnalysis &&
+                    _analysis.optimizationItems.isNotEmpty) ...[
+                  const SizedBox(height: 24),
+                  _buildDriftOptimization(),
+                ],
+              ],
+            ),
           ),
         ),
       ),
@@ -459,7 +501,7 @@ class _MatchingPageState extends State<MatchingPage>
         ),
         SizedBox(height: titleGap),
         Text(
-          '暢聊近況或深度解構，阿月隨時為你尋找靈魂對頻對象。',
+          '聊聊近況或指定主題，阿月整理可能聊得來的人與活動邀請。',
           textAlign: TextAlign.center,
           style: TextStyle(
             color: DreamyColors.textSubColor(context),
@@ -504,7 +546,7 @@ class _MatchingPageState extends State<MatchingPage>
               // 按壓縮放由本頁面直接管理，避免長按被 PressableScale 內部手勢解除。
               Semantics(
                 button: true,
-                label: '找阿月配對',
+                label: '和阿月聊聊',
                 hint: '開啟阿月聊天室，探索同頻對象；長按可加速雷達掃描',
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
@@ -649,29 +691,45 @@ class _MatchingPageState extends State<MatchingPage>
     );
   }
 
+  Widget _buildDriftEntryButtons(BuildContext context, double scale) {
+    return Column(
+      key: const ValueKey('matching-entry-buttons'),
+      children: [
+        _buildEntranceCard(
+          icon: Icons.auto_awesome,
+          title: '和阿月聊聊',
+          subtitle: '回到上次的一般對話',
+          badgeCount: _ayueUnreadCount,
+          onTap: _openAiChat,
+        ),
+        SizedBox(height: 10 * scale),
+        if (_hubSupported)
+          _buildEntranceCard(
+            icon: Icons.favorite_rounded,
+            title: '阿月牽線',
+            subtitle: _hubPendingCount > 0
+                ? '待你回覆 $_hubPendingCount 張牽線'
+                : '近期、指定主題與活動邀請都在這裡',
+            badgeCount: _hubPendingCount,
+            showUnreadDot: _hubUnreadCount > 0,
+            onTap: _openMatchHub,
+          ),
+      ],
+    );
+  }
+
   // 最近消息：尚未確認的約會訊息（pending_partner 待回覆 / active 待確認）。
   // 只顯示約會相關、需使用者動作的訊息；純聊天室不在此顯示。
-  // 固定貼底（導覽列上方），不向上對齊；高度隨內容與螢幕縮放，內部可獨立滑動。
+  // Share the page's scrollable; the message section grows with its content.
   Widget _buildDriftRecentMessages({
     required double scale,
     required double navBarClear,
     required double totalHeight,
   }) {
-    final showLoading = _isLoadingPendingDates;
-    final hasDates = !showLoading && _pendingDates.isNotEmpty;
-    final showEmpty = !showLoading && !hasDates;
-
-    // 高度隨螢幕高度線性成長：取總高的一個比例，扣除導覽列與標題列，
-    // 並依資料筆數伸縮；上下限確保最小可視與不超出可用空間。
-    final heightForScreen = (totalHeight - navBarClear - 60.0) * 0.55;
-    final maxHeight = heightForScreen.clamp(150.0, 460.0 * scale);
-    final double cardHeight = hasDates
-        ? (_pendingDates.length * 92.0).clamp(150.0, maxHeight).toDouble()
-        : (160.0 * scale).clamp(130.0, maxHeight);
-
     return Column(
+      key: const ValueKey('matching-recent-messages'),
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
           '最近消息',
@@ -679,34 +737,31 @@ class _MatchingPageState extends State<MatchingPage>
             color: DreamyColors.textSubColor(context),
             fontSize: 12,
             fontWeight: FontWeight.w700,
-            letterSpacing: 0.05,
           ),
         ),
         SizedBox(height: kDriftStackGapSm * scale),
-        SizedBox(
-          height: cardHeight,
-          child: DriftCard(
-            radius: kDriftRadiusLg,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            child: showLoading
-                ? const Center(child: TypingIndicator(label: '正在讀取最近消息'))
-                : showEmpty
-                ? _buildRecentEmpty()
-                : ListView.separated(
-                    padding: EdgeInsets.zero,
-                    physics: const ClampingScrollPhysics(),
-                    itemCount: _pendingDates.length,
-                    separatorBuilder: (context, index) => Divider(
-                      height: 1,
-                      thickness: 1,
-                      color: DreamyColors.surface2(
-                        context,
-                      ).withValues(alpha: 0.5),
-                    ),
-                    itemBuilder: (context, index) =>
-                        _buildPendingDateCard(_pendingDates[index]),
-                  ),
-          ),
+        DriftCard(
+          radius: kDriftRadiusLg,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          child: _isLoadingPendingDates
+              ? const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: TypingIndicator(label: '正在讀取最近消息'),
+                )
+              : _pendingDates.isEmpty
+              ? _buildRecentEmpty()
+              : Column(
+                  children: [
+                    for (
+                      var index = 0;
+                      index < _pendingDates.length;
+                      index++
+                    ) ...[
+                      if (index > 0) const Divider(height: 1),
+                      _buildPendingDateCard(_pendingDates[index]),
+                    ],
+                  ],
+                ),
         ),
       ],
     );
@@ -1122,6 +1177,7 @@ class _MatchingPageState extends State<MatchingPage>
     required String subtitle,
     required VoidCallback onTap,
     int badgeCount = 0,
+    bool showUnreadDot = false,
   }) {
     return GlassCard(
       radius: 28,
@@ -1165,6 +1221,19 @@ class _MatchingPageState extends State<MatchingPage>
             ),
             const SizedBox(width: 10),
           ],
+          if (showUnreadDot)
+            Semantics(
+              label: '有未讀牽線通知',
+              child: Container(
+                width: 9,
+                height: 9,
+                decoration: const BoxDecoration(
+                  color: Color(0xFFE53935),
+                  shape: BoxShape.circle,
+                ),
+              ),
+            ),
+          if (showUnreadDot) const SizedBox(width: 10),
           TweenAnimationBuilder<double>(
             tween: Tween(begin: 0, end: 1),
             duration: const Duration(milliseconds: 900),

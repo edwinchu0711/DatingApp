@@ -313,7 +313,7 @@ void main() {
   );
 
   test(
-    'chat page wires event details, namespace and post-consent navigation',
+    'chat page wires event details, namespace and explicit post-consent navigation',
     () {
       final source = File('lib/pages/match_chat_page.dart').readAsStringSync();
       expect(source, contains('EventProposalDetails('));
@@ -326,7 +326,8 @@ void main() {
           'proposalNamespace: AyueMatchProposalProjection.namespaceOf(metadata)',
         ),
       );
-      expect(source, contains('_ayueV3Service.resolveAcceptedChatTarget('));
+      expect(source, contains("'accepted_chat_cta': true"));
+      expect(source, contains('_openAcceptedChatFromMetadata('));
       expect(source, contains("if (accepted && currentStatus == 'accepted')"));
       expect(
         source,

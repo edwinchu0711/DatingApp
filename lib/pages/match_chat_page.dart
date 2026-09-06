@@ -26,6 +26,7 @@ import '../widgets/decline_reason_dialog.dart';
 import '../widgets/event_proposal_details.dart';
 import 'ayue_calendar_page.dart';
 import 'chat_room_page.dart';
+import 'match_hub_page.dart';
 
 String composeMentionedMessageText({
   required String text,
@@ -57,7 +58,18 @@ class MatchChatPage extends StatefulWidget {
   /// it. When set, the page renders the same UI for that conversation room.
   final String? aiRoomId;
 
-  const MatchChatPage({super.key, this.aiRoomId});
+  /// Optional card reference used when a user asks about one Hub card.
+  final String? focusedMatchId;
+  final String? focusedMatchNamespace;
+  final int? focusedMatchRevision;
+
+  const MatchChatPage({
+    super.key,
+    this.aiRoomId,
+    this.focusedMatchId,
+    this.focusedMatchNamespace,
+    this.focusedMatchRevision,
+  });
 
   @override
   State<MatchChatPage> createState() => _MatchChatPageState();
@@ -126,6 +138,9 @@ class _MatchChatPageState extends State<MatchChatPage>
   void initState() {
     super.initState();
     _streamingTextPacer = StreamingTextPacer(onText: _renderStreamingText);
+    // Old notification routes may still point at the former Hub chat room.
+    // Never load its chat history or activate a composer for that destination.
+    if (widget.aiRoomId?.endsWith('::match_hub') == true) return;
     _scrollController.addListener(_onHistoryScroll);
     _initializeUser();
   }
@@ -322,6 +337,87 @@ class _MatchChatPageState extends State<MatchChatPage>
     );
   }
 
+  static const _localProactiveSourceEntryKey = '_local_proactive_source_entry';
+
+  bool _isLocalProactiveSourceEntry(_ChatEntry entry) =>
+      entry.metadata[_localProactiveSourceEntryKey] == true;
+
+  List<_ChatEntry> _deduplicateChatEntries(Iterable<_ChatEntry> entries) {
+    final result = <_ChatEntry>[];
+    final indexById = <String, int>{};
+    for (final entry in entries) {
+      final id = entry.id.trim();
+      if (id.isEmpty) {
+        result.add(entry);
+        continue;
+      }
+      final existingIndex = indexById[id];
+      if (existingIndex == null) {
+        indexById[id] = result.length;
+        result.add(entry);
+      } else {
+        // Entries passed later are from the newest server read.  Replacing in
+        // place preserves chronological order while removing polling/reload
+        // duplicates by the durable message id.
+        result[existingIndex] = entry;
+      }
+    }
+    return result;
+  }
+
+  bool _mergeProactiveSourceEntry(
+    ProactiveSourceEntry sourceEntry,
+    String currentRoomId,
+  ) {
+    final roomId = sourceEntry.roomId.trim();
+    final messageId = sourceEntry.messageId.trim();
+    final userId = _userId;
+    if (!mounted ||
+        userId == null ||
+        roomId != currentRoomId ||
+        messageId.isEmpty) {
+      return false;
+    }
+    final metadata = Map<String, dynamic>.from(sourceEntry.metadata);
+    metadata[_localProactiveSourceEntryKey] = true;
+    final message = <String, dynamic>{
+      ...sourceEntry.toMessageJson(),
+      'message_id': messageId,
+      'sender_id': 'ai_assistant',
+      'metadata': metadata,
+    };
+    final incoming = _entryFromMessage(message, userId);
+    final existingIndex = _messages.indexWhere(
+      (entry) => entry.id == messageId,
+    );
+    if (existingIndex < 0) {
+      setState(() => _messages.add(incoming));
+      return true;
+    }
+    final existing = _messages[existingIndex];
+    final mergedMetadata = <String, dynamic>{
+      ...existing.metadata,
+      ...incoming.metadata,
+    };
+    final updated = _ChatEntry(
+      id: existing.id,
+      text: incoming.text.isEmpty ? existing.text : incoming.text,
+      isMe: false,
+      isMediatorCard: existing.isMediatorCard || incoming.isMediatorCard,
+      metadata: mergedMetadata,
+      timestamp: incoming.timestamp > 0
+          ? incoming.timestamp
+          : existing.timestamp,
+    );
+    if (updated.text != existing.text ||
+        updated.isMediatorCard != existing.isMediatorCard ||
+        updated.timestamp != existing.timestamp ||
+        updated.metadata.toString() != existing.metadata.toString()) {
+      setState(() => _messages[existingIndex] = updated);
+    }
+    return true;
+  }
+
   static double _doubleFrom(dynamic value) {
     if (value is num) return value.toDouble();
     return double.tryParse(value?.toString() ?? '') ?? 0;
@@ -331,7 +427,7 @@ class _MatchChatPageState extends State<MatchChatPage>
     Iterable<_ChatEntry> entries, {
     required bool hasMore,
   }) {
-    final recent = entries
+    final serverRecent = entries
         .where(
           (message) => !shouldSuppressEventIntroCard(
             isMediatorCard: message.isMediatorCard,
@@ -339,6 +435,20 @@ class _MatchChatPageState extends State<MatchChatPage>
           ),
         )
         .toList();
+    final serverIds = serverRecent
+        .where((message) => message.id.isNotEmpty)
+        .map((message) => message.id)
+        .toSet();
+    final localSourceEntries = _messages.where(
+      (message) =>
+          _isLocalProactiveSourceEntry(message) &&
+          message.id.isNotEmpty &&
+          !serverIds.contains(message.id),
+    );
+    final recent = _deduplicateChatEntries([
+      ...serverRecent,
+      ...localSourceEntries,
+    ]);
     final oldest = recent.isEmpty ? 0.0 : recent.first.timestamp;
     final ids = recent.where((m) => m.id.isNotEmpty).map((m) => m.id).toSet();
     final older = _messages
@@ -356,8 +466,7 @@ class _MatchChatPageState extends State<MatchChatPage>
         .toList();
     _messages
       ..clear()
-      ..addAll(older)
-      ..addAll(recent);
+      ..addAll(_deduplicateChatEntries([...older, ...recent]));
   }
 
   Future<void> _refreshInitialContext(String userId) async {
@@ -569,6 +678,9 @@ class _MatchChatPageState extends State<MatchChatPage>
         aiRoomId: widget.aiRoomId,
         choiceId: choiceId,
         choiceAction: choiceAction,
+        focusedMatchId: widget.focusedMatchId,
+        focusedMatchNamespace: widget.focusedMatchNamespace,
+        focusedMatchRevision: widget.focusedMatchRevision,
         deviceLocation: locationService.activeSnapshot,
       )) {
         if (!mounted) return;
@@ -1151,7 +1263,9 @@ class _MatchChatPageState extends State<MatchChatPage>
     try {
       await _hydrateProposalCards();
       final response = await _matchmakingService.proactiveCheck(userId);
-      if (!mounted || !response.hasNew || response.message.isEmpty) return;
+      if (!mounted || (!response.hasNew && response.sourceEntry == null)) {
+        return;
+      }
       if (response.type == 'match_connected' && response.otherId.isNotEmpty) {
         final matchId = _matchIdFromMetadata(response.metadata);
         if (matchId.isNotEmpty) {
@@ -1170,6 +1284,27 @@ class _MatchChatPageState extends State<MatchChatPage>
         return;
       }
       final currentRoomId = widget.aiRoomId ?? _legacyConversationId(userId);
+      final sourceEntry = response.sourceEntry;
+      final sourceEntryMerged =
+          sourceEntry != null &&
+          _mergeProactiveSourceEntry(sourceEntry, currentRoomId);
+      if (sourceEntryMerged) _scrollToEnd();
+      final hubOrigin = response.originRoomId.endsWith('::match_hub');
+      // Hub owns the durable card, while source_entry is the one safe pointer
+      // that belongs in the room where the user started the request.  Merge it
+      // before applying the origin-room guard so an active room sees the result
+      // in the same poll cycle.  The stable message id keeps retries harmless.
+      if (hubOrigin && sourceEntryMerged) {
+        unawaited(_loadAiRooms());
+        return;
+      }
+      if (sourceEntryMerged &&
+          _sourceEntryIsNavigationPointer(sourceEntry) &&
+          (response.message.isEmpty ||
+              response.originRoomId == currentRoomId)) {
+        unawaited(_loadAiRooms());
+        return;
+      }
       if (response.originRoomId.isNotEmpty &&
           response.originRoomId != currentRoomId) {
         unawaited(_loadAiRooms());
@@ -1236,6 +1371,15 @@ class _MatchChatPageState extends State<MatchChatPage>
     }
   }
 
+  bool _sourceEntryIsNavigationPointer(ProactiveSourceEntry sourceEntry) {
+    final metadata = sourceEntry.metadata;
+    final eventType = metadata['event_type']?.toString().trim() ?? '';
+    return eventType == 'match_proposal_ready' ||
+        (metadata['destination_room_id']?.toString().trim().isNotEmpty ==
+            true) ||
+        (metadata['proposal_room_id']?.toString().trim().isNotEmpty == true);
+  }
+
   bool _isMatchProposalResponse(ProactiveCheckResponse response) {
     if (response.type == 'match_proposal' ||
         response.type == 'incoming_match_interest') {
@@ -1250,6 +1394,9 @@ class _MatchChatPageState extends State<MatchChatPage>
     return matches is List && matches.isNotEmpty;
   }
 
+  // Kept as a read-only migration shim for old saved cards; no widget passes
+  // this callback anymore. All new decisions go through Match Hub.
+  // ignore: unused_element
   Future<void> _respondToMediatorCard(
     Map<String, dynamic> metadata,
     bool accepted,
@@ -1355,27 +1502,22 @@ class _MatchChatPageState extends State<MatchChatPage>
             _ChatEntry(
               text: response.isAccepted
                   ? response.chatReused
-                        ? '你已接受這次活動邀請，沿用既有聊天室。'
-                        : '雙方都已接受，正在開啟聊天室。'
+                        ? '共同聊天室已準備好，想繼續聊時再點下面的按鈕。'
+                        : '雙方都已接受，想開始聊天時再點下面的按鈕。'
                   : '你已接受提案，阿月會把邀請送給對方。',
               isMe: false,
+              metadata: response.isAccepted
+                  ? <String, dynamic>{
+                      'accepted_chat_cta': true,
+                      'match_id': matchId,
+                      'other_id': response.otherId,
+                      'chat_reused': response.chatReused,
+                    }
+                  : const <String, dynamic>{},
             ),
           );
         });
         _scrollToEnd();
-        if (response.isAccepted) {
-          final otherId = await _ayueV3Service.resolveAcceptedChatTarget(
-            userId: userId,
-            matchId: matchId,
-            decision: response,
-          );
-          if (!mounted) return;
-          if (otherId.isNotEmpty) {
-            await _openAcceptedChatFromEvent(otherId);
-          } else {
-            _showError('已接受邀請，但暫時無法取得聊天室資訊；請稍後從聊天列表開啟。');
-          }
-        }
       } else {
         if (!mounted) return;
         _applyProposalState(
@@ -1455,10 +1597,22 @@ class _MatchChatPageState extends State<MatchChatPage>
           });
           _scrollToEnd();
           if (accepted && currentStatus == 'accepted') {
-            final otherId = state['other_id'] is String
-                ? (state['other_id'] as String).trim()
-                : '';
-            if (otherId.isNotEmpty) await _openAcceptedChatFromEvent(otherId);
+            setState(() {
+              _messages.add(
+                _ChatEntry(
+                  text: state['chat_reused'] == true
+                      ? '共同聊天室已準備好，想繼續聊時再點下面的按鈕。'
+                      : '雙方都已接受，想開始聊天時再點下面的按鈕。',
+                  isMe: false,
+                  metadata: <String, dynamic>{
+                    'accepted_chat_cta': true,
+                    'match_id': matchId,
+                    'other_id': state['other_id'],
+                    'chat_reused': state['chat_reused'] == true,
+                  },
+                ),
+              );
+            });
           }
         } catch (_) {
           if (mounted) _showError('配對狀態已變更，請重新整理後再操作。');
@@ -1475,6 +1629,29 @@ class _MatchChatPageState extends State<MatchChatPage>
 
   Map<String, dynamic>? _proposalFromMetadata(Map<String, dynamic> metadata) {
     return AyueMatchProposalProjection.proposalFrom(metadata);
+  }
+
+  Future<void> _openAcceptedChatFromMetadata(
+    Map<String, dynamic> metadata,
+  ) async {
+    var otherId = metadata['other_id']?.toString().trim() ?? '';
+    final matchId = _matchIdFromMetadata(metadata);
+    if (otherId.isEmpty && _userId != null && matchId.isNotEmpty) {
+      try {
+        final state = await _ayueV3Service.getMatchState(
+          userId: _userId!,
+          matchId: matchId,
+        );
+        otherId = state['other_id']?.toString().trim() ?? '';
+      } catch (_) {
+        // The CTA remains safe to retry; no decision is replayed.
+      }
+    }
+    if (otherId.isEmpty) {
+      if (mounted) _showError('已接受邀請，但暫時無法取得共同聊天室資訊。');
+      return;
+    }
+    await _openAcceptedChatFromEvent(otherId);
   }
 
   int? _metadataRevision(
@@ -1572,8 +1749,15 @@ class _MatchChatPageState extends State<MatchChatPage>
 
   // --- Multi-room AI surface: header dropdown ---
 
-  String get _currentHeaderTitle =>
-      (widget.aiRoomId == null) ? '找阿月配對' : _currentRoomTitle;
+  String get _currentHeaderTitle => (widget.aiRoomId == null)
+      ? '和阿月聊聊'
+      : (_aiRooms.any(
+              (room) =>
+                  room['room_id']?.toString() == widget.aiRoomId &&
+                  room['room_kind']?.toString() == 'match_hub',
+            )
+            ? '阿月牽線'
+            : _currentRoomTitle);
 
   void _openRoomMenu() {
     final userId = _userId;
@@ -1638,6 +1822,35 @@ class _MatchChatPageState extends State<MatchChatPage>
   }
 
   Widget _buildRoomPanel(BuildContext panelContext) {
+    final pinnedRooms = _aiRooms
+        .where((room) => room['room_kind']?.toString() == 'match_hub')
+        .toList();
+    final oldProposalRooms = _aiRooms
+        .where(
+          (room) =>
+              room['room_kind']?.toString() == 'legacy_proposal' ||
+              room['is_legacy_proposal'] == true,
+        )
+        .toList();
+    final conversationRooms = _aiRooms
+        .where(
+          (room) =>
+              room['room_kind']?.toString() != 'match_hub' &&
+              room['room_kind']?.toString() != 'legacy_proposal' &&
+              room['is_legacy_proposal'] != true,
+        )
+        .toList();
+    Widget sectionLabel(String label) => Padding(
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 4),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: DreamyColors.textSubColor(context),
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1670,7 +1883,18 @@ class _MatchChatPageState extends State<MatchChatPage>
         Expanded(
           child: ListView(
             padding: const EdgeInsets.symmetric(vertical: 4),
-            children: _aiRooms.map(_buildRoomSheetTile).toList(),
+            children: [
+              if (pinnedRooms.isNotEmpty) ...[
+                sectionLabel('置頂'),
+                ...pinnedRooms.map(_buildRoomSheetTile),
+              ],
+              sectionLabel('我的對話'),
+              ...conversationRooms.map(_buildRoomSheetTile),
+              if (oldProposalRooms.isNotEmpty) ...[
+                sectionLabel('舊提案'),
+                ...oldProposalRooms.map(_buildRoomSheetTile),
+              ],
+            ],
           ),
         ),
         Container(
@@ -1689,13 +1913,18 @@ class _MatchChatPageState extends State<MatchChatPage>
   Widget _buildRoomSheetTile(Map<String, dynamic> room) {
     final roomId = room['room_id']?.toString() ?? '';
     final isLegacy = room['is_legacy'] == true;
+    final isHub = room['room_kind']?.toString() == 'match_hub';
+    final isLegacyProposal =
+        room['room_kind']?.toString() == 'legacy_proposal' ||
+        room['is_legacy_proposal'] == true;
     final isNew = room['is_new'] == true;
     final unreadCount = room['unread_count'] is num
         ? (room['unread_count'] as num).toInt()
         : int.tryParse(room['unread_count']?.toString() ?? '') ?? 0;
-    final title = (room['title']?.toString().trim().isNotEmpty == true)
+    final baseTitle = (room['title']?.toString().trim().isNotEmpty == true)
         ? room['title']!.toString()
-        : (isLegacy ? '找阿月配對' : '新對話');
+        : (isHub ? '阿月牽線' : (isLegacy ? '和阿月聊聊' : '新對話'));
+    final title = isLegacyProposal ? '$baseTitle（舊提案）' : baseTitle;
     final isActive = isLegacy
         ? widget.aiRoomId == null
         : roomId == widget.aiRoomId;
@@ -1766,7 +1995,16 @@ class _MatchChatPageState extends State<MatchChatPage>
           ],
         ],
       ),
-      subtitle: assessmentStatus != null
+      subtitle: isHub
+          ? Text(
+              _hubRoomSubtitle(room),
+              style: TextStyle(
+                color: DreamyColors.brand(context),
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            )
+          : assessmentStatus != null
           ? Text(
               assessmentStatus,
               style: TextStyle(
@@ -1780,7 +2018,7 @@ class _MatchChatPageState extends State<MatchChatPage>
           : (room['needs_title'] == true
                 ? const Text('標題產生中…', style: TextStyle(fontSize: 12))
                 : null),
-      trailing: isLegacy
+      trailing: isLegacy || isHub || isLegacyProposal
           ? null
           : OtterActionMenu(
               tooltip: '更多選項',
@@ -1806,6 +2044,22 @@ class _MatchChatPageState extends State<MatchChatPage>
         _switchToRoom(roomId, isLegacy: isLegacy);
       },
     );
+  }
+
+  String _hubRoomSubtitle(Map<String, dynamic> room) {
+    final pending = _intFromRoom(
+      room['pending_action_count'] ?? room['pending_count'],
+    );
+    final waiting = _intFromRoom(room['waiting_other_count']);
+    if (pending > 0 && waiting > 0) return '待你回覆 $pending · 等對方回覆 $waiting';
+    if (pending > 0) return '待你回覆 $pending';
+    if (waiting > 0) return '等對方回覆 $waiting';
+    return room['subtitle']?.toString() ?? '近期、指定主題與活動邀請都在這裡';
+  }
+
+  int _intFromRoom(Object? value) {
+    if (value is num) return value.toInt();
+    return int.tryParse(value?.toString() ?? '') ?? 0;
   }
 
   String? _roomAssessmentStatus(Map<String, dynamic> room) {
@@ -1898,21 +2152,58 @@ class _MatchChatPageState extends State<MatchChatPage>
       _replaceWithRoom(null);
       return;
     }
-    _replaceWithRoom(roomId);
+    final isHub = _aiRooms.any(
+      (room) =>
+          room['room_id']?.toString() == roomId &&
+          room['room_kind']?.toString() == 'match_hub',
+    );
+    _replaceWithRoom(roomId, rememberAsLast: !isHub);
   }
 
-  void _replaceWithRoom(String? roomId) {
+  void _replaceWithRoom(
+    String? roomId, {
+    bool rememberAsLast = true,
+    String? focusMatchId,
+    String? focusNamespace,
+  }) {
     if (!mounted) return;
     final userId = _userId;
-    if (userId != null) {
+    final isMatchHub = roomId?.endsWith('::match_hub') == true;
+    if (userId != null && rememberAsLast && !isMatchHub) {
       SharedPreferences.getInstance().then((prefs) {
         prefs.setString('last_ai_room_$userId', roomId ?? '');
       });
     }
     Navigator.pushReplacement<void, void>(
       context,
-      _dreamRoute<void>(MatchChatPage(aiRoomId: roomId)),
+      _dreamRoute<void>(
+        isMatchHub
+            ? MatchHubPage(
+                userId: userId,
+                initialFocusMatchId: focusMatchId,
+                initialFocusNamespace: focusNamespace,
+              )
+            : MatchChatPage(aiRoomId: roomId),
+      ),
     );
+  }
+
+  Future<void> _openMatchHubForMetadata(Map<String, dynamic> metadata) async {
+    final userId = _userId;
+    if (userId == null || !mounted) return;
+    final matchId = _matchIdFromMetadata(metadata);
+    final namespace = AyueMatchProposalProjection.namespaceOf(metadata);
+    await Navigator.push<void>(
+      context,
+      _dreamRoute<void>(
+        MatchHubPage(
+          userId: userId,
+          initialFocusMatchId: matchId.isEmpty ? null : matchId,
+          initialFocusNamespace: namespace,
+        ),
+      ),
+    );
+    if (mounted) await _refreshMatchStatus();
   }
 
   Future<String?> _showTextDialog({
@@ -2012,6 +2303,13 @@ class _MatchChatPageState extends State<MatchChatPage>
   @override
   Widget build(BuildContext context) {
     final topPadding = MediaQuery.of(context).padding.top;
+    if (widget.aiRoomId?.endsWith('::match_hub') == true) {
+      return MatchHubPage(
+        userId: AppSession.instance.userId,
+        initialFocusMatchId: widget.focusedMatchId,
+        initialFocusNamespace: widget.focusedMatchNamespace,
+      );
+    }
     final totalHeaderHeight = topPadding + 60.0;
     final isDrift = DreamyColors.isEtherealDrift(context);
 
@@ -2192,15 +2490,19 @@ class _MatchChatPageState extends State<MatchChatPage>
                             isMe: message.isMe,
                             isMediatorCard: message.isMediatorCard,
                             metadata: message.metadata,
-                            isActionPending: _pendingCardActions.contains(
-                              cardMatchId,
-                            ),
                             isActionFinished: _finishedCardActions.contains(
                               cardMatchId,
                             ),
-                            onCardAction: _respondToMediatorCard,
+                            onOpenMatchHub: _openMatchHubForMetadata,
                             onChoiceAction: _sendChoice,
-                            onOpenProposalRoom: _replaceWithRoom,
+                            onOpenAcceptedChat: _openAcceptedChatFromMetadata,
+                            onOpenProposalRoom:
+                                (roomId, focusMatchId, namespace) =>
+                                    _replaceWithRoom(
+                                      roomId,
+                                      focusMatchId: focusMatchId,
+                                      focusNamespace: namespace,
+                                    ),
                             processingChoiceId: _processingChoiceId,
                             isNextSameSender: isNextSameSender,
                           );
@@ -2318,7 +2620,7 @@ class _MatchChatPageState extends State<MatchChatPage>
                         fontSize: isDrift ? 15 : 16,
                         contentPadding: EdgeInsets.symmetric(
                           horizontal: 12,
-                          vertical: isDrift ? 12 : 14,
+                          vertical: isDrift ? 11.5 : 16,
                         ),
                         borderWidth: 2,
                         borderColor: DreamyColors.border(context).withValues(
@@ -2619,10 +2921,15 @@ class _MatchChatPageState extends State<MatchChatPage>
       }
       if (!mounted || older.isEmpty) return;
       setState(() {
-        _messages.insertAll(
-          0,
-          older.map((message) => _entryFromMessage(message, userId)),
+        final olderEntries = older.map(
+          (message) => _entryFromMessage(message, userId),
         );
+        final existingEntries = List<_ChatEntry>.of(_messages);
+        _messages
+          ..clear()
+          ..addAll(
+            _deduplicateChatEntries([...olderEntries, ...existingEntries]),
+          );
         _oldestMessageTimestamp = _messages.isEmpty
             ? null
             : _messages.first.timestamp;
@@ -2682,12 +2989,13 @@ class _ChatBubble extends StatelessWidget {
   final bool isMe;
   final bool isMediatorCard;
   final Map<String, dynamic> metadata;
-  final bool isActionPending;
   final bool isActionFinished;
-  final Future<void> Function(Map<String, dynamic> metadata, bool accepted)?
-  onCardAction;
+  final Future<void> Function(Map<String, dynamic> metadata)? onOpenMatchHub;
   final Future<void> Function(String choiceId, String action)? onChoiceAction;
-  final ValueChanged<String>? onOpenProposalRoom;
+  final Future<void> Function(Map<String, dynamic> metadata)?
+  onOpenAcceptedChat;
+  final void Function(String roomId, String? focusMatchId, String? namespace)?
+  onOpenProposalRoom;
   final String? processingChoiceId;
   final bool? isNextSameSender;
 
@@ -2696,10 +3004,10 @@ class _ChatBubble extends StatelessWidget {
     required this.isMe,
     this.isMediatorCard = false,
     this.metadata = const {},
-    this.isActionPending = false,
     this.isActionFinished = false,
-    this.onCardAction,
+    this.onOpenMatchHub,
     this.onChoiceAction,
+    this.onOpenAcceptedChat,
     this.onOpenProposalRoom,
     this.processingChoiceId,
     this.isNextSameSender,
@@ -2781,6 +3089,22 @@ class _ChatBubble extends StatelessWidget {
                       height: isDrift ? 1.4 : 1.5,
                     ),
                     if (!isMe) ..._buildPresentationExtras(context),
+                    if (!isMe && metadata['accepted_chat_cta'] == true)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 10),
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            onPressed: onOpenAcceptedChat == null
+                                ? null
+                                : () => onOpenAcceptedChat!(metadata),
+                            icon: const Icon(Icons.forum_outlined, size: 17),
+                            label: Text(
+                              metadata['chat_reused'] == true ? '繼續聊天' : '開始聊天',
+                            ),
+                          ),
+                        ),
+                      ),
                     if (!isMe &&
                         metadata['event_type']?.toString() ==
                             'match_proposal_ready' &&
@@ -2790,21 +3114,24 @@ class _ChatBubble extends StatelessWidget {
                         padding: const EdgeInsets.only(top: 8),
                         child: FilledButton.tonalIcon(
                           onPressed: () => onOpenProposalRoom?.call(
-                            metadata['proposal_room_id'].toString(),
+                            metadata['destination_room_id']
+                                        ?.toString()
+                                        .trim()
+                                        .isNotEmpty ==
+                                    true
+                                ? metadata['destination_room_id'].toString()
+                                : metadata['proposal_room_id'].toString(),
+                            metadata['focus_match_id']?.toString(),
+                            AyueMatchProposalProjection.namespaceOf(metadata),
                           ),
                           icon: const Icon(Icons.favorite_outline_rounded),
-                          label: const Text('查看提案'),
+                          label: const Text('查看這張邀請'),
                         ),
                       ),
                     if (!isMe)
-                      ChatChoiceControls(
-                        rawChoice: metadata['choice_prompt'],
-                        processing:
-                            AyueChatChoice.tryParse(
-                              metadata['choice_prompt'],
-                            )?.id ==
-                            processingChoiceId,
-                        onSelected: onChoiceAction,
+                      _hubOnlyChoiceNoticeOrControls(
+                        context,
+                        metadata['choice_prompt'],
                       ),
                   ],
                 ),
@@ -2813,6 +3140,34 @@ class _ChatBubble extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _hubOnlyChoiceNoticeOrControls(
+    BuildContext context,
+    Object? rawChoice,
+  ) {
+    final map = rawChoice is Map ? Map<String, dynamic>.from(rawChoice) : null;
+    final hubOnly =
+        map?['hub_only'] == true ||
+        (map?['confirm_label']?.toString().contains('接受') == true) ||
+        (map?['confirm_label']?.toString().contains('撤回') == true) ||
+        (map?['confirm_label']?.toString().contains('放棄') == true);
+    if (hubOnly) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Text(
+          '邀請的接受、婉拒或撤回請到「阿月牽線」操作。',
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            color: DreamyColors.textSubColor(context),
+          ),
+        ),
+      );
+    }
+    return ChatChoiceControls(
+      rawChoice: rawChoice,
+      processing: AyueChatChoice.tryParse(rawChoice)?.id == processingChoiceId,
+      onSelected: onChoiceAction,
     );
   }
 
@@ -2900,13 +3255,8 @@ class _ChatBubble extends StatelessWidget {
   }
 
   Widget _buildMediatorCard(BuildContext context) {
-    final proposal = _firstProposal();
     final isEvent = AyueMatchProposalProjection.isEventInvitation(metadata);
     final event = AyueMatchProposalProjection.eventFrom(metadata);
-    String proposalText(String key) {
-      final value = proposal == null ? null : proposal[key];
-      return value?.toString() ?? '';
-    }
 
     final proposalRole = metadata['proposal_role']?.toString() ?? '';
     final eventType = metadata['event_type']?.toString() ?? '';
@@ -2918,7 +3268,6 @@ class _ChatBubble extends StatelessWidget {
       fallbackText: text,
     );
     final canonicalStatus = metadata['canonical_status']?.toString() ?? '';
-    final stage = metadata['stage']?.toString() ?? proposalText('stage');
     final terminalLabel = AyueMatchProposalProjection.terminalLabel(
       canonicalStatus,
       decisionAction: metadata['decision_action']?.toString() ?? '',
@@ -2997,51 +3346,16 @@ class _ChatBubble extends StatelessWidget {
                       ).withValues(alpha: 0.62),
                     ),
                   )
-                else if (stage == 'waiting_other')
+                else
                   SizedBox(
                     width: double.infinity,
-                    child: OutlinedButton(
-                      onPressed: isActionPending || onCardAction == null
+                    child: OutlinedButton.icon(
+                      onPressed: onOpenMatchHub == null
                           ? null
-                          : () => onCardAction!(metadata, false),
-                      child: isActionPending
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Text('取消邀請，改找下一位'),
+                          : () => onOpenMatchHub!(metadata),
+                      icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                      label: const Text('查看阿月牽線'),
                     ),
-                  )
-                else
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: isActionPending || onCardAction == null
-                              ? null
-                              : () => onCardAction!(metadata, false),
-                          child: const Text('婉拒'),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: ElevatedButton(
-                          onPressed: isActionPending || onCardAction == null
-                              ? null
-                              : () => onCardAction!(metadata, true),
-                          child: isActionPending
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Text('接受'),
-                        ),
-                      ),
-                    ],
                   ),
               ],
             ),
@@ -3049,15 +3363,6 @@ class _ChatBubble extends StatelessWidget {
         ),
       ),
     );
-  }
-
-  Map<String, dynamic>? _firstProposal() {
-    final matches = metadata['matches'];
-    if (matches is List && matches.isNotEmpty) {
-      final first = matches.first;
-      if (first is Map<String, dynamic>) return first;
-    }
-    return null;
   }
 }
 

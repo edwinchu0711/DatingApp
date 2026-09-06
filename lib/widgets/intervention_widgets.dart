@@ -95,7 +95,7 @@ class SenderCooldownController extends ChangeNotifier {
 class ReceiverSafetyCard extends StatefulWidget {
   final InterventionDirective directive;
   final FutureOr<void> Function(String feedback)? onSubmitFeedback;
-  final void Function(String text)? onSubmitReport;
+  final FutureOr<void> Function(String text)? onSubmitReport;
   final FutureOr<void> Function(InterventionActionOption option)? onAction;
   final VoidCallback? onDismiss;
 
@@ -163,8 +163,11 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
     if (handler == null || _submittingReport || text.isEmpty) return;
     setState(() => _submittingReport = true);
     try {
-      handler(text);
+      await handler(text);
       _reportController.clear();
+      widget.onDismiss?.call();
+    } catch (_) {
+      // 錯誤提示由 caller 顯示；這裡只負責保留卡片與已輸入的文字讓使用者重試。
     } finally {
       if (mounted) setState(() => _submittingReport = false);
     }
@@ -243,6 +246,10 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
             ),
             if (d.showFeedbackButtons && !_feedbackSubmitted) ...[
               const SizedBox(height: 8),
+              Text(
+                '這則訊息讓你不舒服嗎？',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
               Row(
                 children: [
                   _ChoiceChip(
@@ -378,7 +385,7 @@ class TransientReceiverSafetyCard extends StatefulWidget {
   final InterventionDirective directive;
   final VoidCallback onDismiss;
   final FutureOr<void> Function(String feedback)? onSubmitFeedback;
-  final void Function(String text)? onSubmitReport;
+  final FutureOr<void> Function(String text)? onSubmitReport;
   final FutureOr<void> Function(InterventionActionOption option)? onAction;
 
   const TransientReceiverSafetyCard({

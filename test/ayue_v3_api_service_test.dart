@@ -111,6 +111,60 @@ void main() {
     expect(proactive.originRoomId, 'ai_room::owner::origin');
   });
 
+  test('proactive result parses a safe source entry for the original room', () {
+    final proactive = ProactiveCheckResponse.fromJson({
+      'has_new': true,
+      'type': 'match_proposal',
+      'message': '已整理好邀請',
+      'origin_room_id': 'ai_room::owner::match_hub',
+      'source_room_id': 'ai_room::owner::origin',
+      'source_entry': {
+        'room_id': 'ai_room::owner::origin',
+        'message_id': 'system-event:source-entry',
+        'sender_id': 'untrusted-value',
+        'content': '我找到一位可以介紹給你的人，介紹放在阿月牽線。',
+        'message_type': 'text',
+        'metadata': {
+          'event_type': 'match_proposal_ready',
+          'destination_room_id': 'ai_room::owner::match_hub',
+          'focus_match_id': 'match-1',
+          'proposal_namespace': 'relationship_match',
+          'match_id': 'match-1',
+          'private_user_id': 'must-not-leak',
+        },
+      },
+    });
+
+    final entry = proactive.sourceEntry;
+    expect(entry, isNotNull);
+    expect(entry!.roomId, 'ai_room::owner::origin');
+    expect(entry.messageId, 'system-event:source-entry');
+    expect(entry.content, contains('介紹放在阿月牽線'));
+    expect(entry.senderId, 'ai_assistant');
+    expect(entry['destination_room_id'], isNull);
+    expect(entry.metadata['destination_room_id'], 'ai_room::owner::match_hub');
+    expect(entry.metadata['focus_match_id'], 'match-1');
+    expect(entry.metadata.containsKey('private_user_id'), isFalse);
+  });
+
+  test('source entry is ignored without a stable id or room', () {
+    expect(
+      parseSafeProactiveSourceEntry({
+        'content': '沒有可安全合併的訊息',
+        'message_type': 'text',
+      }),
+      isNull,
+    );
+    expect(
+      parseSafeProactiveSourceEntry({
+        'room_id': 'room',
+        'message_id': 'id',
+        'content': '   ',
+      }),
+      isNull,
+    );
+  });
+
   test(
     'match decision sends CAS fields and exposes bounded 409 state',
     () async {

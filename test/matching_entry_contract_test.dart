@@ -35,7 +35,7 @@ void main() {
     expect(finalState, contains('response.matchStateChanged'));
     expect(finalState, contains('_refreshMatchStatus()'));
     expect(source, contains("'match_proposal_ready'"));
-    expect(source, contains("const Text('查看提案')"));
+    expect(source, contains("const Text('查看這張邀請')"));
     for (final step in <String>[
       'candidate_qualification',
       'matchmaker_request',

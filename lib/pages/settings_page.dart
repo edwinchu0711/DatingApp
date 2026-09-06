@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../widgets/cached_app_image.dart';
 import '../widgets/avatar_image_picker.dart';
 import 'dart:io';
@@ -13,18 +15,21 @@ import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/device_location_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../services/match_test_service.dart';
 import '../services/post_service.dart';
 import '../services/notification_api_service.dart';
 import '../services/push_notification_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
+import '../widgets/app_onboarding_dialog.dart';
 import '../widgets/post_detail_modal.dart';
 import '../widgets/profile_post_grid.dart';
 import 'create_post_page.dart';
 import 'ayue_memory_page.dart';
 import 'blocked_users_page.dart';
 import 'login_page.dart';
+import 'match_test_page.dart';
 
 const List<String> _taiwanCities = [
   '台北市',
@@ -69,17 +74,21 @@ class _SettingsPageState extends State<SettingsPage> {
       DeviceLocationService.instance;
 
   bool _isLoading = true;
-  bool _isSavingFrequency = false;
+  bool _isSavingCare = false;
   bool _isSavingNotifications = false;
   Map<String, dynamic>? _userData;
   String? _userId;
-  String _proactiveFrequency = 'none';
+  bool _proactiveCareEnabled = true;
   NotificationPreferences _notificationPreferences =
       const NotificationPreferences();
   PushHealth _pushHealth = const PushHealth(
     PushHealthStatus.permissionRequired,
     '尚未開啟通知',
   );
+
+  void _showUsageGuide() {
+    unawaited(showAppOnboardingDialog(context));
+  }
 
   final PostService _postService = PostService();
   final ScrollController _postsScrollController = ScrollController();
@@ -197,9 +206,7 @@ class _SettingsPageState extends State<SettingsPage> {
           const NotificationPreferences();
       setState(() {
         _userData = profile?.data;
-        _proactiveFrequency = _normalizeFrequency(
-          analysis?.proactiveFrequency ?? 'none',
-        );
+        _proactiveCareEnabled = analysis?.proactiveCareEnabled ?? true;
         _notificationPreferences = notificationPreferences;
         _pushHealth = _pushService.health;
         _isLoading = false;
@@ -282,36 +289,33 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  String _normalizeFrequency(String value) {
-    const allowed = {'none', '60', '3600', '86400'};
-    return allowed.contains(value) ? value : 'none';
-  }
-
-  Future<void> _updateProactiveFrequency(String value) async {
+  Future<void> _updateProactiveCare(bool enabled) async {
     final userId = _userId;
-    if (userId == null || _isSavingFrequency) return;
+    if (userId == null || _isSavingCare) return;
+    final previous = _proactiveCareEnabled;
     setState(() {
-      _proactiveFrequency = value;
-      _isSavingFrequency = true;
+      _proactiveCareEnabled = enabled;
+      _isSavingCare = true;
     });
     try {
       await _ayueV3Service.updateSettings(
         userId: userId,
-        proactiveFrequency: value,
+        proactiveCareEnabled: enabled,
       );
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('AI 關心頻率已更新。')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(enabled ? '阿月會偶爾接著聊你的近況。' : '已暫停阿月主動關心。')),
+        );
       }
     } catch (e) {
       if (mounted) {
+        setState(() => _proactiveCareEnabled = previous);
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text('更新失敗：$e')));
+        ).showSnackBar(SnackBar(content: Text('主動關心設定更新失敗：$e')));
       }
     } finally {
-      if (mounted) setState(() => _isSavingFrequency = false);
+      if (mounted) setState(() => _isSavingCare = false);
     }
   }
 
@@ -353,18 +357,19 @@ class _SettingsPageState extends State<SettingsPage> {
       return DriftSettingsPage(
         userData: _userData,
         userId: _userId,
-        proactiveFrequency: _proactiveFrequency,
-        isSavingFrequency: _isSavingFrequency,
+        proactiveCareEnabled: _proactiveCareEnabled,
+        isSavingCare: _isSavingCare,
         notificationPreferences: _notificationPreferences,
         pushHealth: _pushHealth,
         isSavingNotifications: _isSavingNotifications,
-        onUpdateProactiveFrequency: _updateProactiveFrequency,
+        onUpdateProactiveCare: _updateProactiveCare,
         onUpdateGlobalNotifications: _updateGlobalNotifications,
         onRepairNotifications: _repairNotifications,
         deviceLocationState: _deviceLocationService.state,
         onDeviceLocationChanged: _updateDeviceLocation,
         onProfileUpdated: _loadUserData,
         onLogout: _logout,
+        onShowOnboarding: _showUsageGuide,
       ).buildTab(context);
     }
     return Scaffold(
@@ -806,7 +811,6 @@ class _SettingsPageState extends State<SettingsPage> {
                           ? _userData!['region'].toString()
                           : '還沒選地區',
                     ),
-                    VibeTag(_frequencyLabel(_proactiveFrequency)),
                   ],
                 ),
               ],
@@ -904,25 +908,20 @@ class _SettingsPageState extends State<SettingsPage> {
           _settingTile(
             icon: Icons.notifications_active_outlined,
             title: 'AI 主動關心',
-            subtitle: 'AI 主動關心：${_frequencyLabel(_proactiveFrequency)}',
-            trailing: _isSavingFrequency
+            subtitle: '偶爾接著聊你分享的近況',
+            trailing: _isSavingCare
                 ? const SizedBox(
                     width: 20,
                     height: 20,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : OtterDropdownField<String>(
-                    inline: true,
-                    value: _proactiveFrequency,
-                    items: const [
-                      DropdownMenuItem(value: 'none', child: Text('已暫停')),
-                      DropdownMenuItem(value: '60', child: Text('1 分鐘')),
-                      DropdownMenuItem(value: '3600', child: Text('1 小時')),
-                      DropdownMenuItem(value: '86400', child: Text('每天')),
-                    ],
-                    onChanged: (value) {
-                      if (value != null) _updateProactiveFrequency(value);
-                    },
+                : Switch(
+                    value: _proactiveCareEnabled,
+                    onChanged: _updateProactiveCare,
+                    activeThumbColor: DreamyColors.brand(context),
+                    activeTrackColor: DreamyColors.brand(
+                      context,
+                    ).withValues(alpha: 0.36),
                   ),
           ),
           _settingTile(
@@ -971,6 +970,20 @@ class _SettingsPageState extends State<SettingsPage> {
                 ).withValues(alpha: 0.36),
               ),
             ),
+          if (isMatchTestAccountId(_userId))
+            _settingTile(
+              icon: Icons.science_outlined,
+              title: '測試工具',
+              subtitle: '查看配對對照表與測試帳號',
+              trailing: Icon(
+                Icons.chevron_right,
+                color: DreamyColors.textSubColor(context),
+              ),
+              onTap: () => Navigator.push<void>(
+                context,
+                AppPageRoute(builder: (_) => MatchTestPage(userId: _userId!)),
+              ),
+            ),
           _settingTile(
             icon: Icons.warning_amber_outlined,
             title: '安全與隱私',
@@ -991,12 +1004,12 @@ class _SettingsPageState extends State<SettingsPage> {
           _settingTile(
             icon: Icons.help_outline,
             title: '使用說明',
-            subtitle: '了解 AI 如何校準推薦',
+            subtitle: '了解怎麼聊天、看邀請與回覆牽線',
             trailing: Icon(
               Icons.chevron_right,
               color: DreamyColors.textSubColor(context),
             ),
-            onTap: () {},
+            onTap: _showUsageGuide,
           ),
           _settingTile(
             icon: Icons.info_outline,
@@ -1108,20 +1121,6 @@ class _SettingsPageState extends State<SettingsPage> {
       image: AppImageProvider(photoId),
       useOtterMascot: false,
     );
-  }
-
-  String _frequencyLabel(String value) {
-    switch (value) {
-      case '60':
-        return '每 1 分鐘';
-      case '3600':
-        return '每 1 小時';
-      case '86400':
-        return '每天';
-      case 'none':
-      default:
-        return '已暫停';
-    }
   }
 
   @override
@@ -1453,9 +1452,9 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
         Text(
           '所在地（僅用於附近資訊查詢）',
           style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w700,
-              ),
+            fontSize: 13.5,
+            fontWeight: FontWeight.w700,
+          ),
         ),
         const SizedBox(height: 6),
         Text(
@@ -1681,49 +1680,38 @@ class ThemeSelectionPage extends StatelessWidget {
 class DriftSettingsPage extends StatelessWidget {
   final Map<String, dynamic>? userData;
   final String? userId;
-  final String proactiveFrequency;
-  final bool isSavingFrequency;
+  final bool proactiveCareEnabled;
+  final bool isSavingCare;
   final NotificationPreferences notificationPreferences;
   final PushHealth pushHealth;
   final bool isSavingNotifications;
-  final Function(String) onUpdateProactiveFrequency;
+  final ValueChanged<bool> onUpdateProactiveCare;
   final ValueChanged<bool> onUpdateGlobalNotifications;
   final VoidCallback onRepairNotifications;
   final DeviceLocationState deviceLocationState;
   final ValueChanged<bool> onDeviceLocationChanged;
   final VoidCallback onProfileUpdated;
   final VoidCallback onLogout;
+  final VoidCallback onShowOnboarding;
 
   const DriftSettingsPage({
     super.key,
     required this.userData,
     required this.userId,
-    required this.proactiveFrequency,
-    required this.isSavingFrequency,
+    required this.proactiveCareEnabled,
+    required this.isSavingCare,
     required this.notificationPreferences,
     required this.pushHealth,
     required this.isSavingNotifications,
-    required this.onUpdateProactiveFrequency,
+    required this.onUpdateProactiveCare,
     required this.onUpdateGlobalNotifications,
     required this.onRepairNotifications,
     required this.deviceLocationState,
     required this.onDeviceLocationChanged,
     required this.onProfileUpdated,
     required this.onLogout,
+    required this.onShowOnboarding,
   });
-
-  String _frequencyLabel(String value) {
-    switch (value) {
-      case '60':
-        return '1 分鐘';
-      case '3600':
-        return '1 小時';
-      case '86400':
-        return '每天';
-      default:
-        return '已暫停';
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -1959,8 +1947,8 @@ class DriftSettingsPage extends StatelessWidget {
             context,
             icon: Icons.notifications_active_outlined,
             title: 'AI 主動關心',
-            subtitle: 'AI 主動關心：${_frequencyLabel(proactiveFrequency)}',
-            trailing: isSavingFrequency
+            subtitle: '偶爾接著聊你分享的近況',
+            trailing: isSavingCare
                 ? SizedBox(
                     width: 20,
                     height: 20,
@@ -1969,18 +1957,11 @@ class DriftSettingsPage extends StatelessWidget {
                       color: DreamyColors.brand(context),
                     ),
                   )
-                : OtterDropdownField<String>(
-                    inline: true,
-                    value: proactiveFrequency,
-                    items: const [
-                      DropdownMenuItem(value: 'none', child: Text('已暫停')),
-                      DropdownMenuItem(value: '60', child: Text('1 分鐘')),
-                      DropdownMenuItem(value: '3600', child: Text('1 小時')),
-                      DropdownMenuItem(value: '86400', child: Text('每天')),
-                    ],
-                    onChanged: (value) {
-                      if (value != null) onUpdateProactiveFrequency(value);
-                    },
+                : Switch(
+                    value: proactiveCareEnabled,
+                    onChanged: onUpdateProactiveCare,
+                    activeThumbColor: DreamyColors.brand(context),
+                    activeTrackColor: DreamyColors.bubbleUser(context),
                   ),
           ),
           _driftDivider(context),
@@ -2011,6 +1992,23 @@ class DriftSettingsPage extends StatelessWidget {
               activeTrackColor: DreamyColors.bubbleUser(context),
             ),
           ),
+          if (isMatchTestAccountId(userId)) ...[
+            _driftDivider(context),
+            _driftTile(
+              context,
+              icon: Icons.science_outlined,
+              title: '測試工具',
+              subtitle: '查看配對對照表與測試帳號',
+              trailing: Icon(
+                Icons.chevron_right_rounded,
+                color: DreamyColors.brand(context),
+              ),
+              onTap: () => Navigator.push<void>(
+                context,
+                AppPageRoute(builder: (_) => MatchTestPage(userId: userId!)),
+              ),
+            ),
+          ],
           _driftDivider(context),
           _driftTile(
             context,
@@ -2035,12 +2033,12 @@ class DriftSettingsPage extends StatelessWidget {
             context,
             icon: Icons.help_outline_rounded,
             title: '使用說明',
-            subtitle: '了解 AI 如何校準推薦',
+            subtitle: '了解怎麼聊天、看邀請與回覆牽線',
             trailing: Icon(
               Icons.chevron_right_rounded,
               color: DreamyColors.brand(context),
             ),
-            onTap: () {},
+            onTap: onShowOnboarding,
           ),
           _driftDivider(context),
           _driftTile(
