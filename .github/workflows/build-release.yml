@@ -290,7 +290,6 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
           flutter config --enable-windows-desktop
           flutter pub get
           flutter build windows --release

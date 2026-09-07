@@ -1,5 +1,6 @@
 # Project-level configuration.
 cmake_minimum_required(VERSION 3.14)
+set(CMAKE_POLICY_VERSION_MINIMUM "3.10")
 project(dating_app LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
@@ -9,12 +10,6 @@ set(BINARY_NAME "dating_app")
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
 cmake_policy(VERSION 3.14...3.25)
-
-# firebase_core 3.15.2 downloads Firebase C++ SDK 12.7.0, whose bundled
-# CMakeLists.txt still declares a policy version older than CMake 4.0 allows.
-# This variable is inherited by third-party add_subdirectory calls and keeps
-# the Flutter/Firebase desktop build compatible without editing the SDK cache.
-set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
 # Define build configuration option.
 get_property(IS_MULTICONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
