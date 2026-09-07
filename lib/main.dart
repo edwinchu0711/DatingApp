@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
+import 'package:window_manager/window_manager.dart';
 
 import 'firebase_options.dart';
 import 'pages/login_page.dart';
@@ -18,10 +19,33 @@ import 'services/auth_service.dart';
 import 'services/push_notification_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/custom_widgets.dart';
+import 'widgets/custom_title_bar.dart';
+
+bool get _isWindowsDesktop =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+
+Future<void> _configureWindowsWindow() async {
+  if (!_isWindowsDesktop) return;
+
+  await windowManager.ensureInitialized();
+  const windowOptions = WindowOptions(
+    size: Size(1200, 800),
+    minimumSize: Size(1100, 720),
+    center: true,
+    titleBarStyle: TitleBarStyle.hidden,
+  );
+
+  windowManager.waitUntilReadyToShow(windowOptions, () async {
+    await windowManager.maximize();
+    await windowManager.show();
+    await windowManager.focus();
+  });
+}
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await AuthService.initializeAppwrite();
+  await _configureWindowsWindow();
   if (!kIsWeb) {
     await LiquidGlassWidgets.initialize();
   }
@@ -30,7 +54,9 @@ void main() async {
       await Firebase.initializeApp(
         options: DefaultFirebaseOptions.currentPlatform,
       );
-      unawaited(PushNotificationService.instance.initialize());
+      if (PushNotificationService.instance.isSupported) {
+        unawaited(PushNotificationService.instance.initialize());
+      }
     } catch (e) {
       debugPrint('Firebase initialize failed (push disabled): $e');
     }
@@ -66,6 +92,9 @@ class MyApp extends StatelessWidget {
             ),
             builder: (context, child) {
               final brightness = Theme.of(context).brightness;
+              final appChild = SessionBoundary(
+                child: child ?? const SizedBox.shrink(),
+              );
               return AnnotatedRegion<SystemUiOverlayStyle>(
                 value: SystemUiOverlayStyle(
                   statusBarColor: Colors.transparent,
@@ -87,7 +116,18 @@ class MyApp extends StatelessWidget {
                     const RepaintBoundary(
                       child: DreamyBackground(child: SizedBox.expand()),
                     ),
-                    SessionBoundary(child: child ?? const SizedBox.shrink()),
+                    if (_isWindowsDesktop)
+                      Positioned.fill(top: 32, child: appChild)
+                    else
+                      appChild,
+                    if (_isWindowsDesktop)
+                      const Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        height: 32,
+                        child: CustomTitleBar(title: 'Folks'),
+                      ),
                   ],
                 ),
               );

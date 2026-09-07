@@ -92,6 +92,10 @@ class PushNotificationService extends ChangeNotifier
   static const String _presenceSessionKey = 'push_presence_session_v1';
   static const String _promptedPrefPrefix = 'push_prompted_v1';
   static const Duration _presenceInterval = Duration(seconds: 30);
+  static const PushHealth _unsupportedHealth = PushHealth(
+    PushHealthStatus.unsupported,
+    '此平台不支援推播通知',
+  );
 
   Timer? _presenceTimer;
   StreamSubscription<String>? _tokenRefreshSubscription;
@@ -138,6 +142,10 @@ class PushNotificationService extends ChangeNotifier
   }
 
   Future<void> initialize() async {
+    if (!isSupported) {
+      _setHealth(_unsupportedHealth);
+      return;
+    }
     if (_initialized) return;
     _initialized = true;
     WidgetsBinding.instance.addObserver(this);
@@ -228,6 +236,10 @@ class PushNotificationService extends ChangeNotifier
   }
 
   Future<void> refreshHealth() async {
+    if (!isSupported) {
+      _setHealth(_unsupportedHealth);
+      return;
+    }
     if (kIsWeb && !webPushBridgeSupported) {
       _setHealth(
         const PushHealth(PushHealthStatus.unsupported, '這個瀏覽器不支援 Web Push'),
@@ -283,6 +295,10 @@ class PushNotificationService extends ChangeNotifier
   }
 
   Future<void> requestPermissionAndRegister() async {
+    if (!isSupported) {
+      _setHealth(_unsupportedHealth);
+      return;
+    }
     _setHealth(const PushHealth(PushHealthStatus.registering, '正在開啟通知…'));
     try {
       final settings = await FirebaseMessaging.instance.requestPermission(
@@ -305,6 +321,10 @@ class PushNotificationService extends ChangeNotifier
 
   /// Registers the current browser/device after login. Safe to call repeatedly.
   Future<void> registerCurrentUser() async {
+    if (!isSupported) {
+      _setHealth(_unsupportedHealth);
+      return;
+    }
     try {
       final settings = await FirebaseMessaging.instance
           .getNotificationSettings();
@@ -412,6 +432,7 @@ class PushNotificationService extends ChangeNotifier
   }
 
   Future<void> unregisterCurrentUser() async {
+    if (!isSupported) return;
     final user = await _authService.getCurrentUser();
     if (user == null) return;
     final prefs = await SharedPreferences.getInstance();
