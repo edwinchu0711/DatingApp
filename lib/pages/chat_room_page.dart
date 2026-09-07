@@ -1827,9 +1827,9 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                                 onSubmitted: (_) => _sendMessage(),
                                 hint: cooling ? '冷卻中…' : '傳一點真實的你...',
                                 fontSize: isDrift ? 15 : 16,
-                                contentPadding: EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: isDrift ? 11.5 : 16,
+                                contentPadding: ChatComposerInput.adaptivePadding(
+                                  context,
+                                  isDrift: isDrift,
                                 ),
                                 borderWidth: 2,
                                 borderColor: DreamyColors.border(context)

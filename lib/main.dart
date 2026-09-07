@@ -30,9 +30,10 @@ Future<void> _configureWindowsWindow() async {
   await windowManager.ensureInitialized();
   const windowOptions = WindowOptions(
     size: Size(1200, 800),
-    minimumSize: Size(1100, 720),
+    minimumSize: Size(360, 500),
     center: true,
     titleBarStyle: TitleBarStyle.hidden,
+    windowButtonVisibility: false,
   );
 
   windowManager.waitUntilReadyToShow(windowOptions, () async {
