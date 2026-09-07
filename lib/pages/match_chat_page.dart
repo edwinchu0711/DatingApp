@@ -2775,9 +2775,9 @@ class _MatchChatPageState extends State<MatchChatPage>
                         onSubmitted: (_) => _sendMessage(),
                         hint: '說一點最近的你...',
                         fontSize: isDrift ? 15 : 16,
-                        contentPadding: EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: isDrift ? 11.5 : 16,
+                        contentPadding: ChatComposerInput.adaptivePadding(
+                          context,
+                          isDrift: isDrift,
                         ),
                         borderWidth: 2,
                         borderColor: DreamyColors.border(context).withValues(

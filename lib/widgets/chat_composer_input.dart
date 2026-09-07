@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/app_session.dart';
@@ -19,6 +20,21 @@ class ChatComposerInput extends StatelessWidget {
   final BorderRadius? borderRadius;
   final StrutStyle? strutStyle;
   final double? minHeight;
+
+  static bool get isNativeMobile =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
+
+  static EdgeInsets adaptivePadding(BuildContext context, {bool isDrift = false}) {
+    return EdgeInsets.symmetric(
+      horizontal: 12,
+      vertical: isDrift
+          ? (isNativeMobile ? 11.5 : 12.0)
+          : (isNativeMobile ? 16.0 : 14.0),
+    );
+  }
+
   const ChatComposerInput({
     super.key,
     required this.controller,
@@ -39,13 +55,15 @@ class ChatComposerInput extends StatelessWidget {
       enabled &&
       !AppSession.instance.readOnly &&
       controller.text.trim().isNotEmpty;
-  StrutStyle get _effectiveStrutStyle =>
-      strutStyle ??
-      StrutStyle(
-        fontSize: fontSize ?? 16.0,
-        height: 1.0,
-        forceStrutHeight: true,
-      );
+  StrutStyle? get _effectiveStrutStyle {
+    if (strutStyle != null) return strutStyle;
+    if (!isNativeMobile) return null;
+    return StrutStyle(
+      fontSize: fontSize ?? 16.0,
+      height: 1.0,
+      forceStrutHeight: true,
+    );
+  }
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: AppSession.instance,
