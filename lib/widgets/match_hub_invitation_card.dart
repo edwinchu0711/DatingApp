@@ -4,6 +4,28 @@ import '../services/match_hub_cards.dart';
 import 'custom_widgets.dart';
 import 'event_proposal_details.dart';
 
+String _firstNonEmptyInvitationText(Iterable<Object?> values) {
+  for (final value in values) {
+    final text = value?.toString().trim() ?? '';
+    if (text.isNotEmpty) return text;
+  }
+  return '';
+}
+
+/// Returns the viewer-specific explanation for an invitation card.
+///
+/// ``viewer_reason`` is the canonical V4 projection. ``reasons`` and
+/// ``opening`` remain read-time fallbacks for older or partially projected
+/// cards; empty values never mask a later usable value.
+String matchHubInvitationReason(Map<String, dynamic> card) {
+  final reasons = card['reasons'];
+  return _firstNonEmptyInvitationText([
+    card['viewer_reason'],
+    if (reasons is Iterable) ...reasons,
+    card['opening'],
+  ]);
+}
+
 /// Three visual purposes with one consistent decision footer.
 class MatchHubInvitationCard extends StatelessWidget {
   final Map<String, dynamic> card;
@@ -40,7 +62,7 @@ class MatchHubInvitationCard extends StatelessWidget {
         card['proposal_role'] == 'receiver' ||
         card['stage'] == 'incoming_decision';
     final color = DreamyColors.textPrimaryColor(context);
-    final reason = '${card['viewer_reason'] ?? card['opening'] ?? ''}'.trim();
+    final reason = matchHubInvitationReason(card);
     final name = '${card['counterparty_nickname'] ?? ''}'.trim();
     final disabled = busy || readOnly || refreshing;
     final accept = event

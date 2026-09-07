@@ -3,11 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../services/app_session.dart';
-import '../services/auth_service.dart';
 import '../services/device_location_service.dart';
-import '../services/matchmaking_api_service.dart';
 import '../widgets/custom_widgets.dart';
-import '../widgets/app_onboarding_dialog.dart';
 import 'chat_list_page.dart';
 import 'match_results_page.dart';
 import 'matching_page.dart';
@@ -21,12 +18,9 @@ class MainPage extends StatefulWidget {
 }
 
 class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
-  final AuthService _authService = AuthService();
-  final MatchmakingApiService _matchmakingService = MatchmakingApiService();
   final GlobalKey<ChatListPageState> _chatListKey = GlobalKey();
   final DeviceLocationService _deviceLocation = DeviceLocationService.instance;
   int _selectedIndex = 1;
-  bool _didCheckOnboarding = false;
 
   late final List<Widget> _pages = [
     ChatListPage(key: _chatListKey),
@@ -41,9 +35,6 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_refreshLocationOnEntry());
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _showOnboardingIfNeeded();
-    });
   }
 
   Future<void> _refreshLocationOnEntry() async {
@@ -62,25 +53,6 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
-  }
-
-  Future<void> _showOnboardingIfNeeded() async {
-    if (_didCheckOnboarding) return;
-    _didCheckOnboarding = true;
-    try {
-      final user = await _authService.getCurrentUser();
-      if (user == null) return;
-      final analysis = await _matchmakingService.getMatchingAnalysis(user.$id);
-      if (!mounted || analysis.onboardingCompleted) return;
-      await showAppOnboardingDialog(context);
-      if (!mounted) return;
-      await _matchmakingService.completeOnboarding(user.$id);
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('新手引導狀態暫時無法同步：$error')));
-    }
   }
 
   void _onItemTapped(int index) {

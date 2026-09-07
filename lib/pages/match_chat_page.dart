@@ -51,9 +51,21 @@ int? parseProposalRevision(Object? value) {
   return int.tryParse(value?.toString() ?? '');
 }
 
+/// Public Ayue's self-introduction belongs to normal conversation rooms.
+/// Hub, proposal, and pair-chat room ids are deliberately excluded here;
+/// the server repeats the same ownership/kind check for defense in depth.
+@visibleForTesting
+bool isPublicAyueOnboardingRoom(String? roomId) {
+  final normalized = roomId?.trim() ?? '';
+  if (normalized.isEmpty) return true;
+  return normalized.startsWith('ai_room::') &&
+      !normalized.endsWith('::match_hub') &&
+      !normalized.contains('::proposal::');
+}
+
 class MatchChatPage extends StatefulWidget {
   /// Optional AI room id for the multi-room surface. When null the page opens
-  /// the permanent legacy room (`找阿月配對`). Matchmaking and proactive care
+  /// the permanent legacy room (`和阿月聊聊`). Matchmaking and proactive care
   /// stay there; assessment state remains attached to whichever room started
   /// it. When set, the page renders the same UI for that conversation room.
   final String? aiRoomId;
@@ -125,6 +137,7 @@ class _MatchChatPageState extends State<MatchChatPage>
   bool _isOpeningRoomMenu = false;
   final Set<String> _handledProposalRooms = {};
   final AiRoomCacheService _roomCache = AiRoomCacheService();
+  Future<AyuePublicOnboardingResult?>? _publicAyueOnboardingEnsure;
 
   // History pagination: only the most recent page is loaded up front so the
   // chat opens at the bottom instantly; older messages load on scroll-up.
@@ -321,18 +334,44 @@ class _MatchChatPageState extends State<MatchChatPage>
   }
 
   _ChatEntry _entryFromMessage(Map<String, dynamic> message, String userId) {
+    String firstNonEmpty(Iterable<Object?> values) {
+      for (final value in values) {
+        final text = value?.toString().trim() ?? '';
+        if (text.isNotEmpty) return text;
+      }
+      return '';
+    }
+
+    final metadata = message['metadata'] is Map
+        ? Map<String, dynamic>.from(message['metadata'] as Map)
+        : <String, dynamic>{};
+    final eventType = metadata['event_type']?.toString().trim() ?? '';
+    if (eventType == 'match_proposal_ready') {
+      final focusMatchId = firstNonEmpty([
+        metadata['focus_match_id'],
+        message['focus_match_id'],
+        metadata['match_id'],
+        message['match_id'],
+      ]);
+      final sourceRoomId = firstNonEmpty([
+        metadata['source_room_id'],
+        message['source_room_id'],
+        message['room_id'],
+      ]);
+      if (focusMatchId.isNotEmpty) metadata['focus_match_id'] = focusMatchId;
+      if (sourceRoomId.isNotEmpty) metadata['source_room_id'] = sourceRoomId;
+    }
+    final messageId = firstNonEmpty([
+      message['message_id'],
+      message['_id'],
+      message['id'],
+    ]);
     return _ChatEntry(
-      id:
-          message['message_id']?.toString() ??
-          message['_id']?.toString() ??
-          message['id']?.toString() ??
-          '',
+      id: messageId,
       text: _softenAiCopy(message['content']?.toString() ?? ''),
       isMe: message['sender_id']?.toString() == userId,
       isMediatorCard: message['message_type']?.toString() == 'mediator_card',
-      metadata: message['metadata'] is Map
-          ? Map<String, dynamic>.from(message['metadata'] as Map)
-          : const {},
+      metadata: metadata,
       timestamp: _doubleFrom(message['timestamp']),
     );
   }
@@ -342,23 +381,36 @@ class _MatchChatPageState extends State<MatchChatPage>
   bool _isLocalProactiveSourceEntry(_ChatEntry entry) =>
       entry.metadata[_localProactiveSourceEntryKey] == true;
 
+  String? _chatEntryIdentity(_ChatEntry entry) {
+    final messageId = entry.id.trim();
+    if (messageId.isNotEmpty) return 'message_id:$messageId';
+
+    final metadata = entry.metadata;
+    final eventType = metadata['event_type']?.toString().trim() ?? '';
+    if (eventType != 'match_proposal_ready') return null;
+    final focusMatchId = metadata['focus_match_id']?.toString().trim() ?? '';
+    final sourceRoomId = metadata['source_room_id']?.toString().trim() ?? '';
+    if (focusMatchId.isEmpty || sourceRoomId.isEmpty) return null;
+    return 'legacy:$eventType:$focusMatchId:$sourceRoomId';
+  }
+
   List<_ChatEntry> _deduplicateChatEntries(Iterable<_ChatEntry> entries) {
     final result = <_ChatEntry>[];
-    final indexById = <String, int>{};
+    final indexByIdentity = <String, int>{};
     for (final entry in entries) {
-      final id = entry.id.trim();
-      if (id.isEmpty) {
+      final identity = _chatEntryIdentity(entry);
+      if (identity == null) {
         result.add(entry);
         continue;
       }
-      final existingIndex = indexById[id];
+      final existingIndex = indexByIdentity[identity];
       if (existingIndex == null) {
-        indexById[id] = result.length;
+        indexByIdentity[identity] = result.length;
         result.add(entry);
       } else {
         // Entries passed later are from the newest server read.  Replacing in
         // place preserves chronological order while removing polling/reload
-        // duplicates by the durable message id.
+        // duplicates by durable message identity.
         result[existingIndex] = entry;
       }
     }
@@ -487,6 +539,9 @@ class _MatchChatPageState extends State<MatchChatPage>
         !_scrollController.hasClients ||
         _scrollController.offset < 120;
     final restoreScroll = preserveChatScroll(_scrollController, reverse: true);
+    // Ensure is account-scoped and idempotent on the server. Start it beside
+    // history so a slow or unavailable onboarding write never blocks chat.
+    final onboarding = _requestPublicAyueOnboarding(userId);
     final conversation = await _ayueV3Service.getPublicConversationState(
       userId,
       limit: _initialMessagePageSize,
@@ -514,14 +569,6 @@ class _MatchChatPageState extends State<MatchChatPage>
         ),
         hasMore: conversation.hasMore,
       );
-      if (_messages.isEmpty) {
-        _messages.add(
-          const _ChatEntry(
-            text: '今晚想聊聊哪種心動？不用整理好再說，丟一點最近的感覺給我就好。',
-            isMe: false,
-          ),
-        );
-      }
       _hasMoreHistory = conversation.hasMore;
       _oldestMessageTimestamp = _messages.isEmpty
           ? null
@@ -532,6 +579,7 @@ class _MatchChatPageState extends State<MatchChatPage>
 
       _isInitializing = false;
     });
+    unawaited(_mergePublicAyueOnboarding(onboarding, userId));
     if (jumpAfterLoad) {
       _jumpToBottom();
     } else {
@@ -544,12 +592,118 @@ class _MatchChatPageState extends State<MatchChatPage>
     unawaited(_loadAiRooms());
   }
 
+  Future<AyuePublicOnboardingResult?> _requestPublicAyueOnboarding(
+    String userId, {
+    String? aiRoomId,
+  }) async {
+    final existing = _publicAyueOnboardingEnsure;
+    if (existing != null) return existing;
+    final request = _ayueV3Service.ensurePublicAyueOnboarding(
+      userId,
+      aiRoomId: aiRoomId,
+    );
+    _publicAyueOnboardingEnsure = request;
+    try {
+      return await request;
+    } catch (_) {
+      // A failed ensure can be retried on a later reconnect/room refresh.
+      if (identical(_publicAyueOnboardingEnsure, request)) {
+        _publicAyueOnboardingEnsure = null;
+      }
+      return null;
+    }
+  }
+
+  Future<void> _mergePublicAyueOnboarding(
+    Future<AyuePublicOnboardingResult?> result,
+    String userId,
+  ) async {
+    final onboarding = await result;
+    final rawMessage = onboarding?.message;
+    if (!mounted || rawMessage == null || rawMessage.isEmpty) return;
+
+    final messageId = _firstNonEmpty([
+      rawMessage['message_id'],
+      rawMessage['_id'],
+      rawMessage['id'],
+    ]);
+    if (messageId.isEmpty) return;
+
+    // The ensure endpoint is server-owned. Normalize the sender before
+    // handing the payload to the shared history parser so a malformed or
+    // legacy sender field can never render the intro as a user bubble.
+    final message = <String, dynamic>{
+      ...rawMessage,
+      'message_id': messageId,
+      'sender_id': 'ai_assistant',
+      'message_type': rawMessage['message_type'] ?? 'text',
+    };
+    final incoming = _entryFromMessage(message, userId);
+    final jumpAfterMerge =
+        _messages.isEmpty ||
+        !_scrollController.hasClients ||
+        _scrollController.offset < 120;
+    final restoreScroll = preserveChatScroll(_scrollController, reverse: true);
+    var changed = false;
+    setState(() {
+      final existingIndex = _messages.indexWhere(
+        (entry) => entry.id.trim() == messageId,
+      );
+      if (existingIndex < 0) {
+        _messages.add(incoming);
+        changed = true;
+        return;
+      }
+      final existing = _messages[existingIndex];
+      final metadata = <String, dynamic>{
+        ...existing.metadata,
+        ...incoming.metadata,
+      };
+      final updated = _ChatEntry(
+        id: existing.id.isEmpty ? incoming.id : existing.id,
+        text: incoming.text.isEmpty ? existing.text : incoming.text,
+        isMe: false,
+        isMediatorCard: existing.isMediatorCard || incoming.isMediatorCard,
+        metadata: metadata,
+        timestamp: incoming.timestamp > 0
+            ? incoming.timestamp
+            : existing.timestamp,
+      );
+      if (updated.text != existing.text ||
+          updated.isMediatorCard != existing.isMediatorCard ||
+          updated.timestamp != existing.timestamp ||
+          updated.metadata.toString() != existing.metadata.toString() ||
+          existing.isMe) {
+        _messages[existingIndex] = updated;
+        changed = true;
+      }
+    });
+    if (!changed) return;
+    if (jumpAfterMerge) {
+      _jumpToBottom();
+    } else {
+      restoreScroll();
+    }
+  }
+
+  String _firstNonEmpty(Iterable<Object?> values) {
+    for (final value in values) {
+      final text = value?.toString().trim() ?? '';
+      if (text.isNotEmpty) return text;
+    }
+    return '';
+  }
+
   Future<void> _initializeAiRoom(String userId) async {
     final jumpAfterLoad =
         _messages.isEmpty ||
         !_scrollController.hasClients ||
         _scrollController.offset < 120;
     final restoreScroll = preserveChatScroll(_scrollController, reverse: true);
+    final roomId = widget.aiRoomId?.trim() ?? '';
+    final onboarding = isPublicAyueOnboardingRoom(roomId)
+        ? _requestPublicAyueOnboarding(userId, aiRoomId: roomId)
+        : null;
     final json = await _ayueV3Service.getAiRoomMessages(
       userId: userId,
       aiRoomId: widget.aiRoomId!,
@@ -595,6 +749,9 @@ class _MatchChatPageState extends State<MatchChatPage>
           : int.tryParse(json['assessment_revision']?.toString() ?? '');
       _isInitializing = false;
     });
+    if (onboarding != null) {
+      unawaited(_mergePublicAyueOnboarding(onboarding, userId));
+    }
     unawaited(_loadAiRooms());
     if (jumpAfterLoad) {
       _jumpToBottom();
@@ -2054,7 +2211,7 @@ class _MatchChatPageState extends State<MatchChatPage>
     if (pending > 0 && waiting > 0) return '待你回覆 $pending · 等對方回覆 $waiting';
     if (pending > 0) return '待你回覆 $pending';
     if (waiting > 0) return '等對方回覆 $waiting';
-    return room['subtitle']?.toString() ?? '近期、指定主題與活動邀請都在這裡';
+    return room['subtitle']?.toString() ?? '近期、指定主題與活動牽線邀請都在這裡';
   }
 
   int _intFromRoom(Object? value) {
@@ -3157,7 +3314,7 @@ class _ChatBubble extends StatelessWidget {
       return Padding(
         padding: const EdgeInsets.only(top: 10),
         child: Text(
-          '邀請的接受、婉拒或撤回請到「阿月牽線」操作。',
+          '人物、指定主題與活動牽線邀請的接受、婉拒或撤回請到「阿月牽線」操作。',
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
             color: DreamyColors.textSubColor(context),
           ),

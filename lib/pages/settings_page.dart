@@ -1004,7 +1004,7 @@ class _SettingsPageState extends State<SettingsPage> {
           _settingTile(
             icon: Icons.help_outline,
             title: '使用說明',
-            subtitle: '了解怎麼聊天、看邀請與回覆牽線',
+            subtitle: '了解怎麼聊天、看牽線邀請與約會卡位置',
             trailing: Icon(
               Icons.chevron_right,
               color: DreamyColors.textSubColor(context),
@@ -2033,7 +2033,7 @@ class DriftSettingsPage extends StatelessWidget {
             context,
             icon: Icons.help_outline_rounded,
             title: '使用說明',
-            subtitle: '了解怎麼聊天、看邀請與回覆牽線',
+            subtitle: '了解怎麼聊天、看牽線邀請與約會卡位置',
             trailing: Icon(
               Icons.chevron_right_rounded,
               color: DreamyColors.brand(context),
