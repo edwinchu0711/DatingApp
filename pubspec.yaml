@@ -59,6 +59,7 @@ dependencies:
   geolocator: ^14.0.2
   geocoding: ^5.0.0
   characters: ^1.4.1
+  window_manager: ^0.5.1
 
 dev_dependencies:
   flutter_test:
