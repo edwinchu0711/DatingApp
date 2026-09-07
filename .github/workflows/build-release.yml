@@ -453,15 +453,29 @@ jobs:
         run: |
           set -euo pipefail
           release_notes_file="$RUNNER_TEMP/datingapp-release-notes.md"
+          build_time="$(TZ='Asia/Taipei' date '+%Y-%m-%d %H:%M:%S') (UTC+8)"
+          commit_sha="${GITHUB_SHA:0:7}"
+
+          {
+            printf '#### 版本資訊\n'
+            printf -- '- 建立時間: %s\n' "$build_time"
+            printf -- '- 專案版本: %s (%s)\n\n' "$TAG" "$commit_sha"
+            printf '#### 各平台安裝檔案說明\n'
+            printf '| 檔案名稱 | 適用作業系統 | 說明 |\n'
+            printf '| --- | --- | --- |\n'
+            printf '| `DatingApp-v%s-v8a.apk` | Android (arm64-v8a) | 適用於多數現代 Android 手機與平板 |\n' "$FULL_VERSION"
+            printf '| `DatingApp-v%s-v7a.apk` | Android (armeabi-v7a) | 適用於較舊款 32 位元 Android 裝置 |\n' "$FULL_VERSION"
+            printf '| `DatingApp-v%s-x64.apk` | Android (x86_64) | 適用於 Android 模擬器或 x86_64 架構裝置 |\n' "$FULL_VERSION"
+            printf '| `DatingApp-v%s.ipa` | iOS | 適用於 iOS 裝置 |\n' "$FULL_VERSION"
+            printf '| `DatingApp-v%s-macOS.dmg` | macOS | 適用於 macOS 系統安裝 |\n' "$FULL_VERSION"
+            printf '| `DatingApp-v%s-Windows-Setup.exe` | Windows | 適用於 Windows 10 / 11 (x64) 安裝 |\n' "$FULL_VERSION"
+            printf '| `DatingApp-v%s-Linux-amd64.deb` | Linux | 適用於 Debian / Ubuntu 系列 (amd64) 安裝 |\n' "$FULL_VERSION"
+          } > "$release_notes_file"
+
           if [[ -n "${RELEASE_NOTES_INPUT:-}" ]]; then
-            printf '%s\n' "$RELEASE_NOTES_INPUT" > "$release_notes_file"
-          else
-            {
-              printf '## DatingApp %s\n\n' "$TAG"
-              printf '由 GitHub Actions 以 pubspec.yaml 的完整版本號自動產生。\n'
-              printf 'Android APK 使用 split-per-abi、obfuscate 與私有 symbol map。\n'
-            } > "$release_notes_file"
+            printf '\n#### 更新說明\n%s\n' "$RELEASE_NOTES_INPUT" >> "$release_notes_file"
           fi
+
           echo "RELEASE_NOTES_FILE=$release_notes_file" >> "$GITHUB_ENV"
 
       - name: Create or update release
