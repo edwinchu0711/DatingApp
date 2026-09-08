@@ -10,6 +10,7 @@ import '../services/ayue_v3_api_service.dart';
 import '../services/match_hub_cards.dart';
 import '../services/visible_refresh_controller.dart';
 import '../widgets/custom_widgets.dart';
+import '../widgets/decline_reason_dialog.dart';
 import '../widgets/match_hub_invitation_card.dart';
 import 'chat_room_page.dart';
 import 'match_chat_page.dart';
@@ -478,6 +479,15 @@ class _MatchHubPageState extends State<MatchHubPage>
     }
     setState(() => _busy.add(id));
     try {
+      List<String> explicitReasons = const [];
+      if (action == 'decline') {
+        final reasons = await showDeclineReasonDialog(
+          context,
+          reasons: AyueMatchProposalProjection.declineReasons(card),
+        );
+        if (reasons == null || !_currentSession) return;
+        explicitReasons = reasons;
+      }
       final result = await _api.decideMatch(
         userId: userId,
         matchId: id,
@@ -485,6 +495,7 @@ class _MatchHubPageState extends State<MatchHubPage>
         expectedStatus: hubStatus(card),
         expectedRevision: hubRevision(card),
         proposalNamespace: card['proposal_namespace']?.toString(),
+        explicitReasons: explicitReasons,
       );
       if (!_currentSession) return;
       if (result.status == 'success') {
