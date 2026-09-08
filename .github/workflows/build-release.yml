@@ -20,8 +20,12 @@ env:
   FLUTTER_VERSION: '3.44.3'
 
 jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
+
   prepare:
     name: Prepare release metadata
+    needs: verify
     runs-on: ubuntu-24.04
     outputs:
       full_version: ${{ steps.metadata.outputs.full_version }}

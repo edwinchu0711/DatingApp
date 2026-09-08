@@ -878,6 +878,7 @@ class _AnimatedBubble extends StatelessWidget {
                 ),
                 child: MarkdownMessageText(
                   text: text,
+                  assistant: !isMe,
                   color: isMe
                       ? DreamyColors.userBubbleText(context)
                       : DreamyColors.aiBubbleText(context),

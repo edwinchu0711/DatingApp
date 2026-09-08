@@ -71,7 +71,10 @@ void main() {
       expect(reversedList, findsOneWidget);
       final scrollable = find.descendant(
         of: reversedList,
-        matching: find.byType(Scrollable),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is Scrollable && widget.axisDirection == AxisDirection.up,
+        ),
       );
       expect(tester.state<ScrollableState>(scrollable).position.pixels, 0);
       expect(find.text('第 19 則'), findsOneWidget);

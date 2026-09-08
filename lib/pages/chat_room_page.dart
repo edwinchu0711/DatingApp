@@ -1,3 +1,6 @@
+import '../services/chat_image_prefetcher.dart';
+import '../services/pair_history_controller.dart';
+import '../services/visible_refresh_controller.dart';
 import '../widgets/cached_app_image.dart';
 import '../widgets/chat_composer_input.dart';
 import '../services/app_session.dart';
@@ -109,6 +112,9 @@ class ChatRoomPage extends StatefulWidget {
   final String otherUserName;
   final String? otherUserPhotoId;
   final int mediatorUnreadCount;
+  final ChatService? chatService;
+  final MatchmakingApiService? matchmakingService;
+  final DateTime Function()? now;
 
   const ChatRoomPage({
     super.key,
@@ -117,6 +123,9 @@ class ChatRoomPage extends StatefulWidget {
     required this.otherUserName,
     this.otherUserPhotoId,
     this.mediatorUnreadCount = 0,
+    this.chatService,
+    this.matchmakingService,
+    this.now,
   });
 
   @override
@@ -124,17 +133,40 @@ class ChatRoomPage extends StatefulWidget {
 }
 
 class _ChatRoomPageState extends State<ChatRoomPage>
-    with RoomCacheMixin<ChatRoomPage> {
-  final ChatService _chatService = ChatService();
-  final MatchmakingApiService _matchmakingService = MatchmakingApiService();
+    with RoomCacheMixin<ChatRoomPage>, WidgetsBindingObserver {
+  late final ChatService _chatService = widget.chatService ?? ChatService();
+  late final MatchmakingApiService _matchmakingService =
+      widget.matchmakingService ?? MatchmakingApiService();
+  late final PairHistoryController _history = PairHistoryController(
+    service: _chatService,
+    owner: widget.currentUserId,
+    contact: widget.otherUserId,
+  );
+  late final ChatImagePrefetcher _imagePrefetcher = ChatImagePrefetcher(
+    prefetch: (id) => ChatImageCacheService().prefetch(id),
+  );
+  late final VisibleRefreshController _historyPoll;
+  late final VisibleRefreshController _unreadPoll;
+  final int _sessionEpoch = AppSession.instance.epoch;
+  bool _roomCacheReady = false;
+  bool _appResumed = true;
+  bool _loadingOlder = false;
+  String? _olderError;
+  bool _unreadInFlight = false;
+  int _unreadFailures = 0;
+  DateTime? _unreadRetryAfter;
+  DateTime _now() => widget.now?.call() ?? DateTime.now();
+  bool get _currentSession =>
+      mounted &&
+      AppSession.instance.epoch == _sessionEpoch &&
+      AppSession.instance.userId == widget.currentUserId;
+
   final TextEditingController _messageController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final FocusNode _messageFocusNode = FocusNode();
   List<ChatMessage> _messages = [];
   bool _isLoading = true;
   bool _userScrolledAway = false;
-  Timer? _pollingTimer;
-  Timer? _mediatorUnreadTimer;
   bool _hasMediatorUnread = false;
   bool _isSendingImage = false;
   bool _isBlockingUser = false;
@@ -181,6 +213,13 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    AppSession.instance.addListener(_syncVisibility);
+    _appResumed =
+        WidgetsBinding.instance.lifecycleState == null ||
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    _startPolling();
+    _startMediatorUnreadPolling();
     unawaited(_activatePairChat());
     unawaited(_loadNotificationPreference());
     _hasMediatorUnread = widget.mediatorUnreadCount > 0;
@@ -195,8 +234,31 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       _cooldownCacheReady = true;
     }
     unawaited(_restoreCachedCooldownThenSync());
-    _startPolling();
-    _startMediatorUnreadPolling();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncVisibility();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appResumed = state == AppLifecycleState.resumed;
+    _syncVisibility();
+  }
+
+  void _syncVisibility() {
+    if (!mounted) return;
+    final visible =
+        _currentSession &&
+        _roomCacheReady &&
+        _appResumed &&
+        !AppSession.instance.readOnly &&
+        ModalRoute.of(context)?.isCurrent != false;
+    _historyPoll.setVisible(visible);
+    _unreadPoll.setVisible(visible);
+    _imagePrefetcher.setVisible(visible);
   }
 
   @override
@@ -249,12 +311,10 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     _receiverInterventions.markSeenAll(localState.feedbackByMessage.keys);
     _receiverInterventions.restoreLastPromptedAt(localState.lastPromptedAt);
     await bindRoomCache(widget.currentUserId, 'pair:$_conversationId');
-    if (!mounted) return;
-    if (AppSession.instance.readOnly) {
-      setState(() => _isLoading = false);
-      return;
-    }
-    await _loadMessages();
+    if (!_currentSession) return;
+    _roomCacheReady = true;
+    if (AppSession.instance.readOnly) setState(() => _isLoading = false);
+    _syncVisibility();
   }
 
   String get _conversationId =>
@@ -310,6 +370,12 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   void _onScrollChanged() {
     if (!_scrollController.hasClients) return;
     final current = _scrollController.offset;
+    if (_history.hasMore &&
+        !_loadingOlder &&
+        _olderError == null &&
+        current >= _scrollController.position.maxScrollExtent - 160) {
+      unawaited(_loadOlderMessages());
+    }
     if (current > 40) {
       _userScrolledAway = true;
     } else if (_userScrolledAway && current < 10) {
@@ -594,15 +660,18 @@ class _ChatRoomPageState extends State<ChatRoomPage>
 
   bool _historyInFlight = false;
   Future<void> _loadMessages() async {
-    if (_historyInFlight || AppSession.instance.readOnly) return;
+    if (_historyInFlight ||
+        !_currentSession ||
+        !_roomCacheReady ||
+        !_historyPoll.isVisible ||
+        AppSession.instance.readOnly) {
+      return;
+    }
     _historyInFlight = true;
     final restoreScroll = preserveChatScroll(_scrollController, reverse: true);
     try {
-      final messages = await _chatService.getMessages(
-        currentUserId: widget.currentUserId,
-        contactId: widget.otherUserId,
-      );
-      if (!mounted) return;
+      final messages = await _history.refresh();
+      if (!_currentSession) return;
       final push = PushNotificationService.instance;
       if (push.isExactChatActive(NotificationSurface.pair, _conversationId)) {
         unawaited(
@@ -613,7 +682,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
           ),
         );
       }
-      setState(markRoomSynced);
+      if (!roomActionsEnabled) setState(markRoomSynced);
       final reconciled = reconcileChatMessages(_messages, messages);
       final firstLiveHistory = !_receiverInterventions.historySeeded;
       if (firstLiveHistory) {
@@ -659,60 +728,109 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     }
   }
 
-  Future<void> _prefetchRemoteImages(List<ChatMessage> messages) async {
-    final cache = ChatImageCacheService();
-    final fileIds = <String>{
-      for (final message in messages)
-        if (message.media?.appwriteFileId != null &&
-            message.media!.appwriteFileId!.isNotEmpty)
-          message.media!.appwriteFileId!,
-    };
-    if (fileIds.isEmpty) return;
+  Future<void> _loadOlderMessages() async {
+    if (_historyInFlight ||
+        !_currentSession ||
+        !_historyPoll.isVisible ||
+        !_history.hasMore) {
+      return;
+    }
+    _historyInFlight = true;
+    setState(() {
+      _loadingOlder = true;
+      _olderError = null;
+    });
+    final previousIds = _messages.map((m) => m.id).toSet();
     try {
-      await Future.wait(
-        fileIds.map((id) => cache.prefetch(id).catchError((_) {})),
-      ).timeout(const Duration(seconds: 4), onTimeout: () => <void>[]);
+      final messages = await _history.loadOlder();
+      if (!_currentSession) return;
+      // Older pages are historical context, never fresh safety interventions.
+      _receiverInterventions.markSeenAll(
+        messages
+            .where((m) => !previousIds.contains(m.id))
+            .map((m) => m.triggeredByMsgId),
+      );
+      setState(() => _messages = reconcileChatMessages(_messages, messages));
+      // A reversed list appends older rows at its far end: its pixel offset
+      // stays unchanged. No jump by maxScrollExtent (that would skip history).
     } catch (_) {
-      // Never block showing the chat on image prefetch failures.
+      if (_currentSession) setState(() => _olderError = '較早的訊息讀取失敗');
+    } finally {
+      _historyInFlight = false;
+      if (mounted) setState(() => _loadingOlder = false);
     }
   }
 
+  Future<void> _prefetchRemoteImages(List<ChatMessage> messages) async {
+    _imagePrefetcher.schedule(
+      messages
+          .map((message) => message.media?.appwriteFileId)
+          .whereType<String>()
+          .where((id) => id.isNotEmpty)
+          .take(12),
+    );
+  }
+
   void _startPolling() {
-    _pollingTimer = Timer.periodic(
-      const Duration(seconds: 3),
-      (_) => _loadMessages(),
+    _historyPoll = VisibleRefreshController(
+      interval: const Duration(seconds: 3),
+      onRefresh: _loadMessages,
     );
   }
 
   void _startMediatorUnreadPolling() {
-    _refreshMediatorUnread();
-    _mediatorUnreadTimer = Timer.periodic(
-      const Duration(seconds: 5),
-      (_) => _refreshMediatorUnread(),
+    _unreadPoll = VisibleRefreshController(
+      interval: const Duration(seconds: 5),
+      onRefresh: _refreshMediatorUnread,
     );
   }
 
   Future<void> _refreshMediatorUnread() async {
+    if (_unreadInFlight ||
+        !_currentSession ||
+        !_unreadPoll.isVisible ||
+        (_unreadRetryAfter != null && _now().isBefore(_unreadRetryAfter!))) {
+      return;
+    }
+    _unreadInFlight = true;
     try {
-      final contacts = await _matchmakingService.getContacts(
+      final unreadCount = await _matchmakingService.getMediatorUnreadCount(
         widget.currentUserId,
+        widget.otherUserId,
       );
-      MatchContact? contact;
-      for (final item in contacts) {
-        if (item.id == widget.otherUserId) {
-          contact = item;
-          break;
-        }
-      }
-      if (!mounted || contact == null) return;
-      final hasUnread = contact.mediatorUnreadCount > 0;
+      if (!_currentSession) return;
+      _unreadFailures = 0;
+      _unreadRetryAfter = null;
+      final hasUnread = unreadCount > 0;
       if (hasUnread != _hasMediatorUnread) {
         setState(() => _hasMediatorUnread = hasUnread);
       }
-    } catch (e) {
-      debugPrint('Failed to refresh mediator unread: $e');
+    } catch (error) {
+      _unreadFailures = (_unreadFailures + 1).clamp(1, 4);
+      _unreadRetryAfter = _now().add(
+        Duration(seconds: (5 * (1 << _unreadFailures)).clamp(10, 60)),
+      );
+      debugPrint('Failed to refresh mediator unread: $error');
+    } finally {
+      _unreadInFlight = false;
     }
   }
+
+  Widget _buildOlderHistoryControl() => Center(
+    child: _loadingOlder
+        ? const Padding(
+            padding: EdgeInsets.all(12),
+            child: SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          )
+        : TextButton(
+            onPressed: _loadOlderMessages,
+            child: Text(_olderError == null ? '載入較早的訊息' : '$_olderError，重試'),
+          ),
+  );
 
   Future<void> _sendMessage() async {
     if (!roomActionsEnabled || _senderCooldown.isCooling) return;
@@ -1100,7 +1218,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
             Expanded(
               child: _isLoading
                   ? const Center(child: TypingIndicator(label: '正在打開聊天室'))
-                  : _messages.isEmpty
+                  : _messages.isEmpty && !_history.hasMore
                   ? const Center(
                       child: Padding(
                         padding: EdgeInsets.all(16),
@@ -1120,8 +1238,12 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                           horizontal: 16,
                           vertical: isDrift ? 10 : 20,
                         ),
-                        itemCount: _messages.length,
+                        itemCount:
+                            _messages.length + (_history.hasMore ? 1 : 0),
                         itemBuilder: (context, index) {
+                          if (index == _messages.length) {
+                            return _buildOlderHistoryControl();
+                          }
                           final msg = _messages[index];
                           final isMe = msg.senderId == widget.currentUserId;
                           final bool? isNextSameSender = index > 0
@@ -1480,6 +1602,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                   Flexible(
                     child: MarkdownMessageText(
                       text: text,
+                      assistant: message.senderId == 'ai_assistant',
                       color: textColor,
                       fontSize: isDrift ? 15 : 16,
                       height: isDrift ? 1.4 : 1.5,
@@ -1827,10 +1950,11 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                                 onSubmitted: (_) => _sendMessage(),
                                 hint: cooling ? '冷卻中…' : '傳一點真實的你...',
                                 fontSize: isDrift ? 15 : 16,
-                                contentPadding: ChatComposerInput.adaptivePadding(
-                                  context,
-                                  isDrift: isDrift,
-                                ),
+                                contentPadding:
+                                    ChatComposerInput.adaptivePadding(
+                                      context,
+                                      isDrift: isDrift,
+                                    ),
                                 borderWidth: 2,
                                 borderColor: DreamyColors.border(context)
                                     .withValues(
@@ -1880,8 +2004,12 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     );
     _noticeTimer?.cancel();
     _realtimeSubscription?.close();
-    _pollingTimer?.cancel();
-    _mediatorUnreadTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    AppSession.instance.removeListener(_syncVisibility);
+    _historyPoll.dispose();
+    _unreadPoll.dispose();
+    _imagePrefetcher.dispose();
+    _chatService.dispose();
     _matchmakingService.dispose();
     _messageController.dispose();
     _messageFocusNode.dispose();

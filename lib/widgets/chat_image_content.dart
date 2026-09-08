@@ -106,14 +106,80 @@ class _RemoteImage extends StatefulWidget {
 }
 
 class _RemoteImageState extends State<_RemoteImage> {
-  late final double _ratio =
-      ChatImageCacheService.aspectRatioOf(widget.fileId) ?? 1.25;
+  double _ratio = 1.25;
+  AppImageProvider? _provider;
+  ImageStream? _imageStream;
+  ImageStreamListener? _imageListener;
+  int _imageGeneration = 0;
+
   @override
-  Widget build(BuildContext context) {
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _resolveImage();
+  }
+
+  @override
+  void didUpdateWidget(covariant _RemoteImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _resolveImage();
+  }
+
+  void _resolveImage() {
     final provider = AppImageProvider(
       widget.fileId,
       bucket: AppwriteConfig.chatAttachmentsBucketId,
     );
+    if (_provider?.resource == provider.resource) return;
+    _removeImageListener();
+    _provider = provider;
+    _ratio = ChatImageCacheService.aspectRatioOf(widget.fileId) ?? 1.25;
+    final generation = ++_imageGeneration;
+    final stream = provider.resolve(createLocalImageConfiguration(context));
+    final listener = ImageStreamListener(
+      (info, synchronousCall) {
+        try {
+          if (!mounted || generation != _imageGeneration) return;
+          final ratio = info.image.width / info.image.height;
+          if (!ratio.isFinite || ratio <= 0 || ratio == _ratio) return;
+          // A warm ImageStream can deliver its frame while dependencies are
+          // being resolved, before this widget's next build. Async first-frame
+          // delivery must explicitly rebuild the surrounding AspectRatio.
+          if (synchronousCall) {
+            _ratio = ratio;
+          } else {
+            setState(() => _ratio = ratio);
+          }
+        } finally {
+          // Each stream listener owns its ImageInfo reference. The Image
+          // widget below retains its own reference for painting and preview.
+          info.dispose();
+        }
+      },
+      // The Image widget's existing errorBuilder presents the fallback.
+      onError: (Object error, StackTrace? stackTrace) {},
+    );
+    _imageStream = stream;
+    _imageListener = listener;
+    stream.addListener(listener);
+  }
+
+  void _removeImageListener() {
+    final listener = _imageListener;
+    if (listener != null) _imageStream?.removeListener(listener);
+    _imageStream = null;
+    _imageListener = null;
+  }
+
+  @override
+  void dispose() {
+    _imageGeneration++;
+    _removeImageListener();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = _provider!;
     return GestureDetector(
       onTap: widget.isPending ? null : () => widget.onTap?.call(provider),
       child: Stack(
