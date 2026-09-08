@@ -41,11 +41,13 @@ class ProfileAuth implements AuthService {
   Future<models.User?> getCurrentUser() async => owner;
 
   @override
-  Future<models.Document> getUserProfile(String userId) async =>
-      models.Document.fromMap({
-        r'$id': userId,
-        if (interest != null) 'interest': interest,
-      });
+  Future<models.Document> getUserProfile(
+    String userId, {
+    bool forceRefresh = false,
+  }) async => models.Document.fromMap({
+    r'$id': userId,
+    if (interest != null) 'interest': interest,
+  });
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>

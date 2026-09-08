@@ -937,6 +937,26 @@ class MatchmakingApiService {
         .toList();
   }
 
+  /// Lightweight polling keeps the contacts response shape for compatibility
+  /// with servers that still return the full list when ignoring unread_for.
+  Future<int> getMediatorUnreadCount(String userId, String contactId) async {
+    final json = await _get('/api/contacts', {
+      'user_id': userId,
+      'unread_for': contactId,
+    });
+    final rawContacts = json['contacts'];
+    if (rawContacts is! List) {
+      throw const MatchmakingApiException('未讀狀態格式錯誤。');
+    }
+    for (final contact in rawContacts.whereType<Map>()) {
+      if (contact['id']?.toString() == contactId) {
+        final count = _intFromJson(contact['mediator_unread_count']);
+        return count < 0 ? 0 : count;
+      }
+    }
+    return 0;
+  }
+
   Future<List<MatchInvitation>> getNotifications(String userId) async {
     final json = await _get('/api/notifications', {'user_id': userId});
     final rawNotifications = json['notifications'];

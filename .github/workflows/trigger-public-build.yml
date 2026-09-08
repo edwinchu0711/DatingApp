@@ -1,0 +1,32 @@
+name: Trigger Public DatingAppBuild
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  notify-build-repo:
+    name: Dispatch Build Event to DatingAppBuild
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send repository_dispatch event
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit_msg=$(cat << 'EOF'
+          ${{ github.event.head_commit.message }}
+          EOF
+          )
+          # 取第一行避免換行造成 JSON 解析錯誤
+          short_msg=$(echo "$commit_msg" | head -n 1 | tr -d '"\r\n')
+
+          echo "Notifying sunnysideup116116-bit/DatingAppBuild..."
+          curl -s -f -X POST \
+            -H "Accept: application/vnd.github.v3+json" \
+            -H "Authorization: token ${{ secrets.PUBLIC_BUILD_TRIGGER_TOKEN }}" \
+            https://api.github.com/repos/sunnysideup116116-bit/DatingAppBuild/dispatches \
+            -d "{\"event_type\": \"datingapp-main-updated\", \"client_payload\": {\"branch\": \"${{ github.ref_name }}\", \"commit_sha\": \"${{ github.sha }}\", \"commit_message\": \"Auto-triggered by commit: $short_msg\"}}"
+
+          echo "Successfully dispatched build event to DatingAppBuild!"

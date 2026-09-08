@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'package:appwrite/models.dart' as models;
+import '../services/profile_cache_repository.dart';
 import '../services/app_session.dart';
 import '../widgets/cached_app_image.dart';
 
@@ -13,31 +16,51 @@ import 'chat_room_page.dart';
 import 'public_profile_page.dart';
 
 class ChatListPage extends StatefulWidget {
-  const ChatListPage({super.key});
+  final AuthService? authService;
+  final MatchmakingApiService? apiService;
+  const ChatListPage({super.key, this.authService, this.apiService});
 
   @override
   State<ChatListPage> createState() => ChatListPageState();
 }
 
 class ChatListPageState extends State<ChatListPage> {
-  final AuthService _authService = AuthService();
-  final MatchmakingApiService _matchmakingService = MatchmakingApiService();
+  late final AuthService _authService = widget.authService ?? AuthService();
+  late final MatchmakingApiService _matchmakingService =
+      widget.apiService ?? MatchmakingApiService();
   final ChatListCacheService _chatListCache = ChatListCacheService();
 
   bool _isLoading = true;
   List<_ChatListContact> _contacts = [];
   String? _currentUserId;
+  String? _loadError;
+  bool _refreshing = false;
+  int _loadGeneration = 0;
+  final int _sessionEpoch = AppSession.instance.epoch;
+  StreamSubscription<ProfileUpdate>? _profileSubscription;
+  Timer? _saveTimer;
+
+  bool get _currentSession =>
+      mounted && AppSession.instance.epoch == _sessionEpoch;
 
   /// Public refresh trigger so the parent tab bar can reload the list without
   /// recreating this page (which would re-show the loading spinner).
   void refreshFromParent() {
-    if (_isLoading) return;
+    if (_refreshing) return;
     _refreshFromNetwork();
   }
 
   @override
   void initState() {
     super.initState();
+    _profileSubscription = AuthService.profileUpdates.listen((update) {
+      if (!_currentSession ||
+          update.owner != _currentUserId ||
+          update.epoch != _sessionEpoch) {
+        return;
+      }
+      _applyProfile(update.userId, update.document);
+    });
     _loadUsers();
   }
 
@@ -51,7 +74,11 @@ class ChatListPageState extends State<ChatListPage> {
     if (userId == null) return;
     final cached = await _chatListCache.load(userId);
     if (cached == null) return;
-    if (!mounted || _contacts.isNotEmpty) return;
+    if (!_currentSession ||
+        AppSession.instance.userId != userId ||
+        _contacts.isNotEmpty) {
+      return;
+    }
     setState(() {
       _currentUserId = userId;
       _contacts = cached
@@ -70,79 +97,144 @@ class ChatListPageState extends State<ChatListPage> {
     });
   }
 
-  Future<void> _refreshFromNetwork() async {
+  Future<void> _refreshFromNetwork({bool forceProfiles = false}) async {
+    if (_refreshing || !_currentSession) return;
+    _refreshing = true;
+    final generation = ++_loadGeneration;
     try {
       final currentUser = await _authService.getCurrentUser();
+      if (!_currentSession) return;
       if (currentUser == null) {
-        if (mounted) setState(() => _isLoading = false);
+        setState(() {
+          _isLoading = false;
+          _loadError = '請先登入，再讀取聊天室。';
+        });
         return;
       }
       _currentUserId = currentUser.$id;
       await _chatListCache.saveUserId(currentUser.$id);
-
       final contacts = await _matchmakingService.getContacts(currentUser.$id);
-      final acceptedContacts = contacts
+      if (!_currentSession || generation != _loadGeneration) return;
+      final accepted = contacts
           .where((contact) => contact.role == 'user')
           .toList();
-      final items = await Future.wait(
-        acceptedContacts.map((contact) => _buildChatListContact(contact)),
-      );
-      if (mounted) {
+      final previous = {for (final item in _contacts) item.id: item};
+      setState(() {
+        _contacts = accepted
+            .map((contact) => _basicContact(contact, previous[contact.id]))
+            .toList();
+        _isLoading = false;
+        _loadError = null;
+      });
+      _queueCacheSave();
+      // Display the authoritative contact list before waiting on optional profiles.
+      unawaited(_enrichContacts(accepted, generation, forceProfiles));
+    } catch (error) {
+      if (_currentSession) {
         setState(() {
-          _contacts = items;
           _isLoading = false;
+          _loadError = _contacts.isEmpty
+              ? '目前無法讀取聊天室，請再試一次。'
+              : '更新失敗，暫時顯示上次的聊天室。';
         });
       }
-      if (!mounted || AppSession.instance.userId != currentUser.$id) return;
-      await _chatListCache.save(
-        currentUser.$id,
-        items
-            .map(
-              (c) => CachedChatContact(
-                id: c.id,
-                name: c.name,
-                photoId: c.photoId,
-                latestMessage: c.latestMessage,
-                unread: c.unread,
-                mediatorUnreadCount: c.mediatorUnreadCount,
-              ),
-            )
-            .toList(),
-      );
-    } catch (e) {
-      debugPrint('Failed to load users for chat: $e');
-      if (mounted) setState(() => _isLoading = false);
+    } finally {
+      _refreshing = false;
     }
   }
 
-  Future<_ChatListContact> _buildChatListContact(MatchContact contact) async {
-    var name = contact.name.isNotEmpty ? contact.name : contact.id;
-    String? photoId;
+  _ChatListContact _basicContact(
+    MatchContact contact,
+    _ChatListContact? previous,
+  ) => _ChatListContact(
+    id: contact.id,
+    name:
+        previous?.name ?? (contact.name.isNotEmpty ? contact.name : contact.id),
+    photoId: previous?.photoId,
+    latestMessage: contact.latestMessage.isNotEmpty
+        ? contact.latestMessage
+        : (contact.context.isNotEmpty ? contact.context : '你們已經對上頻率，開場不用太完美。'),
+    unread: contact.unread,
+    mediatorUnreadCount: contact.mediatorUnreadCount,
+  );
 
-    try {
-      final profile = await _authService.getUserProfile(contact.id);
-      final profileName = profile.data['name']?.toString();
-      final profilePhotoId = profile.data['photo_id']?.toString();
-      if (profileName != null && profileName.isNotEmpty) name = profileName;
-      if (profilePhotoId != null && profilePhotoId.isNotEmpty) {
-        photoId = profilePhotoId;
+  Future<void> _enrichContacts(
+    List<MatchContact> contacts,
+    int generation,
+    bool force,
+  ) async {
+    var next = 0;
+    Future<void> worker() async {
+      while (_currentSession &&
+          generation == _loadGeneration &&
+          next < contacts.length) {
+        final contact = contacts[next++];
+        try {
+          final profile = await _authService
+              .getUserProfile(contact.id, forceRefresh: force)
+              .timeout(const Duration(seconds: 10));
+          if (!_currentSession || generation != _loadGeneration) return;
+          _applyProfile(contact.id, profile);
+        } catch (_) {
+          /* Contact name and cached avatar remain usable. */
+        }
       }
-    } catch (_) {
-      // Seed users can live only in the matching backend.
     }
 
-    final latestMessage = contact.latestMessage.isNotEmpty
-        ? contact.latestMessage
-        : (contact.context.isNotEmpty ? contact.context : '你們已經對上頻率，開場不用太完美。');
-
-    return _ChatListContact(
-      id: contact.id,
-      name: name.trim().isNotEmpty ? name.trim() : contact.id,
-      photoId: photoId,
-      latestMessage: latestMessage,
-      unread: contact.unread,
-      mediatorUnreadCount: contact.mediatorUnreadCount,
+    await Future.wait(
+      List.generate(contacts.length.clamp(0, 4), (_) => worker()),
     );
+  }
+
+  void _applyProfile(String id, models.Document profile) {
+    final index = _contacts.indexWhere((item) => item.id == id);
+    if (index < 0 || !_currentSession) return;
+    final previous = _contacts[index];
+    final name = profile.data['name']?.toString().trim();
+    final photoId = profile.data['photo_id']?.toString();
+    final nextName = name?.isNotEmpty == true ? name! : previous.name;
+    final nextPhoto = photoId?.isNotEmpty == true ? photoId : null;
+    if (nextName == previous.name && nextPhoto == previous.photoId) return;
+    setState(() {
+      _contacts[index] = _ChatListContact(
+        id: id,
+        name: nextName,
+        photoId: nextPhoto,
+        latestMessage: previous.latestMessage,
+        unread: previous.unread,
+        mediatorUnreadCount: previous.mediatorUnreadCount,
+      );
+    });
+    _queueCacheSave();
+  }
+
+  void _queueCacheSave() {
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 200), () {
+      final owner = _currentUserId;
+      if (!_currentSession ||
+          owner == null ||
+          AppSession.instance.userId != owner) {
+        return;
+      }
+      unawaited(
+        _chatListCache.save(
+          owner,
+          _contacts
+              .map(
+                (c) => CachedChatContact(
+                  id: c.id,
+                  name: c.name,
+                  photoId: c.photoId,
+                  latestMessage: c.latestMessage,
+                  unread: c.unread,
+                  mediatorUnreadCount: c.mediatorUnreadCount,
+                ),
+              )
+              .toList(),
+        ),
+      );
+    });
   }
 
   @override
@@ -156,6 +248,8 @@ class ChatListPageState extends State<ChatListPage> {
           bottom: false,
           child: _isLoading
               ? const Center(child: TypingIndicator(label: '正在讀取同頻聊天室'))
+              : _contacts.isEmpty && _loadError != null
+              ? _buildErrorView(context)
               : _contacts.isEmpty
               ? ListView(
                   physics: const ClampingScrollPhysics(),
@@ -278,6 +372,8 @@ class ChatListPageState extends State<ChatListPage> {
           bottom: false,
           child: _isLoading
               ? const Center(child: TypingIndicator(label: '正在讀取同頻聊天室'))
+              : _contacts.isEmpty && _loadError != null
+              ? _buildErrorView(context)
               : _contacts.isEmpty
               ? ListView(
                   physics: const ClampingScrollPhysics(),
@@ -325,77 +421,108 @@ class ChatListPageState extends State<ChatListPage> {
                     ),
                   ],
                 )
-              : ListView(
+              : CustomScrollView(
                   physics: const ClampingScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(
-                    kDriftContainerPaddingMobile,
-                    16,
-                    kDriftContainerPaddingMobile,
-                    108,
-                  ),
-                  children: [
-                    _buildHeaderRow(context),
-                    const SizedBox(height: 14),
-                    // Recent matches strip in a tonal card.
-                    DriftCard(
-                      radius: kDriftRadiusLg,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
+                  slivers: [
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(
+                        kDriftContainerPaddingMobile,
+                        16,
+                        kDriftContainerPaddingMobile,
+                        14,
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '最近配對',
-                            style: TextStyle(
-                              color: DreamyColors.textSubColor(context),
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 0.05,
+                      sliver: SliverToBoxAdapter(
+                        child: Column(
+                          children: [
+                            _buildHeaderRow(context),
+                            const SizedBox(height: 14),
+                            // Recent matches strip in a tonal card.
+                            DriftCard(
+                              radius: kDriftRadiusLg,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '最近配對',
+                                    style: TextStyle(
+                                      color: DreamyColors.textSubColor(context),
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 0.05,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  SizedBox(
+                                    height: 70,
+                                    child: ListView.separated(
+                                      scrollDirection: Axis.horizontal,
+                                      itemCount: _contacts.length,
+                                      separatorBuilder: (context, index) =>
+                                          const SizedBox(width: 12),
+                                      itemBuilder: (context, index) {
+                                        final contact = _contacts[index];
+                                        return _buildDriftMatchAvatar(contact);
+                                      },
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 8),
-                          SizedBox(
-                            height: 70,
-                            child: ListView.separated(
-                              scrollDirection: Axis.horizontal,
-                              itemCount: _contacts.length,
-                              separatorBuilder: (context, index) =>
-                                  const SizedBox(width: 12),
-                              itemBuilder: (context, index) {
-                                final contact = _contacts[index];
-                                return _buildDriftMatchAvatar(contact);
-                              },
-                            ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 14),
-                    // Messages list inside a tonal card, with 1px dividers.
-                    DriftCard(
-                      radius: kDriftRadiusLg,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 2,
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(
+                        kDriftContainerPaddingMobile,
+                        0,
+                        kDriftContainerPaddingMobile,
+                        108,
                       ),
-                      child: Column(
-                        children: _contacts.asMap().entries.expand((entry) {
-                          final contact = entry.value;
-                          final isLast = entry.key == _contacts.length - 1;
-                          return [
-                            _buildDriftMessageRow(contact),
-                            if (!isLast)
-                              Container(
-                                height: 1,
-                                margin: const EdgeInsets.only(left: 54),
-                                color: DreamyColors.surface2(
-                                  context,
-                                ).withValues(alpha: 0.6),
-                              ),
-                          ];
-                        }).toList(),
+                      sliver: DecoratedSliver(
+                        decoration: BoxDecoration(
+                          color: OtterTokens.of(context).surfaceContainerLowest,
+                          borderRadius: BorderRadius.circular(kDriftRadiusLg),
+                          border: Border.all(
+                            color: OtterTokens.of(
+                              context,
+                            ).outlineVariant.withValues(alpha: 0.5),
+                            width: 1,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: OtterTokens.of(context).warmShadow,
+                              blurRadius: 30,
+                              offset: const Offset(0, 10),
+                            ),
+                          ],
+                        ),
+                        sliver: SliverPadding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 2,
+                          ),
+                          sliver: SliverList.builder(
+                            itemCount: _contacts.length,
+                            itemBuilder: (context, index) => Column(
+                              children: [
+                                _buildDriftMessageRow(_contacts[index]),
+                                if (index < _contacts.length - 1)
+                                  Container(
+                                    height: 1,
+                                    margin: const EdgeInsets.only(left: 54),
+                                    color: DreamyColors.surface2(
+                                      context,
+                                    ).withValues(alpha: 0.6),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ],
@@ -406,42 +533,71 @@ class ChatListPageState extends State<ChatListPage> {
   }
 
   Widget _buildHeaderRow(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          ShaderMask(
-            shaderCallback: (bounds) => LinearGradient(
-              colors: [
-                DreamyColors.brand(context),
-                DreamyColors.tertiary(context),
-              ],
-            ).createShader(bounds),
-            child: const Text(
-              '聊天',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 22,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 1.5,
+    return Column(
+      children: [
+        if (_loadError != null && _contacts.isNotEmpty) _buildErrorNotice(),
+        SizedBox(
+          width: double.infinity,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              ShaderMask(
+                shaderCallback: (bounds) => LinearGradient(
+                  colors: [
+                    DreamyColors.brand(context),
+                    DreamyColors.tertiary(context),
+                  ],
+                ).createShader(bounds),
+                child: const Text(
+                  '聊天',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.5,
+                  ),
+                ),
               ),
-            ),
-          ),
-          Positioned.fill(
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: IconButton(
-                tooltip: '阿月行事曆',
-                onPressed: _currentUserId == null ? null : _openCalendar,
-                icon: const Icon(Icons.calendar_month_outlined),
+              Positioned.fill(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: IconButton(
+                    tooltip: '阿月行事曆',
+                    onPressed: _currentUserId == null ? null : _openCalendar,
+                    icon: const Icon(Icons.calendar_month_outlined),
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
+
+  Widget _buildErrorNotice() => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(_loadError ?? '', key: const ValueKey('chat-list-error')),
+        ),
+        TextButton(
+          onPressed: () => _refreshFromNetwork(forceProfiles: true),
+          child: const Text('重試'),
+        ),
+      ],
+    ),
+  );
+
+  Widget _buildErrorView(BuildContext context) => ListView(
+    padding: const EdgeInsets.fromLTRB(20, 76, 20, 108),
+    children: [
+      _buildHeaderRow(context),
+      const SizedBox(height: 48),
+      _buildErrorNotice(),
+    ],
+  );
 
   void _openCalendar() {
     final userId = _currentUserId;
@@ -701,6 +857,9 @@ class ChatListPageState extends State<ChatListPage> {
 
   @override
   void dispose() {
+    _loadGeneration++;
+    _saveTimer?.cancel();
+    _profileSubscription?.cancel();
     _matchmakingService.dispose();
     super.dispose();
   }

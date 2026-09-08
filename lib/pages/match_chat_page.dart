@@ -74,6 +74,9 @@ class MatchChatPage extends StatefulWidget {
   final String? focusedMatchId;
   final String? focusedMatchNamespace;
   final int? focusedMatchRevision;
+  final AuthService? authService;
+  final MatchmakingApiService? matchmakingService;
+  final AyueV3ApiService? ayueV3Service;
 
   const MatchChatPage({
     super.key,
@@ -81,6 +84,9 @@ class MatchChatPage extends StatefulWidget {
     this.focusedMatchId,
     this.focusedMatchNamespace,
     this.focusedMatchRevision,
+    this.authService,
+    this.matchmakingService,
+    this.ayueV3Service,
   });
 
   @override
@@ -89,9 +95,11 @@ class MatchChatPage extends StatefulWidget {
 
 class _MatchChatPageState extends State<MatchChatPage>
     with RoomCacheMixin<MatchChatPage> {
-  final AuthService _authService = AuthService();
-  final MatchmakingApiService _matchmakingService = MatchmakingApiService();
-  final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
+  late final AuthService _authService = widget.authService ?? AuthService();
+  late final MatchmakingApiService _matchmakingService =
+      widget.matchmakingService ?? MatchmakingApiService();
+  late final AyueV3ApiService _ayueV3Service =
+      widget.ayueV3Service ?? AyueV3ApiService();
   final TextEditingController _messageController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final List<_ChatEntry> _messages = [];
@@ -411,7 +419,9 @@ class _MatchChatPageState extends State<MatchChatPage>
         // Entries passed later are from the newest server read.  Replacing in
         // place preserves chronological order while removing polling/reload
         // duplicates by durable message identity.
-        result[existingIndex] = entry;
+        result[existingIndex] = entry.withPresentationIdentity(
+          result[existingIndex].presentationIdentity,
+        );
       }
     }
     return result;
@@ -453,6 +463,7 @@ class _MatchChatPageState extends State<MatchChatPage>
     };
     final updated = _ChatEntry(
       id: existing.id,
+      presentationIdentity: existing.presentationIdentity,
       text: incoming.text.isEmpty ? existing.text : incoming.text,
       isMe: false,
       isMediatorCard: existing.isMediatorCard || incoming.isMediatorCard,
@@ -479,14 +490,16 @@ class _MatchChatPageState extends State<MatchChatPage>
     Iterable<_ChatEntry> entries, {
     required bool hasMore,
   }) {
-    final serverRecent = entries
-        .where(
-          (message) => !shouldSuppressEventIntroCard(
-            isMediatorCard: message.isMediatorCard,
-            metadata: message.metadata,
-          ),
-        )
-        .toList();
+    final serverRecent = _retainHistoryPresentationIdentities(
+      entries
+          .where(
+            (message) => !shouldSuppressEventIntroCard(
+              isMediatorCard: message.isMediatorCard,
+              metadata: message.metadata,
+            ),
+          )
+          .toList(),
+    );
     final serverIds = serverRecent
         .where((message) => message.id.isNotEmpty)
         .map((message) => message.id)
@@ -519,6 +532,21 @@ class _MatchChatPageState extends State<MatchChatPage>
     _messages
       ..clear()
       ..addAll(_deduplicateChatEntries([...older, ...recent]));
+  }
+
+  List<_ChatEntry> _retainHistoryPresentationIdentities(
+    List<_ChatEntry> incoming,
+  ) {
+    final byId = {
+      for (final entry in _messages)
+        if (entry.id.isNotEmpty) entry.id: entry.presentationIdentity,
+    };
+    return incoming.map((entry) {
+      final identity = byId[entry.id];
+      return identity == null
+          ? entry
+          : entry.withPresentationIdentity(identity);
+    }).toList();
   }
 
   Future<void> _refreshInitialContext(String userId) async {
@@ -661,6 +689,7 @@ class _MatchChatPageState extends State<MatchChatPage>
       };
       final updated = _ChatEntry(
         id: existing.id.isEmpty ? incoming.id : existing.id,
+        presentationIdentity: existing.presentationIdentity,
         text: incoming.text.isEmpty ? existing.text : incoming.text,
         isMe: false,
         isMediatorCard: existing.isMediatorCard || incoming.isMediatorCard,
@@ -859,6 +888,7 @@ class _MatchChatPageState extends State<MatchChatPage>
           _appendStreamingToken(event.text ?? '');
         } else if (event.type == 'final') {
           response = event.response;
+          break;
         } else if (event.type == 'error') {
           throw AyueV3ApiException(
             event.reply?.trim().isNotEmpty == true
@@ -899,23 +929,42 @@ class _MatchChatPageState extends State<MatchChatPage>
           ? response.messages
           : <String>[response.reply];
       final streamingIndex = _streamingEntryIndex;
-      var firstReplyHandled = false;
-      for (var index = 0; index < replies.length; index++) {
-        final reply = replies[index].trim();
-        if (reply.isEmpty) continue;
-        final metadata = index == replies.length - 1
-            ? presentationMetadata
-            : const <String, dynamic>{};
-        setState(() {
-          if (!firstReplyHandled &&
-              streamingIndex != null &&
-              streamingIndex < _messages.length &&
-              _messages[streamingIndex].isMe == false) {
+      final canCompleteInPlace =
+          streamingIndex != null &&
+          streamingIndex < _messages.length &&
+          !_messages[streamingIndex].isMe;
+      // Ordinary streamed prose has one visible bubble already. Keep every
+      // canonical paragraph there instead of splitting/replaying it at EOF.
+      // Structured presentations retain their server-selected bubble layout.
+      final completedReplies =
+          canCompleteInPlace &&
+              response.presentationBlocks.isEmpty &&
+              response.placeCards.isEmpty &&
+              response.mediatorCard == null
+          ? <String>[
+              replies
+                  .map((text) => text.trim())
+                  .where((text) => text.isNotEmpty)
+                  .join('\n\n'),
+            ]
+          : replies;
+      setState(() {
+        var firstReplyHandled = false;
+        for (var index = 0; index < completedReplies.length; index++) {
+          final reply = completedReplies[index].trim();
+          if (reply.isEmpty && !canCompleteInPlace) continue;
+          final metadata = index == completedReplies.length - 1
+              ? presentationMetadata
+              : const <String, dynamic>{};
+          if (!firstReplyHandled && canCompleteInPlace) {
+            final previous = _messages[streamingIndex];
             _messages[streamingIndex] = _ChatEntry(
+              id: previous.id,
+              presentationIdentity: previous.presentationIdentity,
               text: _softenAiCopy(reply),
               isMe: false,
               metadata: metadata,
-              timestamp: _messages[streamingIndex].timestamp,
+              timestamp: previous.timestamp,
             );
             firstReplyHandled = true;
           } else {
@@ -927,8 +976,8 @@ class _MatchChatPageState extends State<MatchChatPage>
               ),
             );
           }
-        });
-      }
+        }
+      });
       _streamingEntryIndex = null;
       _streamingTextPacer.reset();
       final mediatorCard = response.mediatorCard;
@@ -949,6 +998,7 @@ class _MatchChatPageState extends State<MatchChatPage>
         _scrollToEnd();
       }
     } catch (e) {
+      await _streamingTextPacer.drain();
       final streamingIndex = _streamingEntryIndex;
       if (mounted &&
           _streamingTextPacer.hasVisibleText &&
@@ -956,7 +1006,10 @@ class _MatchChatPageState extends State<MatchChatPage>
           streamingIndex < _messages.length) {
         setState(() {
           _messages[streamingIndex] = _ChatEntry(
-            text: '${_streamingTextPacer.visibleText}\n\n（回覆中斷）',
+            id: _messages[streamingIndex].id,
+            presentationIdentity:
+                _messages[streamingIndex].presentationIdentity,
+            text: _softenAiCopy('${_streamingTextPacer.visibleText}\n\n（回覆中斷）'),
             isMe: false,
             timestamp: _messages[streamingIndex].timestamp,
           );
@@ -1006,6 +1059,8 @@ class _MatchChatPageState extends State<MatchChatPage>
         'selected': 'cancel',
       };
       _messages[index] = _ChatEntry(
+        id: message.id,
+        presentationIdentity: message.presentationIdentity,
         text: message.text,
         isMe: message.isMe,
         isMediatorCard: message.isMediatorCard,
@@ -1027,6 +1082,8 @@ class _MatchChatPageState extends State<MatchChatPage>
         final metadata = Map<String, dynamic>.from(message.metadata);
         metadata['choice_prompt'] = projection.toJson();
         _messages[index] = _ChatEntry(
+          id: message.id,
+          presentationIdentity: message.presentationIdentity,
           text: message.text,
           isMe: message.isMe,
           isMediatorCard: message.isMediatorCard,
@@ -1079,6 +1136,8 @@ class _MatchChatPageState extends State<MatchChatPage>
           final metadata = Map<String, dynamic>.from(message.metadata);
           metadata['choice_prompt'] = projection.toJson();
           _messages[index] = _ChatEntry(
+            id: message.id,
+            presentationIdentity: message.presentationIdentity,
             text: message.text,
             isMe: message.isMe,
             isMediatorCard: message.isMediatorCard,
@@ -1214,18 +1273,26 @@ class _MatchChatPageState extends State<MatchChatPage>
 
   void _renderStreamingText(String visibleText) {
     if (!mounted || visibleText.isEmpty) return;
+    _progressTimer?.cancel();
     final index = _streamingEntryIndex;
     setState(() {
       if (index != null && index < _messages.length) {
         _messages[index] = _ChatEntry(
-          text: visibleText,
+          id: _messages[index].id,
+          presentationIdentity: _messages[index].presentationIdentity,
+          text: _softenAiCopy(visibleText),
           isMe: false,
           timestamp: _messages[index].timestamp,
         );
       } else {
-        _messages.add(_ChatEntry(text: visibleText, isMe: false));
+        _messages.add(
+          _ChatEntry(
+            text: _softenAiCopy(visibleText),
+            isMe: false,
+            presentationIdentity: Object(),
+          ),
+        );
         _streamingEntryIndex = _messages.length - 1;
-        if (_showProgress) _progressTimer?.cancel();
       }
       _showProgress = false;
     });
@@ -1392,6 +1459,8 @@ class _MatchChatPageState extends State<MatchChatPage>
           _finishedCardActions.remove(matchId);
         }
         _messages[index] = _ChatEntry(
+          id: message.id,
+          presentationIdentity: message.presentationIdentity,
           text: message.text,
           isMe: message.isMe,
           isMediatorCard: message.isMediatorCard,
@@ -1429,7 +1498,7 @@ class _MatchChatPageState extends State<MatchChatPage>
           _applyProposalState(matchId, status: 'accepted', stage: 'completed');
           setState(() {
             _messages.add(
-              const _ChatEntry(text: '雙方都已接受，配對成功！聊天室已經開好了。', isMe: false),
+              _ChatEntry(text: '雙方都已接受，配對成功！聊天室已經開好了。', isMe: false),
             );
           });
           _scrollToEnd();
@@ -1749,7 +1818,7 @@ class _MatchChatPageState extends State<MatchChatPage>
           );
           setState(() {
             _messages.add(
-              const _ChatEntry(text: '配對狀態已更新，畫面已同步；剛才的操作不會自動重送。', isMe: false),
+              _ChatEntry(text: '配對狀態已更新，畫面已同步；剛才的操作不會自動重送。', isMe: false),
             );
           });
           _scrollToEnd();
@@ -2417,18 +2486,11 @@ class _MatchChatPageState extends State<MatchChatPage>
   }
 
   Future<void> _appendAiReplyTyping(String text) async {
-    setState(() => _messages.add(const _ChatEntry(text: '', isMe: false)));
-    final index = _messages.length - 1;
-    final buffer = StringBuffer();
-    for (final rune in text.runes) {
-      if (!mounted) return;
-      buffer.write(String.fromCharCode(rune));
-      setState(() {
-        _messages[index] = _ChatEntry(text: buffer.toString(), isMe: false);
-      });
-      _scrollToEnd();
-      await Future<void>.delayed(const Duration(milliseconds: 18));
-    }
+    // Proactive responses are already complete when received; display the
+    // available response once instead of simulating another generation pass.
+    if (!mounted || text.isEmpty) return;
+    setState(() => _messages.add(_ChatEntry(text: text, isMe: false)));
+    _scrollToEnd();
   }
 
   String _softenAiCopy(String text) {
@@ -2604,6 +2666,17 @@ class _MatchChatPageState extends State<MatchChatPage>
                       controller: _scrollController,
                       reverse: true,
                       padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
+                      findChildIndexCallback: (key) {
+                        final index = _messages.indexWhere(
+                          (entry) => entry.presentationKey == key,
+                        );
+                        if (index < 0) return null;
+                        return _messages.length -
+                            1 -
+                            index +
+                            (_showProgress ? 1 : 0) +
+                            (_matchSearch?.isRunning == true ? 1 : 0);
+                      },
                       itemCount:
                           _messages.length +
                           (_showProgress ? 1 : 0) +
@@ -2643,6 +2716,7 @@ class _MatchChatPageState extends State<MatchChatPage>
                               ? (nextIsMe == message.isMe)
                               : null;
                           return _ChatBubble(
+                            key: message.presentationKey,
                             text: message.text,
                             isMe: message.isMe,
                             isMediatorCard: message.isMediatorCard,
@@ -3125,20 +3199,36 @@ class _MatchChatPageState extends State<MatchChatPage>
 
 class _ChatEntry {
   final String id;
+  // UI identity only; never serialized as a server message or authority ID.
+  final Object presentationIdentity;
   final String text;
   final bool isMe;
   final bool isMediatorCard;
   final Map<String, dynamic> metadata;
   final double timestamp;
 
-  const _ChatEntry({
+  _ChatEntry({
     this.id = '',
+    Object? presentationIdentity,
     required this.text,
     required this.isMe,
     this.isMediatorCard = false,
     this.metadata = const {},
     this.timestamp = 0,
-  });
+  }) : presentationIdentity =
+           presentationIdentity ?? (id.isEmpty ? Object() : id);
+
+  Key get presentationKey => ValueKey<Object>(presentationIdentity);
+
+  _ChatEntry withPresentationIdentity(Object identity) => _ChatEntry(
+    id: id,
+    presentationIdentity: identity,
+    text: text,
+    isMe: isMe,
+    isMediatorCard: isMediatorCard,
+    metadata: metadata,
+    timestamp: timestamp,
+  );
 }
 
 class _ChatBubble extends StatelessWidget {
@@ -3157,6 +3247,7 @@ class _ChatBubble extends StatelessWidget {
   final bool? isNextSameSender;
 
   const _ChatBubble({
+    super.key,
     required this.text,
     required this.isMe,
     this.isMediatorCard = false,
@@ -3239,6 +3330,7 @@ class _ChatBubble extends StatelessWidget {
                   children: [
                     MarkdownMessageText(
                       text: text,
+                      assistant: !isMe,
                       color: isMe
                           ? DreamyColors.userBubbleText(context)
                           : DreamyColors.aiBubbleText(context),
@@ -3561,6 +3653,7 @@ class _InfoSurface extends StatelessWidget {
                   const SizedBox(height: 4),
                   MarkdownMessageText(
                     text: body,
+                    assistant: true,
                     color: DreamyColors.textSubColor(context),
                     fontSize: 14,
                     height: 1.35,

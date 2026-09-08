@@ -1,3 +1,6 @@
+import 'dart:async';
+import '../services/app_session.dart';
+import '../services/profile_cache_repository.dart';
 import '../widgets/cached_app_image.dart';
 
 import 'package:flutter/material.dart';
@@ -32,6 +35,8 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
   final PostService _postService = PostService();
   final ScrollController _scrollController = ScrollController();
 
+  final int _profileEpoch = AppSession.instance.epoch;
+  StreamSubscription<ProfileUpdate>? _profileSubscription;
   bool _isLoadingPosts = true;
   bool _isLoadingMore = false;
   bool _hasMore = true;
@@ -44,12 +49,22 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
+    _profileSubscription = AuthService.profileUpdates.listen((update) {
+      if (!mounted ||
+          update.epoch != _profileEpoch ||
+          update.owner != AppSession.instance.userId ||
+          update.userId != widget.userId) {
+        return;
+      }
+      setState(() => _userProfileData = update.document.data);
+    });
     _loadProfileData();
     _loadPosts();
   }
 
   @override
   void dispose() {
+    _profileSubscription?.cancel();
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     super.dispose();
@@ -64,10 +79,13 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
     }
   }
 
-  Future<void> _loadProfileData() async {
+  Future<void> _loadProfileData({bool forceRefresh = false}) async {
     try {
-      final doc = await _authService.getUserProfile(widget.userId);
-      if (!mounted) return;
+      final doc = await _authService.getUserProfile(
+        widget.userId,
+        forceRefresh: forceRefresh,
+      );
+      if (!mounted || AppSession.instance.epoch != _profileEpoch) return;
       setState(() {
         _userProfileData = doc.data;
       });
@@ -204,43 +222,53 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
       body: DreamyBackground(
         child: Stack(
           children: [
-            ListView(
-              controller: _scrollController,
-              physics: const ClampingScrollPhysics(),
-              padding: EdgeInsets.zero,
-              children: [
-                _buildHeroHeader(context),
-                const SizedBox(height: 16),
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: kDriftContainerPaddingMobile,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _buildQuickInfoRow(context),
-                      const SizedBox(height: 20),
-                      _buildBioSection(context),
-                      const SizedBox(height: 24),
-                      _buildPostsHeader(context),
-                    ],
-                  ),
+            RefreshIndicator(
+              onRefresh: () async {
+                await Future.wait([
+                  _loadProfileData(forceRefresh: true),
+                  _loadPosts(),
+                ]);
+              },
+              child: ListView(
+                controller: _scrollController,
+                physics: const AlwaysScrollableScrollPhysics(
+                  parent: ClampingScrollPhysics(),
                 ),
-                const SizedBox(height: 12),
-                _buildPostsContent(context),
-                if (_isLoadingMore)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 16),
-                    child: Center(
-                      child: SizedBox(
-                        width: 24,
-                        height: 24,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
+                padding: EdgeInsets.zero,
+                children: [
+                  _buildHeroHeader(context),
+                  const SizedBox(height: 16),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: kDriftContainerPaddingMobile,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildQuickInfoRow(context),
+                        const SizedBox(height: 20),
+                        _buildBioSection(context),
+                        const SizedBox(height: 24),
+                        _buildPostsHeader(context),
+                      ],
                     ),
                   ),
-                const SizedBox(height: 40),
-              ],
+                  const SizedBox(height: 12),
+                  _buildPostsContent(context),
+                  if (_isLoadingMore)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      child: Center(
+                        child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 40),
+                ],
+              ),
             ),
             _buildTopNavBar(context),
           ],

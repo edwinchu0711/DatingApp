@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
 import 'appwrite_config.dart';
 import 'mock_auth_service.dart';
+import 'profile_cache_repository.dart';
 
 class AuthService {
   final Client _client = AppwriteConfig.getClient();
@@ -23,7 +24,8 @@ class AuthService {
 
   /// In-memory profile cache. Profiles change rarely; caching avoids repeated
   /// Appwrite round-trips on every page load. Cleared on update/logout.
-  static final Map<String, models.Document> _profileCache = {};
+  static final ProfileCacheRepository _profileCache = ProfileCacheRepository();
+  static Stream<ProfileUpdate> get profileUpdates => _profileCache.updates;
 
   AuthService() {
     _account = Account(_client);
@@ -217,41 +219,32 @@ class AuthService {
   }
 
   // Get user profile from Appwrite
-  Future<models.Document> getUserProfile(String userId) async {
-    final cached = _profileCache[userId];
-    if (cached != null) return cached;
-    final owner = AppSession.instance.userId ?? userId;
-    if (AppSession.instance.readOnly) {
-      final saved = await AppCache.instance.load(owner, 'profile', userId);
-      if (saved != null) return models.Document.fromMap(saved);
-      throw StateError('此個人資料尚未快取');
-    }
-    final ticket = AppCache.instance.generation(owner);
-    final document = await _databases.getDocument(
-      databaseId: AppwriteConfig.databaseId,
-      collectionId: AppwriteConfig.collectionId,
-      documentId: userId,
-    );
-    if (!AppCache.instance.isCurrent(owner, ticket)) {
-      throw StateError('Account changed');
-    }
-    await AppCache.instance.save(
-      owner,
-      'profile',
-      userId,
-      document.toMap(),
-      ticket: ticket,
-    );
-    if (userId == AppSession.instance.userId &&
-        AppSession.instance.user != null) {
-      await AppSession.instance.verified(
-        AppSession.instance.user!,
-        hasProfile: true,
+  Future<models.Document> getUserProfile(
+    String userId, {
+    bool forceRefresh = false,
+  }) => _profileCache.load(
+    userId,
+    forceRefresh: forceRefresh,
+    fetch: () async {
+      final session = AppSession.instance;
+      final epoch = session.epoch;
+      final owner = session.userId;
+      final document = await _databases.getDocument(
+        databaseId: AppwriteConfig.databaseId,
+        collectionId: AppwriteConfig.collectionId,
+        documentId: userId,
       );
-    }
-    _profileCache[userId] = document;
-    return document;
-  }
+      if (epoch != session.epoch || owner != session.userId) {
+        throw StateError('Account changed');
+      }
+      if (userId == session.userId &&
+          session.user != null &&
+          !session.readOnly) {
+        await session.verified(session.user!, hasProfile: true);
+      }
+      return document;
+    },
+  );
 
   // Update user profile
   Future<models.Document> updateUserProfile({
@@ -259,15 +252,31 @@ class AuthService {
     required Map<String, dynamic> data,
   }) async {
     AppSession.instance.requireWrite();
+    final epoch = AppSession.instance.epoch;
+    final owner = AppSession.instance.userId ?? userId;
+    final ticket = AppCache.instance.generation(owner);
     final document = await _databases.updateDocument(
       databaseId: AppwriteConfig.databaseId,
       collectionId: AppwriteConfig.collectionId,
       documentId: userId,
       data: data,
     );
-    _profileCache[userId] = document;
-    final owner = AppSession.instance.userId ?? userId;
-    await AppCache.instance.save(owner, 'profile', userId, document.toMap());
+    if (epoch != AppSession.instance.epoch ||
+        owner != (AppSession.instance.userId ?? userId) ||
+        !AppCache.instance.isCurrent(owner, ticket)) {
+      throw StateError('Account changed');
+    }
+    _profileCache.remember(userId, document);
+    await AppCache.instance.save(
+      owner,
+      'profile',
+      userId,
+      document.toMap(),
+      ticket: ticket,
+    );
+    await AppCache.instance.save(owner, 'profile-meta', userId, {
+      'fetched_at': DateTime.now().toIso8601String(),
+    }, ticket: ticket);
     return document;
   }
 
