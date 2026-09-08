@@ -11,7 +11,7 @@ jobs:
     name: Dispatch Build Event to DatingAppBuild
     runs-on: ubuntu-latest
     steps:
-      - name: Send repository_dispatch event
+      - name: Dispatch workflow to DatingAppBuild
         shell: bash
         run: |
           set -euo pipefail
@@ -19,14 +19,13 @@ jobs:
           ${{ github.event.head_commit.message }}
           EOF
           )
-          # 取第一行避免換行造成 JSON 解析錯誤
           short_msg=$(echo "$commit_msg" | head -n 1 | tr -d '"\r\n')
 
-          echo "Notifying sunnysideup116116-bit/DatingAppBuild..."
+          echo "Triggering sunnysideup116116-bit/DatingAppBuild workflow_dispatch..."
           curl -s -f -X POST \
             -H "Accept: application/vnd.github.v3+json" \
             -H "Authorization: token ${{ secrets.PUBLIC_BUILD_TRIGGER_TOKEN }}" \
-            https://api.github.com/repos/sunnysideup116116-bit/DatingAppBuild/dispatches \
-            -d "{\"event_type\": \"datingapp-main-updated\", \"client_payload\": {\"branch\": \"${{ github.ref_name }}\", \"commit_sha\": \"${{ github.sha }}\", \"commit_message\": \"Auto-triggered by commit: $short_msg\"}}"
+            https://api.github.com/repos/sunnysideup116116-bit/DatingAppBuild/actions/workflows/build-release.yml/dispatches \
+            -d "{\"ref\": \"main\", \"inputs\": {\"branch\": \"${{ github.ref_name }}\", \"release_notes\": \"自動連動建置 (Auto-triggered by main commit: $short_msg)\"}}"
 
-          echo "Successfully dispatched build event to DatingAppBuild!"
+          echo "Successfully triggered DatingAppBuild workflow!"
