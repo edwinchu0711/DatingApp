@@ -351,6 +351,39 @@ void main() {
     },
   );
 
+  test('place autocomplete stays on the server-owned endpoint', () async {
+    late http.Request sent;
+    final service = AyueV3ApiService(
+      baseUrl: 'http://example.test',
+      client: MockClient((request) async {
+        sent = request;
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'suggestions': [
+                {
+                  'provider': 'google',
+                  'place_id': 'ChIJplace',
+                  'name': '台北車站',
+                  'address': '台北市中正區',
+                  'description': '台北車站，台北市中正區',
+                },
+              ],
+            }),
+          ),
+          200,
+        );
+      }),
+    );
+
+    final suggestions = await service.autocompletePlaces(input: '台北車');
+
+    expect(sent.method, 'POST');
+    expect(sent.url.path, '/api/places/autocomplete');
+    expect(jsonDecode(sent.body), {'input': '台北車'});
+    expect(suggestions.single['name'], '台北車站');
+  });
+
   test('calendar cancel echoes the server revision', () async {
     late Map<String, dynamic> sent;
     final client = MockClient((request) async {

@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../services/ayue_v3_api_service.dart';
@@ -315,6 +318,13 @@ class _RelationshipDateEditorDialogState
   late final TextEditingController _location;
   late final TextEditingController _budget;
   late final TextEditingController _notes;
+  final AyueV3ApiService _placesService = AyueV3ApiService();
+  Timer? _locationSearchTimer;
+  int _locationSearchEpoch = 0;
+  bool _suppressLocationSearch = false;
+  String? _placeSessionToken;
+  bool _locationSearching = false;
+  List<Map<String, dynamic>> _locationSuggestions = const [];
   late DateTime _date;
   late TimeOfDay _start;
   late TimeOfDay _end;
@@ -334,6 +344,7 @@ class _RelationshipDateEditorDialogState
     _notes = TextEditingController(
       text: widget.initial['notes']?.toString() ?? '',
     );
+    _location.addListener(_scheduleLocationSearch);
     _date =
         DateTime.tryParse(widget.initial['date']?.toString() ?? '') ??
         DateTime.now().add(const Duration(days: 1));
@@ -408,7 +419,7 @@ class _RelationshipDateEditorDialogState
             const SizedBox(height: 10),
             SystemInputField(controller: _activity, label: '想做什麼'),
             const SizedBox(height: 10),
-            SystemInputField(controller: _location, label: '地點'),
+            _locationField(),
             const SizedBox(height: 10),
             SystemInputField(controller: _budget, label: '預算'),
             const SizedBox(height: 10),
@@ -469,6 +480,188 @@ class _RelationshipDateEditorDialogState
     if (picked != null) setState(() => _date = picked);
   }
 
+  Widget _locationField() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SystemInputField(controller: _location, label: '地點'),
+        if (_locationSearching)
+          Padding(
+            padding: const EdgeInsets.only(top: 5, left: 4),
+            child: Text(
+              '正在搜尋 Google 地點…',
+              style: TextStyle(
+                color: DreamyColors.textSubColor(context),
+                fontSize: 11,
+              ),
+            ),
+          ),
+        if (_locationSuggestions.isNotEmpty) ...[
+          const SizedBox(height: 5),
+          Material(
+            color: DreamyColors.surface(context),
+            borderRadius: BorderRadius.circular(10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 7, 10, 3),
+                  child: Text(
+                    'Google 地點建議',
+                    style: TextStyle(
+                      color: DreamyColors.textSubColor(context),
+                      fontSize: 10,
+                    ),
+                  ),
+                ),
+                ..._locationSuggestions.map(_locationSuggestionTile),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _locationSuggestionTile(Map<String, dynamic> suggestion) {
+    final name = suggestion['name']?.toString().trim() ?? '';
+    final description = suggestion['description']?.toString().trim() ?? '';
+    final address = suggestion['address']?.toString().trim() ?? '';
+    return InkWell(
+      onTap: () => _selectLocationSuggestion(suggestion),
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              name.isEmpty ? description : name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: DreamyColors.textPrimaryColor(context),
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            if (address.isNotEmpty || description.isNotEmpty)
+              Text(
+                address.isEmpty ? description : address,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: DreamyColors.textSubColor(context),
+                  fontSize: 11,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _scheduleLocationSearch() {
+    _locationSearchTimer?.cancel();
+    if (_suppressLocationSearch) {
+      _suppressLocationSearch = false;
+      return;
+    }
+    final query = _location.text.trim();
+    final requestId = ++_locationSearchEpoch;
+    if (query.length < 2) {
+      _placeSessionToken = null;
+      if (mounted) {
+        setState(() {
+          _locationSearching = false;
+          _locationSuggestions = const [];
+        });
+      }
+      return;
+    }
+    _placeSessionToken ??= _newPlaceSessionToken();
+    if (mounted) setState(() => _locationSearching = true);
+    _locationSearchTimer = Timer(const Duration(milliseconds: 280), () async {
+      try {
+        final suggestions = await _placesService.autocompletePlaces(
+          input: query,
+          sessionToken: _placeSessionToken,
+        );
+        if (!mounted || requestId != _locationSearchEpoch) return;
+        setState(() {
+          _locationSearching = false;
+          _locationSuggestions = suggestions.take(5).toList(growable: false);
+        });
+      } catch (_) {
+        if (!mounted || requestId != _locationSearchEpoch) return;
+        setState(() {
+          _locationSearching = false;
+          _locationSuggestions = const [];
+        });
+      }
+    });
+  }
+
+  void _selectLocationSuggestion(Map<String, dynamic> suggestion) {
+    _locationSearchTimer?.cancel();
+    _locationSearchEpoch += 1;
+    final name = suggestion['name']?.toString().trim() ?? '';
+    final description = suggestion['description']?.toString().trim() ?? '';
+    final address = suggestion['address']?.toString().trim() ?? '';
+    final placeId = suggestion['place_id']?.toString().trim() ?? '';
+    final sessionToken = _placeSessionToken;
+    setState(() {
+      _locationSearching = true;
+      _locationSuggestions = const [];
+    });
+    () async {
+      Map<String, dynamic>? details;
+      if (placeId.isNotEmpty && sessionToken != null) {
+        try {
+          details = await _placesService.getPlaceDetails(
+            placeId: placeId,
+            sessionToken: sessionToken,
+          );
+        } catch (_) {
+          // Keep the prediction usable if the terminating details request fails.
+        }
+      }
+      if (!mounted) return;
+      final resolved = details ?? suggestion;
+      final resolvedName = resolved['name']?.toString().trim() ?? name;
+      final resolvedDescription =
+          resolved['description']?.toString().trim() ?? description;
+      final resolvedAddress = resolved['address']?.toString().trim() ?? address;
+      final location = resolvedAddress.isNotEmpty
+          ? resolvedAddress
+          : resolvedDescription.isNotEmpty
+          ? resolvedDescription
+          : [resolvedName, address].where((item) => item.isNotEmpty).join('，');
+      _suppressLocationSearch = true;
+      _location.value = TextEditingValue(
+        text: location,
+        selection: TextSelection.collapsed(offset: location.length),
+      );
+      if (_activity.text.trim().isEmpty && resolvedName.isNotEmpty) {
+        _activity.text = resolvedName;
+      }
+      _placeSessionToken = null;
+      setState(() {
+        _locationSearching = false;
+        _locationSuggestions = const [];
+      });
+    }();
+  }
+
+  String _newPlaceSessionToken() {
+    final random = math.Random.secure();
+    final suffix = List.generate(
+      16,
+      (_) => random.nextInt(36).toRadixString(36),
+    ).join();
+    return '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-$suffix';
+  }
+
   Widget _timeDropdown(
     String label,
     TimeOfDay value,
@@ -503,10 +696,14 @@ class _RelationshipDateEditorDialogState
 
   @override
   void dispose() {
+    _location.removeListener(_scheduleLocationSearch);
+    _locationSearchTimer?.cancel();
+    _placeSessionToken = null;
     _activity.dispose();
     _location.dispose();
     _budget.dispose();
     _notes.dispose();
+    _placesService.dispose();
     super.dispose();
   }
 }

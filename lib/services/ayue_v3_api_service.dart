@@ -929,6 +929,30 @@ class AyueV3ApiService {
     return _mapList(json['messages']);
   }
 
+  Future<List<Map<String, dynamic>>> autocompletePlaces({
+    required String input,
+    String? sessionToken,
+  }) async {
+    final json = await _post('/api/places/autocomplete', <String, dynamic>{
+      'input': input,
+      if (sessionToken != null && sessionToken.trim().isNotEmpty)
+        'session_token': sessionToken.trim(),
+    });
+    return _mapList(json['suggestions']);
+  }
+
+  Future<Map<String, dynamic>?> getPlaceDetails({
+    required String placeId,
+    required String sessionToken,
+  }) async {
+    final json = await _post('/api/places/details', <String, dynamic>{
+      'place_id': placeId,
+      'session_token': sessionToken,
+    });
+    final place = json['place'];
+    return place is Map ? Map<String, dynamic>.from(place) : null;
+  }
+
   Future<Map<String, dynamic>> getAiRoomMessages({
     required String userId,
     required String aiRoomId,
