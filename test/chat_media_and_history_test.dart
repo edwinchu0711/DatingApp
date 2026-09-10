@@ -151,6 +151,196 @@ void main() {
     expect(find.byType(OtterDropdownField<int>), findsNWidgets(2));
   });
 
+  testWidgets('shared date editor searches only the location field', (
+    tester,
+  ) async {
+    final requests = <http.Request>[];
+    final autocompleteBodies = <Map<String, dynamic>>[];
+    final detailsBodies = <Map<String, dynamic>>[];
+
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: RelationshipDateCoordinationCard(
+                currentUserId: 'owner',
+                otherUserId: 'other',
+                metadata: const {
+                  'event_type': 'date_coordination_form',
+                  'coordination_id': 'date-places',
+                  'status': 'active',
+                  'revision': 3,
+                  'form': {
+                    'date': '2026-09-12',
+                    'start_time': '19:00',
+                    'end_time': '20:00',
+                    'activity': '',
+                    'location': '',
+                    'budget': '每人 500',
+                    'notes': '',
+                  },
+                  'confirmations': <String, bool>{},
+                },
+                description: '一起安排約會。',
+                onChanged: () async {},
+              ),
+            ),
+          ),
+        );
+
+        expect(find.textContaining('預算'), findsNothing);
+        await tester.tap(find.text('編輯安排'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('預算'), findsNothing);
+        expect(
+          find.byKey(const ValueKey('date-place-search-activity')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('date-place-search-location')),
+          findsOneWidget,
+        );
+
+        Finder input(String label) => find.byWidgetPredicate(
+          (widget) =>
+              widget is TextField && widget.decoration?.labelText == label,
+        );
+
+        final locationField = tester.widget<TextField>(input('地點'));
+        expect(locationField.minLines, 2);
+        expect(locationField.maxLines, 2);
+
+        await tester.enterText(input('想做什麼'), '看電影');
+        await tester.pump(const Duration(milliseconds: 460));
+        await tester.pump();
+        expect(autocompleteBodies, isEmpty);
+        expect(find.text('Google Places API (New) 地點建議'), findsNothing);
+
+        await tester.enterText(input('地點'), '信義威');
+        await tester.pump(const Duration(milliseconds: 460));
+        await tester.pump();
+        await tester.tap(find.text('信義威秀'));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<TextField>(input('地點')).controller?.text,
+          '信義威秀\n台北市信義區',
+        );
+        expect(tester.widget<TextField>(input('想做什麼')).controller?.text, '看電影');
+
+        await tester.tap(find.text('儲存'));
+        await tester.pumpAndSettle();
+        final update = requests.lastWhere(
+          (request) => request.url.path == '/api/relationship/date/update',
+        );
+        final updateBody = jsonDecode(update.body) as Map<String, dynamic>;
+        final form = Map<String, dynamic>.from(updateBody['form'] as Map);
+        expect(form['budget'], '');
+        expect(form['activity'], '看電影');
+        expect(form['location'], '信義威秀\n台北市信義區');
+
+        expect(autocompleteBodies, hasLength(1));
+        expect(detailsBodies, hasLength(1));
+        expect(
+          autocompleteBodies[0]['session_token'],
+          detailsBodies[0]['session_token'],
+        );
+      },
+      () => MockClient((request) async {
+        requests.add(request);
+        Map<String, dynamic> body = const {};
+        if (request.body.isNotEmpty) {
+          body = Map<String, dynamic>.from(jsonDecode(request.body) as Map);
+        }
+        Object responseBody;
+        if (request.url.path == '/api/places/autocomplete') {
+          autocompleteBodies.add(body);
+          final station = body['input'] == '台北車';
+          responseBody = {
+            'suggestions': [
+              {
+                'provider': 'google',
+                'place_id': station ? 'station-id' : 'cinema-id',
+                'name': station ? '台北車站' : '信義威秀',
+                'address': station ? '台北市中正區' : '台北市信義區',
+                'description': station ? '台北車站，台北市中正區' : '信義威秀，台北市信義區',
+              },
+            ],
+          };
+        } else if (request.url.path == '/api/places/details') {
+          detailsBodies.add(body);
+          final station = body['place_id'] == 'station-id';
+          responseBody = {
+            'place': {
+              'provider': 'google',
+              'place_id': body['place_id'],
+              'name': station ? '台北車站' : '信義威秀',
+              'address': station ? '台北市中正區' : '台北市信義區',
+            },
+          };
+        } else {
+          responseBody = {'coordination': {}};
+        }
+        return http.Response.bytes(
+          utf8.encode(jsonEncode(responseBody)),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }),
+    );
+  });
+
+  testWidgets('place rate limit stays visible without clearing manual input', (
+    tester,
+  ) async {
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: RelationshipDateCoordinationCard(
+                currentUserId: 'owner',
+                otherUserId: 'other',
+                metadata: const {
+                  'coordination_id': 'date-rate-limit',
+                  'status': 'active',
+                  'revision': 1,
+                  'form': {
+                    'date': '2026-09-12',
+                    'start_time': '19:00',
+                    'end_time': '20:00',
+                  },
+                  'confirmations': <String, bool>{},
+                },
+                description: '一起安排約會。',
+                onChanged: () async {},
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('編輯安排'));
+        await tester.pumpAndSettle();
+        final location = find.byWidgetPredicate(
+          (widget) =>
+              widget is TextField && widget.decoration?.labelText == '地點',
+        );
+        await tester.enterText(location, '台北車');
+        await tester.pump(const Duration(milliseconds: 460));
+        await tester.pump();
+
+        expect(find.textContaining('達到請求上限'), findsOneWidget);
+        expect(tester.widget<TextField>(location).controller?.text, '台北車');
+        expect(find.text('重試'), findsOneWidget);
+      },
+      () => MockClient(
+        (_) async => http.Response(
+          jsonEncode({'detail': 'google_places_rate_limited'}),
+          503,
+        ),
+      ),
+    );
+  });
+
   testWidgets('completed shared date opens the Ayue calendar', (tester) async {
     var opened = false;
     await tester.pumpWidget(

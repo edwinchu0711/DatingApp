@@ -198,13 +198,6 @@ class _RelationshipDateCoordinationCardState
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ],
-              if ((form['budget']?.toString() ?? '').isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Text(
-                  '預算：${form['budget']}',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ],
               if ((form['notes']?.toString() ?? '').isNotEmpty) ...[
                 const SizedBox(height: 6),
                 Text(
@@ -316,7 +309,6 @@ class _RelationshipDateEditorDialogState
 
   late final TextEditingController _activity;
   late final TextEditingController _location;
-  late final TextEditingController _budget;
   late final TextEditingController _notes;
   final AyueV3ApiService _placesService = AyueV3ApiService();
   Timer? _locationSearchTimer;
@@ -324,6 +316,8 @@ class _RelationshipDateEditorDialogState
   bool _suppressLocationSearch = false;
   String? _placeSessionToken;
   bool _locationSearching = false;
+  bool _placeSearchHadNoResults = false;
+  String? _placeSearchError;
   List<Map<String, dynamic>> _locationSuggestions = const [];
   late DateTime _date;
   late TimeOfDay _start;
@@ -337,9 +331,6 @@ class _RelationshipDateEditorDialogState
     );
     _location = TextEditingController(
       text: widget.initial['location']?.toString() ?? '',
-    );
-    _budget = TextEditingController(
-      text: widget.initial['budget']?.toString() ?? '',
     );
     _notes = TextEditingController(
       text: widget.initial['notes']?.toString() ?? '',
@@ -417,11 +408,9 @@ class _RelationshipDateEditorDialogState
               ],
             ),
             const SizedBox(height: 10),
-            SystemInputField(controller: _activity, label: '想做什麼'),
+            _activityField(),
             const SizedBox(height: 10),
             _locationField(),
-            const SizedBox(height: 10),
-            SystemInputField(controller: _budget, label: '預算'),
             const SizedBox(height: 10),
             SystemInputField(
               controller: _notes,
@@ -449,7 +438,7 @@ class _RelationshipDateEditorDialogState
             'end_time': _clock(_end),
             'activity': _activity.text.trim(),
             'location': _location.text.trim(),
-            'budget': _budget.text.trim(),
+            'budget': '',
             'notes': _notes.text.trim(),
           }),
           style: FilledButton.styleFrom(
@@ -480,16 +469,93 @@ class _RelationshipDateEditorDialogState
     if (picked != null) setState(() => _date = picked);
   }
 
+  Widget _activityField() {
+    return SystemInputField(
+      controller: _activity,
+      label: '想做什麼',
+      hint: '例如：吃飯、看電影或散步',
+    );
+  }
+
   Widget _locationField() {
+    return _placeSearchField(
+      controller: _location,
+      label: '地點',
+      hint: '輸入店名或地址，例如：台北車站',
+    );
+  }
+
+  Widget _placeSearchField({
+    required TextEditingController controller,
+    required String label,
+    required String hint,
+  }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SystemInputField(controller: _location, label: '地點'),
+        Row(
+          children: [
+            Expanded(
+              child: SystemInputField(
+                controller: controller,
+                label: label,
+                hint: hint,
+                minLines: 2,
+                maxLines: 2,
+              ),
+            ),
+            const SizedBox(width: 4),
+            IconButton(
+              key: const ValueKey('date-place-search-location'),
+              tooltip: '使用 Places API (New) 搜尋地點',
+              visualDensity: VisualDensity.compact,
+              onPressed: () => _schedulePlaceSearch(immediate: true),
+              icon: const Icon(Icons.search_rounded, size: 20),
+            ),
+          ],
+        ),
         if (_locationSearching)
           Padding(
             padding: const EdgeInsets.only(top: 5, left: 4),
             child: Text(
-              '正在搜尋 Google 地點…',
+              '正在透過 Places API (New) 搜尋…',
+              style: TextStyle(
+                color: DreamyColors.textSubColor(context),
+                fontSize: 11,
+              ),
+            ),
+          ),
+        if (_placeSearchError != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text(
+                    _placeSearchError!,
+                    style: const TextStyle(
+                      color: Color(0xFFB14F49),
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => _schedulePlaceSearch(immediate: true),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                  child: const Text('重試'),
+                ),
+              ],
+            ),
+          ),
+        if (_placeSearchHadNoResults)
+          Padding(
+            padding: const EdgeInsets.only(top: 5, left: 4),
+            child: Text(
+              '找不到符合的 Google 地點，你仍可直接輸入文字。',
               style: TextStyle(
                 color: DreamyColors.textSubColor(context),
                 fontSize: 11,
@@ -507,7 +573,7 @@ class _RelationshipDateEditorDialogState
                 Padding(
                   padding: const EdgeInsets.fromLTRB(10, 7, 10, 3),
                   child: Text(
-                    'Google 地點建議',
+                    'Google Places API (New) 地點建議',
                     style: TextStyle(
                       color: DreamyColors.textSubColor(context),
                       fontSize: 10,
@@ -562,6 +628,10 @@ class _RelationshipDateEditorDialogState
   }
 
   void _scheduleLocationSearch() {
+    _schedulePlaceSearch();
+  }
+
+  void _schedulePlaceSearch({bool immediate = false}) {
     _locationSearchTimer?.cancel();
     if (_suppressLocationSearch) {
       _suppressLocationSearch = false;
@@ -575,13 +645,23 @@ class _RelationshipDateEditorDialogState
         setState(() {
           _locationSearching = false;
           _locationSuggestions = const [];
+          _placeSearchHadNoResults = false;
+          _placeSearchError = immediate ? '請先輸入至少 2 個字再搜尋。' : null;
         });
       }
       return;
     }
     _placeSessionToken ??= _newPlaceSessionToken();
-    if (mounted) setState(() => _locationSearching = true);
-    _locationSearchTimer = Timer(const Duration(milliseconds: 280), () async {
+    if (mounted) {
+      setState(() {
+        _locationSearching = true;
+        _locationSuggestions = const [];
+        _placeSearchHadNoResults = false;
+        _placeSearchError = null;
+      });
+    }
+
+    Future<void> search() async {
       try {
         final suggestions = await _placesService.autocompletePlaces(
           input: query,
@@ -591,15 +671,39 @@ class _RelationshipDateEditorDialogState
         setState(() {
           _locationSearching = false;
           _locationSuggestions = suggestions.take(5).toList(growable: false);
+          _placeSearchHadNoResults = suggestions.isEmpty;
+          _placeSearchError = null;
         });
-      } catch (_) {
+      } catch (error) {
         if (!mounted || requestId != _locationSearchEpoch) return;
         setState(() {
           _locationSearching = false;
           _locationSuggestions = const [];
+          _placeSearchHadNoResults = false;
+          _placeSearchError = _placeSearchErrorMessage(error);
         });
       }
-    });
+    }
+
+    if (immediate) {
+      unawaited(search());
+    } else {
+      _locationSearchTimer = Timer(
+        const Duration(milliseconds: 450),
+        () => unawaited(search()),
+      );
+    }
+  }
+
+  String _placeSearchErrorMessage(Object error) {
+    final message = error.toString();
+    if (message.contains('google_places_rate_limited')) {
+      return 'Google 地點搜尋目前達到請求上限，請稍後再試；你仍可直接輸入文字。';
+    }
+    if (message.contains('502') || message.contains('503')) {
+      return '地點搜尋服務暫時無法連線，請稍後重試；你仍可直接輸入文字。';
+    }
+    return '目前無法取得地點建議，請稍後重試；你仍可直接輸入文字。';
   }
 
   void _selectLocationSuggestion(Map<String, dynamic> suggestion) {
@@ -632,25 +736,42 @@ class _RelationshipDateEditorDialogState
       final resolvedDescription =
           resolved['description']?.toString().trim() ?? description;
       final resolvedAddress = resolved['address']?.toString().trim() ?? address;
-      final location = resolvedAddress.isNotEmpty
-          ? resolvedAddress
-          : resolvedDescription.isNotEmpty
-          ? resolvedDescription
-          : [resolvedName, address].where((item) => item.isNotEmpty).join('，');
-      _suppressLocationSearch = true;
-      _location.value = TextEditingValue(
-        text: location,
-        selection: TextSelection.collapsed(offset: location.length),
+      final location = _placeNameAndAddress(
+        name: resolvedName,
+        address: resolvedAddress,
+        description: resolvedDescription,
       );
-      if (_activity.text.trim().isEmpty && resolvedName.isNotEmpty) {
-        _activity.text = resolvedName;
+      if (location.isNotEmpty) {
+        _suppressLocationSearch = true;
+        _setControllerText(_location, location);
       }
       _placeSessionToken = null;
       setState(() {
         _locationSearching = false;
         _locationSuggestions = const [];
+        _placeSearchHadNoResults = false;
+        _placeSearchError = null;
       });
     }();
+  }
+
+  String _placeNameAndAddress({
+    required String name,
+    required String address,
+    required String description,
+  }) {
+    final details = address.isNotEmpty ? address : description;
+    if (name.isEmpty) return details;
+    if (details.isEmpty || details == name) return name;
+    if (details.contains(name)) return details;
+    return '$name\n$details';
+  }
+
+  void _setControllerText(TextEditingController controller, String value) {
+    controller.value = TextEditingValue(
+      text: value,
+      selection: TextSelection.collapsed(offset: value.length),
+    );
   }
 
   String _newPlaceSessionToken() {
@@ -701,7 +822,6 @@ class _RelationshipDateEditorDialogState
     _placeSessionToken = null;
     _activity.dispose();
     _location.dispose();
-    _budget.dispose();
     _notes.dispose();
     _placesService.dispose();
     super.dispose();
