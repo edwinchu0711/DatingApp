@@ -46,7 +46,8 @@ class RegisterPage extends StatefulWidget {
   State<RegisterPage> createState() => _RegisterPageState();
 }
 
-class _RegisterPageState extends State<RegisterPage> {
+class _RegisterPageState extends State<RegisterPage>
+    with SingleTickerProviderStateMixin {
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
@@ -61,6 +62,8 @@ class _RegisterPageState extends State<RegisterPage> {
   late final RegistrationVoiceClient _voiceClient;
   StreamSubscription<RegistrationVoiceEvent>? _voiceSubscription;
   Timer? _voiceFormSyncDebounce;
+  late final AnimationController _voicePulseController;
+  late final Animation<double> _voicePulseAnimation;
 
   String? _selectedGender;
   String? _selectedRegion;
@@ -74,6 +77,7 @@ class _RegisterPageState extends State<RegisterPage> {
   RegistrationVoicePhase _voicePhase = RegistrationVoicePhase.idle;
   String _voiceStatus = '點擊麥克風後，可以不照欄位順序說';
   final Set<String> _voiceFilledFields = {};
+  final Set<String> _sessionVoiceModifiedFields = {};
   final Map<String, dynamic> _pendingVoiceChanges = {};
 
   bool get _voiceActive => switch (_voicePhase) {
@@ -88,6 +92,16 @@ class _RegisterPageState extends State<RegisterPage> {
     super.initState();
     _voiceClient = widget.voiceClient ?? RegistrationVoiceService();
     _voiceSubscription = _voiceClient.events.listen(_handleVoiceEvent);
+
+    _voicePulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    );
+    _voicePulseAnimation = CurvedAnimation(
+      parent: _voicePulseController,
+      curve: Curves.easeInOut,
+    );
+
     for (final entry in <TextEditingController, String>{
       _nameController: 'nickname',
       _emailController: 'email',
@@ -101,10 +115,64 @@ class _RegisterPageState extends State<RegisterPage> {
       if (_passwordFocusNode.hasFocus && _voiceActive) {
         unawaited(_voiceClient.stop());
         if (mounted) {
-          setState(() => _voiceStatus = '已停止錄音；密碼請手動輸入');
+          setState(() {
+            _voicePhase = RegistrationVoicePhase.idle;
+            _voiceStatus = '已停止錄音；密碼請手動輸入';
+            _sessionVoiceModifiedFields.clear();
+          });
+          _syncVoiceAnimationState();
         }
       }
     });
+  }
+
+  void _syncVoiceAnimationState() {
+    if (!mounted) return;
+    if (_voiceActive) {
+      if (!_voicePulseController.isAnimating) {
+        _voicePulseController.repeat(reverse: true);
+      }
+    } else {
+      if (_voicePulseController.isAnimating || _voicePulseController.value > 0) {
+        _voicePulseController.stop();
+        _voicePulseController.reset();
+      }
+      if (_sessionVoiceModifiedFields.isNotEmpty) {
+        setState(() {
+          _sessionVoiceModifiedFields.clear();
+        });
+      }
+    }
+  }
+
+  bool _isVoiceModified(String field) =>
+      _voiceActive && _sessionVoiceModifiedFields.contains(field);
+
+  Color? _fieldBorderColor(BuildContext context, String field) {
+    if (!_isVoiceModified(field)) return null;
+    return Theme.of(context).colorScheme.primary;
+  }
+
+  double? _fieldBorderWidth(String field) {
+    if (!_isVoiceModified(field)) return null;
+    return 2.0;
+  }
+
+  Color? _fieldFillColor(BuildContext context, String field) {
+    if (!_isVoiceModified(field)) return null;
+    return Theme.of(context).colorScheme.primary.withValues(alpha: 0.08);
+  }
+
+  List<BoxShadow>? _fieldBoxShadow(BuildContext context, String field) {
+    if (!_isVoiceModified(field)) return null;
+    final primary = Theme.of(context).colorScheme.primary;
+    return [
+      BoxShadow(
+        color: primary.withValues(alpha: 0.25),
+        blurRadius: 8,
+        spreadRadius: 0.5,
+      ),
+    ];
   }
 
   Map<String, dynamic> _safeVoiceForm() => {
@@ -120,9 +188,11 @@ class _RegisterPageState extends State<RegisterPage> {
   void _noteManualEdit(String field) {
     if (_applyingVoicePatch) return;
     _formRevision++;
+    final removedFilled = _voiceFilledFields.remove(field);
+    final removedSession = _sessionVoiceModifiedFields.remove(field);
+    final removedPending = _pendingVoiceChanges.remove(field) != null;
     final changedPresentation =
-        _voiceFilledFields.remove(field) ||
-        _pendingVoiceChanges.remove(field) != null;
+        removedFilled || removedSession || removedPending;
     if (changedPresentation && mounted) setState(() {});
     if (!_voiceActive) return;
     _voiceFormSyncDebounce?.cancel();
@@ -145,7 +215,11 @@ class _RegisterPageState extends State<RegisterPage> {
             phase.first,
             event.data['message']?.toString(),
           );
+          if (!_voiceActive) {
+            _sessionVoiceModifiedFields.clear();
+          }
         });
+        _syncVoiceAnimationState();
       }
       return;
     }
@@ -155,12 +229,22 @@ class _RegisterPageState extends State<RegisterPage> {
     }
     if (event.type == 'error') {
       final message = _voiceErrorMessage(event.data['code']?.toString() ?? '');
-      setState(() => _voiceStatus = message);
+      setState(() {
+        _voicePhase = RegistrationVoicePhase.failed;
+        _voiceStatus = message;
+        _sessionVoiceModifiedFields.clear();
+      });
+      _syncVoiceAnimationState();
       _showSnackBar(message);
       return;
     }
     if (event.type == 'closed') {
-      setState(() => _voiceStatus = '語音填寫完成，請檢查後再建立帳號');
+      setState(() {
+        _voicePhase = RegistrationVoicePhase.idle;
+        _voiceStatus = '語音填寫完成，請檢查後再建立帳號';
+        _sessionVoiceModifiedFields.clear();
+      });
+      _syncVoiceAnimationState();
     }
   }
 
@@ -251,6 +335,9 @@ class _RegisterPageState extends State<RegisterPage> {
         _selectedRegion = changes['region']?.toString();
       }
       _voiceFilledFields.addAll(changes.keys);
+      if (_voiceActive) {
+        _sessionVoiceModifiedFields.addAll(changes.keys);
+      }
       _pendingVoiceChanges.removeWhere((key, _) => changes.containsKey(key));
       if (changes.isNotEmpty) {
         _formRevision = revision > _formRevision ? revision : _formRevision + 1;
@@ -383,7 +470,7 @@ class _RegisterPageState extends State<RegisterPage> {
                   '你主動說出的內容與音訊會經由本服務後端傳送至 '
                   'Google AI Studio；免費服務內容可能用於改善 Google 產品。',
                   style: textTheme.bodySmall?.copyWith(
-                    fontSize: 11,
+                    fontSize: AppFontSize.small,
                     height: 1.4,
                     color: colorScheme.onSurfaceVariant.withValues(alpha: 0.78),
                   ),
@@ -409,6 +496,7 @@ class _RegisterPageState extends State<RegisterPage> {
     setState(() {
       _voiceWasUsed = true;
       _pendingVoiceChanges.clear();
+      _sessionVoiceModifiedFields.clear();
     });
     await _voiceClient.start(form: _safeVoiceForm(), revision: _formRevision);
   }
@@ -588,7 +676,7 @@ class _RegisterPageState extends State<RegisterPage> {
                         '語音快速填寫',
                         style: Theme.of(context).textTheme.titleSmall?.copyWith(
                           fontWeight: FontWeight.w700,
-                          fontSize: 13.5,
+                          fontSize: AppFontSize.medium,
                         ),
                       ),
                       const SizedBox(height: 2),
@@ -596,7 +684,7 @@ class _RegisterPageState extends State<RegisterPage> {
                         '說出基本資料，系統會協助填入表單',
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: colorScheme.onSurfaceVariant,
-                          fontSize: 11.5,
+                          fontSize: AppFontSize.small,
                           height: 1.25,
                         ),
                       ),
@@ -640,7 +728,7 @@ class _RegisterPageState extends State<RegisterPage> {
                       _voiceStatus,
                       style: Theme.of(
                         context,
-                      ).textTheme.bodySmall?.copyWith(fontSize: 11),
+                      ).textTheme.bodySmall?.copyWith(fontSize: AppFontSize.small),
                     ),
                   ),
                 ],
@@ -705,7 +793,7 @@ class _RegisterPageState extends State<RegisterPage> {
                     ? '再次使用語音'
                     : '查看說明並開始',
                 style: const TextStyle(
-                  fontSize: 12,
+                  fontSize: AppFontSize.small,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -825,16 +913,69 @@ class _RegisterPageState extends State<RegisterPage> {
                   const SizedBox(height: 10),
                   _buildVoiceAssistantCard(context),
                   const SizedBox(height: 10),
-                  GlassCard(
-                    radius: 20,
-                    padding: const EdgeInsets.all(14),
+                  AnimatedBuilder(
+                    animation: _voicePulseAnimation,
+                    builder: (context, child) {
+                      final colorScheme = Theme.of(context).colorScheme;
+                      final t = _voicePulseAnimation.value;
+
+                      final Border? animatedBorder = _voiceActive
+                          ? Border.all(
+                              color: Color.lerp(
+                                colorScheme.primary.withValues(alpha: 0.45),
+                                colorScheme.primary.withValues(alpha: 0.95),
+                                t,
+                              )!,
+                              width: 1.8 + 0.8 * t,
+                            )
+                          : null;
+
+                      final Color? animatedCardColor = _voiceActive
+                          ? Color.lerp(
+                              DreamyColors.surface(context),
+                              colorScheme.primary.withValues(alpha: 0.08),
+                              0.5 + 0.5 * t,
+                            )
+                          : null;
+
+                      final List<BoxShadow>? animatedShadow = _voiceActive
+                          ? [
+                              BoxShadow(
+                                color: colorScheme.primary.withValues(
+                                  alpha: 0.12 + 0.16 * t,
+                                ),
+                                blurRadius: 16 + 10 * t,
+                                spreadRadius: 1 + 1.5 * t,
+                              ),
+                              ...DreamyColors.cardShadow(context),
+                            ]
+                          : null;
+
+                      return GlassCard(
+                        key: const Key('registration_form_card'),
+                        radius: 20,
+                        padding: const EdgeInsets.all(14),
+                        border: animatedBorder,
+                        color: animatedCardColor,
+                        boxShadow: animatedShadow,
+                        child: child!,
+                      );
+                    },
                     child: Column(
                       children: [
+                        if (_voiceActive) ...[
+                          _buildVoiceActivePill(context),
+                          const SizedBox(height: 10),
+                        ],
                         AnimatedInputField(
                           key: const Key('name_field'),
                           controller: _nameController,
                           label: '暱稱',
                           prefixIcon: Icons.person_outline,
+                          borderColor: _fieldBorderColor(context, 'nickname'),
+                          borderWidth: _fieldBorderWidth('nickname'),
+                          fillColor: _fieldFillColor(context, 'nickname'),
+                          boxShadow: _fieldBoxShadow(context, 'nickname'),
                           validator: (v) => v?.isEmpty ?? true ? '請輸入暱稱' : null,
                         ),
                         const SizedBox(height: 10),
@@ -844,6 +985,10 @@ class _RegisterPageState extends State<RegisterPage> {
                           label: 'Email',
                           prefixIcon: Icons.alternate_email,
                           keyboardType: TextInputType.emailAddress,
+                          borderColor: _fieldBorderColor(context, 'email'),
+                          borderWidth: _fieldBorderWidth('email'),
+                          fillColor: _fieldFillColor(context, 'email'),
+                          boxShadow: _fieldBoxShadow(context, 'email'),
                           validator: (v) {
                             if (v?.isEmpty ?? true) return '請輸入 Email';
                             if (!v!.contains('@')) return 'Email 格式不太對';
@@ -892,6 +1037,10 @@ class _RegisterPageState extends State<RegisterPage> {
                           label: '電話',
                           prefixIcon: Icons.phone_outlined,
                           keyboardType: TextInputType.phone,
+                          borderColor: _fieldBorderColor(context, 'phone'),
+                          borderWidth: _fieldBorderWidth('phone'),
+                          fillColor: _fieldFillColor(context, 'phone'),
+                          boxShadow: _fieldBoxShadow(context, 'phone'),
                           validator: (v) => v?.isEmpty ?? true ? '請輸入電話' : null,
                         ),
                         const SizedBox(height: 10),
@@ -901,6 +1050,10 @@ class _RegisterPageState extends State<RegisterPage> {
                           label: '年齡',
                           prefixIcon: Icons.cake_outlined,
                           keyboardType: TextInputType.number,
+                          borderColor: _fieldBorderColor(context, 'age'),
+                          borderWidth: _fieldBorderWidth('age'),
+                          fillColor: _fieldFillColor(context, 'age'),
+                          boxShadow: _fieldBoxShadow(context, 'age'),
                           validator: (v) {
                             if (v?.isEmpty ?? true) return '請輸入年齡';
                             final age = int.tryParse(v!);
@@ -919,6 +1072,10 @@ class _RegisterPageState extends State<RegisterPage> {
                           label: '平常的興趣與休閒活動',
                           hint: '例如：平常喜歡看電影、爬山或做甜點',
                           prefixIcon: Icons.interests_outlined,
+                          borderColor: _fieldBorderColor(context, 'interest'),
+                          borderWidth: _fieldBorderWidth('interest'),
+                          fillColor: _fieldFillColor(context, 'interest'),
+                          boxShadow: _fieldBoxShadow(context, 'interest'),
                           validator: (v) =>
                               v?.trim().isEmpty ?? true ? '請分享一項平常喜歡做的事' : null,
                         ),
@@ -954,6 +1111,42 @@ class _RegisterPageState extends State<RegisterPage> {
     );
   }
 
+  Widget _buildVoiceActivePill(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Container(
+      key: const Key('voice_active_indicator_pill'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: colorScheme.primary.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: colorScheme.primary.withValues(alpha: 0.28),
+          width: 1,
+        ),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(
+            Icons.graphic_eq_rounded,
+            size: 16,
+            color: colorScheme.primary,
+          ),
+          const SizedBox(width: 6),
+          Text(
+            '語音填寫中（直接說出內容即可協助填入）',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: colorScheme.primary,
+              fontWeight: FontWeight.w700,
+              fontSize: AppFontSize.small,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildGenderDropdown() {
     return OtterDropdownField<String>(
       key: const Key('gender_dropdown'),
@@ -961,6 +1154,10 @@ class _RegisterPageState extends State<RegisterPage> {
       labelText: '性別',
       prefixIcon: Icons.people_outline,
       hintText: '請選擇性別',
+      borderColor: _fieldBorderColor(context, 'gender'),
+      borderWidth: _fieldBorderWidth('gender'),
+      fillColor: _fieldFillColor(context, 'gender'),
+      boxShadow: _fieldBoxShadow(context, 'gender'),
       items: const [
         DropdownMenuItem(value: 'male', child: Text('男')),
         DropdownMenuItem(value: 'female', child: Text('女')),
@@ -979,6 +1176,10 @@ class _RegisterPageState extends State<RegisterPage> {
       labelText: '地區',
       prefixIcon: Icons.location_on_outlined,
       hintText: '請選擇地區',
+      borderColor: _fieldBorderColor(context, 'region'),
+      borderWidth: _fieldBorderWidth('region'),
+      fillColor: _fieldFillColor(context, 'region'),
+      boxShadow: _fieldBoxShadow(context, 'region'),
       items: _taiwanCities
           .map((v) => DropdownMenuItem(value: v, child: Text(v)))
           .toList(),
@@ -994,6 +1195,7 @@ class _RegisterPageState extends State<RegisterPage> {
     _voiceFormSyncDebounce?.cancel();
     unawaited(_voiceSubscription?.cancel());
     unawaited(_voiceClient.dispose());
+    _voicePulseController.dispose();
     _passwordFocusNode.dispose();
     _emailController.dispose();
     _passwordController.dispose();

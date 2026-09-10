@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dating_app/pages/register_page.dart';
 import 'package:dating_app/services/registration_voice_service.dart';
+import 'package:dating_app/widgets/custom_widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -321,4 +322,88 @@ void main() {
     expect(voice.stopCalls, 1);
     expect(find.textContaining('密碼只能手動輸入'), findsWidgets);
   });
+
+  testWidgets(
+    'voice active highlights big container and modified fields, and restores when voice ends',
+    (tester) async {
+      final voice = FakeRegistrationVoiceClient();
+      await tester.pumpWidget(
+        MaterialApp(home: RegisterPage(voiceClient: voice)),
+      );
+
+      // Initially, voice is idle: no indicator pill, fields have default styling
+      expect(find.byKey(const Key('voice_active_indicator_pill')), findsNothing);
+      final initialNameField = tester.widget<AnimatedInputField>(
+        find.byKey(const Key('name_field')),
+      );
+      expect(initialNameField.borderColor, isNull);
+
+      // Start voice -> active state entered
+      await startVoice(tester);
+      await tester.pump();
+      expect(find.byKey(const Key('voice_active_indicator_pill')), findsOneWidget);
+
+      // Form card has animated GlassCard
+      final formCard = tester.widget<GlassCard>(
+        find.byKey(const Key('registration_form_card')),
+      );
+      expect(formCard.border, isNotNull);
+
+      // Send patch modifying nickname and age
+      voice.emit(
+        const RegistrationVoiceEvent('form_patch', {
+          'base_revision': 0,
+          'revision': 1,
+          'changes': {
+            'nickname': '小明',
+            'age': 28,
+          },
+          'rejected': [],
+          'warnings': [],
+        }),
+      );
+      await tester.pump();
+
+      // nickname and age fields now show custom highlighted border and shadow
+      final modifiedNameField = tester.widget<AnimatedInputField>(
+        find.byKey(const Key('name_field')),
+      );
+      expect(modifiedNameField.borderColor, isNotNull);
+      expect(modifiedNameField.boxShadow, isNotNull);
+
+      final modifiedAgeField = tester.widget<AnimatedInputField>(
+        find.byKey(const Key('age_field')),
+      );
+      expect(modifiedAgeField.borderColor, isNotNull);
+
+      // Unmodified field (email) remains unhighlighted
+      final unmodifiedEmailField = tester.widget<AnimatedInputField>(
+        find.byKey(const Key('email_field')),
+      );
+      expect(unmodifiedEmailField.borderColor, isNull);
+
+      // Manual edit on nickname clears its voice highlight
+      await tester.enterText(find.byKey(const Key('name_field')), '小明手動');
+      await tester.pump();
+      final manuallyEditedNameField = tester.widget<AnimatedInputField>(
+        find.byKey(const Key('name_field')),
+      );
+      expect(manuallyEditedNameField.borderColor, isNull);
+
+      // Stop voice -> all indicators and highlights revert to default normal state
+      await voice.stop();
+      await tester.pump();
+
+      expect(find.byKey(const Key('voice_active_indicator_pill')), findsNothing);
+      final revertedFormCard = tester.widget<GlassCard>(
+        find.byKey(const Key('registration_form_card')),
+      );
+      expect(revertedFormCard.border, isNull);
+
+      final revertedAgeField = tester.widget<AnimatedInputField>(
+        find.byKey(const Key('age_field')),
+      );
+      expect(revertedAgeField.borderColor, isNull);
+    },
+  );
 }

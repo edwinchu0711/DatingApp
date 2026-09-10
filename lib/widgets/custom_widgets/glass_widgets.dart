@@ -302,6 +302,10 @@ class GlassInput extends StatelessWidget {
   final String? counterText;
   final bool enabled;
   final ValueChanged<String>? onSubmitted;
+  final Color? borderColor;
+  final double? borderWidth;
+  final Color? fillColor;
+  final List<BoxShadow>? boxShadow;
 
   const GlassInput({
     super.key,
@@ -320,11 +324,19 @@ class GlassInput extends StatelessWidget {
     this.counterText,
     this.enabled = true,
     this.onSubmitted,
+    this.borderColor,
+    this.borderWidth,
+    this.fillColor,
+    this.boxShadow,
   });
 
   @override
   Widget build(BuildContext context) {
-    return TextFormField(
+    final effectiveBorderColor =
+        borderColor ?? DreamyColors.border(context).withValues(alpha: 0.75);
+    final effectiveBorderWidth = borderWidth ?? 1.5;
+
+    final field = TextFormField(
       controller: controller,
       obscureText: obscureText,
       keyboardType: keyboardType,
@@ -363,7 +375,7 @@ class GlassInput extends StatelessWidget {
           fontSize: AppFontSize.small,
         ),
         filled: true,
-        fillColor: DreamyColors.surface(context),
+        fillColor: fillColor ?? DreamyColors.surface(context),
         prefixIcon: Icon(prefixIcon, size: 18),
         prefixIconConstraints: const BoxConstraints(
           minWidth: 36,
@@ -393,15 +405,15 @@ class GlassInput extends StatelessWidget {
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
           borderSide: BorderSide(
-            color: DreamyColors.border(context).withValues(alpha: 0.75),
-            width: 1.5,
+            color: effectiveBorderColor,
+            width: effectiveBorderWidth,
           ),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
           borderSide: BorderSide(
-            color: DreamyColors.brand(context),
-            width: 1.5,
+            color: borderColor ?? DreamyColors.brand(context),
+            width: effectiveBorderWidth,
           ),
         ),
         errorBorder: OutlineInputBorder(
@@ -420,6 +432,17 @@ class GlassInput extends StatelessWidget {
         ),
       ),
     );
+
+    if (boxShadow != null && boxShadow!.isNotEmpty) {
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          boxShadow: boxShadow,
+        ),
+        child: field,
+      );
+    }
+    return field;
   }
 }
 
@@ -437,6 +460,10 @@ class AnimatedInputField extends StatelessWidget {
   final int? maxLines;
   final int? maxLength;
   final String? counterText;
+  final Color? borderColor;
+  final double? borderWidth;
+  final Color? fillColor;
+  final List<BoxShadow>? boxShadow;
 
   const AnimatedInputField({
     super.key,
@@ -453,6 +480,10 @@ class AnimatedInputField extends StatelessWidget {
     this.maxLines = 1,
     this.maxLength,
     this.counterText,
+    this.borderColor,
+    this.borderWidth,
+    this.fillColor,
+    this.boxShadow,
   });
 
   @override
@@ -471,6 +502,10 @@ class AnimatedInputField extends StatelessWidget {
       maxLines: maxLines,
       maxLength: maxLength,
       counterText: counterText,
+      borderColor: borderColor,
+      borderWidth: borderWidth,
+      fillColor: fillColor,
+      boxShadow: boxShadow,
     );
   }
 }

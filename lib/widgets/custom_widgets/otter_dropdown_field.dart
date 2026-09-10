@@ -26,6 +26,10 @@ class OtterDropdownField<T> extends StatefulWidget {
   final bool inline;
   final String? hintText;
   final String? Function(T?)? validator;
+  final Color? borderColor;
+  final double? borderWidth;
+  final Color? fillColor;
+  final List<BoxShadow>? boxShadow;
 
   const OtterDropdownField({
     super.key,
@@ -38,6 +42,10 @@ class OtterDropdownField<T> extends StatefulWidget {
     this.inline = false,
     this.hintText,
     this.validator,
+    this.borderColor,
+    this.borderWidth,
+    this.fillColor,
+    this.boxShadow,
   });
 
   @override
@@ -225,13 +233,15 @@ class _OtterDropdownFieldState<T> extends State<OtterDropdownField<T>> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        color: tokens.surface,
+        color: widget.fillColor ?? tokens.surface,
         borderRadius: BorderRadius.circular(10),
+        boxShadow: widget.boxShadow,
         border: Border.all(
-          color: _isOpen
-              ? tokens.primary
-              : tokens.outlineVariant.withValues(alpha: 0.75),
-          width: 1.5,
+          color: widget.borderColor ??
+              (_isOpen
+                  ? tokens.primary
+                  : tokens.outlineVariant.withValues(alpha: 0.75)),
+          width: widget.borderWidth ?? 1.5,
         ),
       ),
       child: Row(
