@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'cached_app_image.dart';
 import '../services/appwrite_config.dart';
 
@@ -126,7 +127,7 @@ class _PostDetailModalState extends State<_PostDetailModal> {
                   post.userName,
                   style: TextStyle(
                     color: DreamyColors.textPrimaryColor(context),
-                    fontSize: 15,
+                    fontSize: AppFontSize.medium,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
@@ -134,7 +135,7 @@ class _PostDetailModalState extends State<_PostDetailModal> {
                   relativeTime(post.createdAt),
                   style: TextStyle(
                     color: DreamyColors.textSubColor(context),
-                    fontSize: 12,
+                    fontSize: AppFontSize.small,
                   ),
                 ),
               ],
@@ -220,7 +221,7 @@ class _PostDetailModalState extends State<_PostDetailModal> {
         widget.post.caption!,
         style: TextStyle(
           color: DreamyColors.textPrimaryColor(context),
-          fontSize: 14,
+          fontSize: AppFontSize.medium,
           height: 1.5,
         ),
       ),

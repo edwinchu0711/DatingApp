@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import '../services/appwrite_config.dart';
 import '../widgets/cached_app_image.dart';
 
@@ -74,7 +75,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
           '確定要刪除這篇貼文嗎？',
           style: TextStyle(
             color: DreamyColors.textPrimaryColor(context),
-            fontSize: 18,
+            fontSize: AppFontSize.large,
             fontWeight: FontWeight.bold,
           ),
         ),
@@ -84,7 +85,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
             color: DreamyColors.textPrimaryColor(
               context,
             ).withValues(alpha: 0.8),
-            fontSize: 14,
+            fontSize: AppFontSize.medium,
           ),
         ),
         actions: [
@@ -259,7 +260,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
                   post.userName,
                   style: TextStyle(
                     color: textPrimary,
-                    fontSize: 15,
+                    fontSize: AppFontSize.medium,
                     fontWeight: FontWeight.bold,
                   ),
                   maxLines: 1,
@@ -270,7 +271,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
                   relativeTime(post.createdAt),
                   style: TextStyle(
                     color: textPrimary.withValues(alpha: 0.55),
-                    fontSize: 11,
+                    fontSize: AppFontSize.small,
                   ),
                 ),
               ],
@@ -345,7 +346,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
                       '${_currentPage + 1} / $imageCount',
                       style: const TextStyle(
                         color: Colors.white,
-                        fontSize: 12,
+                        fontSize: AppFontSize.small,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -394,7 +395,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
               caption,
               style: TextStyle(
                 color: textPrimary,
-                fontSize: 15,
+                fontSize: AppFontSize.medium,
                 height: 1.65,
                 letterSpacing: 0.3,
               ),
@@ -404,7 +405,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
               '沒有內文說明',
               style: TextStyle(
                 color: textPrimary.withValues(alpha: 0.5),
-                fontSize: 14,
+                fontSize: AppFontSize.medium,
                 fontStyle: FontStyle.italic,
               ),
             ),
@@ -423,7 +424,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
                 '發布於 ${_formatFullDate(_post.createdAt)}${_post.updatedAt.isAfter(_post.createdAt.add(const Duration(seconds: 1))) ? ' · 已編輯' : ''}',
                 style: TextStyle(
                   color: textPrimary.withValues(alpha: 0.5),
-                  fontSize: 12,
+                  fontSize: AppFontSize.small,
                 ),
               ),
             ],

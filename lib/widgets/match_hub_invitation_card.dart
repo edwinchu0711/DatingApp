@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'package:flutter/material.dart';
 
 import '../services/match_hub_cards.dart';
@@ -286,7 +287,7 @@ class MatchHubInvitationCard extends StatelessWidget {
           '找個活動伴',
           style: TextStyle(
             color: DreamyColors.textSubColor(context),
-            fontSize: 12,
+            fontSize: AppFontSize.small,
           ),
         ),
         const SizedBox(height: 4),
@@ -354,7 +355,7 @@ class MatchHubInvitationCard extends StatelessWidget {
             '找個活動伴',
             style: TextStyle(
               color: DreamyColors.textSubColor(context),
-              fontSize: 12,
+              fontSize: AppFontSize.small,
             ),
           ),
           const SizedBox(height: 6),

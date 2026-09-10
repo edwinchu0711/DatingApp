@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 import '../services/app_session.dart';
 import '../services/profile_cache_repository.dart';
@@ -398,7 +399,7 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
                         _displayName,
                         style: TextStyle(
                           color: textPrimary,
-                          fontSize: 22,
+                          fontSize: AppFontSize.large,
                           fontWeight: FontWeight.bold,
                           letterSpacing: 0.5,
                         ),
@@ -461,7 +462,7 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
             label,
             style: TextStyle(
               color: textPrimary,
-              fontSize: 12,
+              fontSize: AppFontSize.small,
               fontWeight: FontWeight.w500,
             ),
           ),
@@ -549,7 +550,7 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
           title,
           style: TextStyle(
             color: textPrimary.withValues(alpha: 0.6),
-            fontSize: 11,
+            fontSize: AppFontSize.small,
           ),
         ),
         const SizedBox(height: 2),
@@ -557,7 +558,7 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
           value,
           style: TextStyle(
             color: textPrimary,
-            fontSize: 13,
+            fontSize: AppFontSize.medium,
             fontWeight: FontWeight.w600,
           ),
           maxLines: 1,
@@ -585,7 +586,7 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
                 '關於我',
                 style: TextStyle(
                   color: textPrimary,
-                  fontSize: 16,
+                  fontSize: AppFontSize.medium,
                   fontWeight: FontWeight.bold,
                 ),
               ),
@@ -596,7 +597,7 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
             _bio,
             style: TextStyle(
               color: textPrimary.withValues(alpha: 0.9),
-              fontSize: 14,
+              fontSize: AppFontSize.medium,
               height: 1.5,
             ),
           ),
@@ -620,7 +621,7 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
                     '# $tag',
                     style: TextStyle(
                       color: brand,
-                      fontSize: 12,
+                      fontSize: AppFontSize.small,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
@@ -648,7 +649,7 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
               '個人動態',
               style: TextStyle(
                 color: textPrimary,
-                fontSize: 16,
+                fontSize: AppFontSize.medium,
                 fontWeight: FontWeight.bold,
               ),
             ),
@@ -664,7 +665,7 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
             '${_posts.length} 則',
             style: TextStyle(
               color: textPrimary.withValues(alpha: 0.7),
-              fontSize: 12,
+              fontSize: AppFontSize.small,
               fontWeight: FontWeight.w500,
             ),
           ),

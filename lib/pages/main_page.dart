@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../services/app_session.dart';
 import '../services/device_location_service.dart';
 import '../widgets/custom_widgets.dart';
+import '../widgets/swipe_tab_view.dart';
 import 'chat_list_page.dart';
 import 'match_results_page.dart';
 import 'matching_page.dart';
@@ -75,48 +76,52 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       backgroundColor: isOtter
           ? Colors.transparent
           : Theme.of(context).scaffoldBackgroundColor,
-      body: Stack(
-        children: [
-          Positioned.fill(
-            child: IndexedStack(
-              index: _selectedIndex,
-              children: List.generate(
-                _pages.length,
-                (index) => TickerMode(
-                  enabled: index == _selectedIndex,
-                  child: _pages[index],
-                ),
+      body: ScrollConfiguration(
+        behavior: ScrollConfiguration.of(
+          context,
+        ).copyWith(overscroll: false, physics: const ClampingScrollPhysics()),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Positioned.fill(
+              child: SwipeTabView(
+                index: _selectedIndex,
+                onChanged: _onItemTapped,
+                children: _pages.take(4).toList(),
               ),
             ),
-          ),
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: FloatingNavBar(
-              selectedIndex: _selectedIndex,
-              onSelected: _onItemTapped,
-              items: const [
-                FloatingNavItem(
-                  assetPath: 'assets/images/NavBar 訊息-1.webp',
-                  label: '聊天',
-                ),
-                FloatingNavItem(
-                  assetPath: 'assets/images/NavBar 愛心.webp',
-                  label: '配對',
-                ),
-                FloatingNavItem(
-                  assetPath: 'assets/images/NavBar 使用者主頁.webp',
-                  label: '個人',
-                ),
-                FloatingNavItem(
-                  assetPath: 'assets/images/otter_mascot_2.webp',
-                  label: '設定',
-                ),
-              ],
+            // Preserve the existing non-navigation match-results controller;
+            // it must not become an extra page reachable by swiping.
+            Offstage(child: TickerMode(enabled: false, child: _pages[4])),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: FloatingNavBar(
+                selectedIndex: _selectedIndex,
+                onSelected: _onItemTapped,
+                items: const [
+                  FloatingNavItem(
+                    assetPath: 'assets/images/NavBar 訊息-1.webp',
+                    label: '聊天',
+                  ),
+                  FloatingNavItem(
+                    assetPath: 'assets/images/NavBar 愛心.webp',
+                    label: '配對',
+                  ),
+                  FloatingNavItem(
+                    assetPath: 'assets/images/NavBar 使用者主頁.webp',
+                    label: '個人',
+                  ),
+                  FloatingNavItem(
+                    assetPath: 'assets/images/otter_mascot_2.webp',
+                    label: '設定',
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 import '../services/app_session.dart';
 import '../services/calendar_cache.dart';
@@ -171,18 +172,18 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
       builder: (context) => AlertDialog(
         title: const Text(
           '取消行程？',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          style: TextStyle(fontSize: AppFontSize.medium, fontWeight: FontWeight.bold),
         ),
         content: Text(
           '「${event.title}」取消後，會以目前 revision 送交後端確認。',
-          style: const TextStyle(fontSize: 13),
+          style: const TextStyle(fontSize: AppFontSize.medium),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
             style: TextButton.styleFrom(
               visualDensity: VisualDensity.compact,
-              textStyle: const TextStyle(fontSize: 12.5),
+              textStyle: const TextStyle(fontSize: AppFontSize.small),
             ),
             child: const Text('保留'),
           ),
@@ -190,7 +191,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
             onPressed: () => Navigator.pop(context, true),
             style: FilledButton.styleFrom(
               visualDensity: VisualDensity.compact,
-              textStyle: const TextStyle(fontSize: 12.5),
+              textStyle: const TextStyle(fontSize: AppFontSize.small),
             ),
             child: const Text('取消行程'),
           ),
@@ -271,7 +272,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _canEdit ? _createEvent : null,
         icon: const Icon(Icons.add, size: 18),
-        label: const Text('新增行程', style: TextStyle(fontSize: 13)),
+        label: const Text('新增行程', style: TextStyle(fontSize: AppFontSize.medium)),
       ),
       body: ListView(
         physics: const ClampingScrollPhysics(),
@@ -287,7 +288,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
               title: Text(
                 '允許阿月查看行事曆',
                 style: TextStyle(
-                  fontSize: 13.5,
+                  fontSize: AppFontSize.medium,
                   fontWeight: FontWeight.w600,
                   color: DreamyColors.textPrimaryColor(context),
                 ),
@@ -295,7 +296,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
               subtitle: Text(
                 '只由後端依權限提供必要的忙碌狀態。',
                 style: TextStyle(
-                  fontSize: 11.5,
+                  fontSize: AppFontSize.small,
                   color: DreamyColors.textSubColor(context),
                 ),
               ),
@@ -326,7 +327,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
                     Text(
                       '接下來 90 天還沒有行程。',
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: AppFontSize.small,
                         color: DreamyColors.textSubColor(context),
                       ),
                     ),
@@ -409,7 +410,7 @@ class _CalendarEventCard extends StatelessWidget {
                 child: Text(
                   event.title,
                   style: TextStyle(
-                    fontSize: 14.5,
+                    fontSize: AppFontSize.medium,
                     fontWeight: FontWeight.w600,
                     color: DreamyColors.textPrimaryColor(context),
                   ),
@@ -437,7 +438,7 @@ class _CalendarEventCard extends StatelessWidget {
                 child: Text(
                   isDate ? '共同約會' : '個人行程',
                   style: TextStyle(
-                    fontSize: 10.5,
+                    fontSize: AppFontSize.small,
                     fontWeight: FontWeight.w600,
                     color: isDate
                         ? (isLight
@@ -468,7 +469,7 @@ class _CalendarEventCard extends StatelessWidget {
                     allDay: event.allDay,
                   ),
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: AppFontSize.small,
                     fontWeight: FontWeight.w500,
                     color: DreamyColors.textPrimaryColor(context),
                   ),
@@ -490,7 +491,7 @@ class _CalendarEventCard extends StatelessWidget {
                   child: Text(
                     '地點：${event.location}',
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: AppFontSize.small,
                       color: DreamyColors.textSubColor(context),
                     ),
                     overflow: TextOverflow.ellipsis,
@@ -524,7 +525,7 @@ class _CalendarEventCard extends StatelessWidget {
                     child: Text(
                       _pendingChangeLabel(event.pendingChange!),
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: AppFontSize.small,
                         fontWeight: FontWeight.w500,
                         color: isLight
                             ? const Color(0xFF8A5800)
@@ -552,7 +553,7 @@ class _CalendarEventCard extends StatelessWidget {
                           horizontal: 10,
                           vertical: 4,
                         ),
-                        textStyle: const TextStyle(fontSize: 12),
+                        textStyle: const TextStyle(fontSize: AppFontSize.small),
                       ),
                       child: const Text('取消'),
                     ),
@@ -565,7 +566,7 @@ class _CalendarEventCard extends StatelessWidget {
                           horizontal: 10,
                           vertical: 4,
                         ),
-                        textStyle: const TextStyle(fontSize: 12),
+                        textStyle: const TextStyle(fontSize: AppFontSize.small),
                       ),
                       child: const Text('提出改期'),
                     ),
@@ -578,7 +579,7 @@ class _CalendarEventCard extends StatelessWidget {
                           horizontal: 10,
                           vertical: 4,
                         ),
-                        textStyle: const TextStyle(fontSize: 12),
+                        textStyle: const TextStyle(fontSize: AppFontSize.small),
                       ),
                       child: const Text('撤回改期'),
                     ),
@@ -664,7 +665,7 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
     return AlertDialog(
       title: Text(
         _isReschedule ? '提出約會改期' : '新增行程',
-        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+        style: const TextStyle(fontSize: AppFontSize.medium, fontWeight: FontWeight.bold),
       ),
       content: SingleChildScrollView(
         child: Column(
@@ -682,11 +683,11 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
                 visualDensity: VisualDensity.compact,
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                 leading: const Icon(Icons.calendar_today_outlined, size: 18),
-                title: const Text('日期 *', style: TextStyle(fontSize: 12.5)),
+                title: const Text('日期 *', style: TextStyle(fontSize: AppFontSize.small)),
                 subtitle: Text(
                   _dateOnly(_date),
                   style: const TextStyle(
-                    fontSize: 13.5,
+                    fontSize: AppFontSize.medium,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -747,7 +748,7 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
           onPressed: () => Navigator.pop(context),
           style: TextButton.styleFrom(
             visualDensity: VisualDensity.compact,
-            textStyle: const TextStyle(fontSize: 12.5),
+            textStyle: const TextStyle(fontSize: AppFontSize.small),
           ),
           child: const Text('取消'),
         ),
@@ -768,7 +769,7 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
           },
           style: FilledButton.styleFrom(
             visualDensity: VisualDensity.compact,
-            textStyle: const TextStyle(fontSize: 12.5),
+            textStyle: const TextStyle(fontSize: AppFontSize.small),
           ),
           child: Text(_isReschedule ? '送出改期' : '建立'),
         ),
@@ -791,7 +792,7 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
           .map(
             (option) => DropdownMenuItem<int>(
               value: _minutesOfDay(option),
-              child: Text(_clock(option), style: const TextStyle(fontSize: 13)),
+              child: Text(_clock(option), style: const TextStyle(fontSize: AppFontSize.medium)),
             ),
           )
           .toList(),

@@ -60,6 +60,8 @@ dependencies:
   geocoding: ^5.0.0
   characters: ^1.4.1
   window_manager: ^0.5.1
+  record: ^7.1.1
+  web_socket_channel: ^3.0.3
 
 dev_dependencies:
   flutter_test:

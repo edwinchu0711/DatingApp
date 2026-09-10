@@ -1,3 +1,5 @@
+import '../navigation/app_page_route.dart';
+import 'package:dating_app/theme/app_typography.dart';
 import '../services/app_session.dart';
 import 'dart:async';
 import 'dart:math' as math;
@@ -392,19 +394,7 @@ class _MatchingPageState extends State<MatchingPage>
   }
 
   Route<T> _dreamRoute<T>(Widget page) {
-    return PageRouteBuilder<T>(
-      pageBuilder: (context, animation, secondaryAnimation) => page,
-      transitionsBuilder: (context, animation, secondaryAnimation, child) {
-        final offset = Tween(
-          begin: const Offset(1, 0),
-          end: Offset.zero,
-        ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation);
-        return FadeTransition(
-          opacity: animation,
-          child: SlideTransition(position: offset, child: child),
-        );
-      },
-    );
+    return AppPageRoute<T>(builder: (_) => page);
   }
 
   @override
@@ -538,7 +528,7 @@ class _MatchingPageState extends State<MatchingPage>
           textAlign: TextAlign.center,
           style: TextStyle(
             color: DreamyColors.textPrimaryColor(context),
-            fontSize: 20,
+            fontSize: AppFontSize.large,
             fontWeight: FontWeight.w800,
             height: 1.3,
             letterSpacing: 0.4,
@@ -550,7 +540,7 @@ class _MatchingPageState extends State<MatchingPage>
           textAlign: TextAlign.center,
           style: TextStyle(
             color: DreamyColors.textSubColor(context),
-            fontSize: 12.5,
+            fontSize: AppFontSize.small,
             fontWeight: FontWeight.w400,
             height: 1.5,
           ),
@@ -685,7 +675,7 @@ class _MatchingPageState extends State<MatchingPage>
                                           : '$_ayueUnreadCount',
                                       style: const TextStyle(
                                         color: Colors.white,
-                                        fontSize: 11,
+                                        fontSize: AppFontSize.small,
                                         fontWeight: FontWeight.w800,
                                       ),
                                     ),
@@ -725,7 +715,7 @@ class _MatchingPageState extends State<MatchingPage>
                                       color: DreamyColors.textPrimaryColor(
                                         context,
                                       ),
-                                      fontSize: 16.5,
+                                      fontSize: AppFontSize.medium,
                                       fontWeight: FontWeight.w800,
                                       letterSpacing: 3,
                                     ),
@@ -783,7 +773,7 @@ class _MatchingPageState extends State<MatchingPage>
           '最近消息',
           style: TextStyle(
             color: DreamyColors.textSubColor(context),
-            fontSize: 12,
+            fontSize: AppFontSize.small,
             fontWeight: FontWeight.w700,
           ),
         ),
@@ -832,7 +822,7 @@ class _MatchingPageState extends State<MatchingPage>
               '還沒有新消息',
               style: TextStyle(
                 color: DreamyColors.textSubColor(context),
-                fontSize: 13.5,
+                fontSize: AppFontSize.medium,
                 fontWeight: FontWeight.w500,
               ),
             ),
@@ -903,7 +893,7 @@ class _MatchingPageState extends State<MatchingPage>
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: DreamyColors.textPrimaryColor(context),
-                            fontSize: 14.5,
+                            fontSize: AppFontSize.medium,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
@@ -922,7 +912,7 @@ class _MatchingPageState extends State<MatchingPage>
                           statusLabel,
                           style: TextStyle(
                             color: statusColor,
-                            fontSize: 10.5,
+                            fontSize: AppFontSize.small,
                             fontWeight: FontWeight.w700,
                             letterSpacing: 0.2,
                           ),
@@ -937,7 +927,7 @@ class _MatchingPageState extends State<MatchingPage>
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: DreamyColors.textSubColor(context),
-                      fontSize: 12.5,
+                      fontSize: AppFontSize.small,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
@@ -963,7 +953,7 @@ class _MatchingPageState extends State<MatchingPage>
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 color: DreamyColors.textSubColor(context),
-                                fontSize: 12,
+                                fontSize: AppFontSize.small,
                               ),
                             ),
                           ),
@@ -986,7 +976,7 @@ class _MatchingPageState extends State<MatchingPage>
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 color: DreamyColors.textSubColor(context),
-                                fontSize: 12,
+                                fontSize: AppFontSize.small,
                               ),
                             ),
                           ),
@@ -1051,7 +1041,7 @@ class _MatchingPageState extends State<MatchingPage>
           '收到的配對邀請',
           style: TextStyle(
             color: DreamyColors.textSubColor(context),
-            fontSize: 12,
+            fontSize: AppFontSize.small,
             fontWeight: FontWeight.w700,
             letterSpacing: 0.05,
           ),
@@ -1111,7 +1101,7 @@ class _MatchingPageState extends State<MatchingPage>
                   displayName,
                   style: TextStyle(
                     color: DreamyColors.textPrimaryColor(context),
-                    fontSize: 15,
+                    fontSize: AppFontSize.medium,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
@@ -1124,7 +1114,7 @@ class _MatchingPageState extends State<MatchingPage>
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: DreamyColors.textSubColor(context),
-                    fontSize: 13,
+                    fontSize: AppFontSize.medium,
                     fontWeight: FontWeight.w400,
                   ),
                 ),
@@ -1180,7 +1170,7 @@ class _MatchingPageState extends State<MatchingPage>
             '讓推薦更準一點',
             style: TextStyle(
               color: DreamyColors.textPrimaryColor(context),
-              fontSize: 20,
+              fontSize: AppFontSize.large,
               fontWeight: FontWeight.w700,
             ),
           ),
@@ -1210,7 +1200,7 @@ class _MatchingPageState extends State<MatchingPage>
               '$title：$reason',
               style: TextStyle(
                 color: DreamyColors.textSubColor(context),
-                fontSize: 16,
+                fontSize: AppFontSize.medium,
               ),
             ),
           ),
@@ -1262,7 +1252,7 @@ class _MatchingPageState extends State<MatchingPage>
                 badgeCount > 99 ? '99+' : '$badgeCount',
                 style: const TextStyle(
                   color: Colors.white,
-                  fontSize: 11,
+                  fontSize: AppFontSize.small,
                   fontWeight: FontWeight.w800,
                 ),
               ),

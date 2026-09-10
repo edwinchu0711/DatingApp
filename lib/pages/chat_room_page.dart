@@ -1,3 +1,5 @@
+import 'package:dating_app/theme/app_typography.dart';
+import '../navigation/app_page_route.dart';
 import '../services/chat_image_prefetcher.dart';
 import '../services/pair_history_controller.dart';
 import '../services/visible_refresh_controller.dart';
@@ -92,7 +94,7 @@ class BlockedSystemNotice extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: textColor,
-                    fontSize: 12.5,
+                    fontSize: AppFontSize.small,
                     height: 1.2,
                     fontWeight: FontWeight.w500,
                   ),
@@ -1303,23 +1305,13 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     if (!mounted) return;
     await Navigator.push<void>(
       context,
-      PageRouteBuilder<void>(
-        pageBuilder: (context, animation, secondaryAnimation) =>
+      AppPageRoute<void>(
+        builder: (context) =>
             MediatorPrivateChatPage(
               currentUserId: widget.currentUserId,
               otherUserId: widget.otherUserId,
               otherUserName: widget.otherUserName,
             ),
-        transitionsBuilder: (context, animation, secondaryAnimation, child) {
-          final offset = Tween(
-            begin: const Offset(1, 0),
-            end: Offset.zero,
-          ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation);
-          return FadeTransition(
-            opacity: animation,
-            child: SlideTransition(position: offset, child: child),
-          );
-        },
       ),
     );
     if (mounted) await _activatePairChat();
@@ -1388,7 +1380,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: DreamyColors.textPrimaryColor(context),
-                      fontSize: isDrift ? 16 : 18,
+                      fontSize: AppFontSize.large,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -1542,7 +1534,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         timeStr,
         style: TextStyle(
           color: DreamyColors.textSubColor(context).withValues(alpha: 0.7),
-          fontSize: 11,
+          fontSize: AppFontSize.small,
           fontWeight: FontWeight.w400,
         ),
       ),
@@ -1604,7 +1596,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                       text: text,
                       assistant: message.senderId == 'ai_assistant',
                       color: textColor,
-                      fontSize: isDrift ? 15 : 16,
+                      fontSize: AppFontSize.medium,
                       height: isDrift ? 1.4 : 1.5,
                       decoration: isFailed ? TextDecoration.lineThrough : null,
                     ),
@@ -1755,7 +1747,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                 child: Text(
                   message,
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: AppFontSize.medium,
                     fontWeight: FontWeight.w500,
                     color: DreamyColors.textPrimaryColor(context),
                   ),
@@ -1886,7 +1878,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                                 Text(
                                   _senderCooldown.label,
                                   style: TextStyle(
-                                    fontSize: 12,
+                                    fontSize: AppFontSize.small,
                                     color: DreamyColors.textSubColor(context),
                                     fontFeatures: const [
                                       FontFeature.tabularFigures(),
@@ -1949,7 +1941,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                                 },
                                 onSubmitted: (_) => _sendMessage(),
                                 hint: cooling ? '冷卻中…' : '傳一點真實的你...',
-                                fontSize: isDrift ? 15 : 16,
+                                fontSize: AppFontSize.medium,
                                 contentPadding:
                                     ChatComposerInput.adaptivePadding(
                                       context,
@@ -2020,18 +2012,6 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   }
 
   Route<T> _dreamRoute<T>(Widget page) {
-    return PageRouteBuilder<T>(
-      pageBuilder: (context, animation, secondaryAnimation) => page,
-      transitionsBuilder: (context, animation, secondaryAnimation, child) {
-        final offset = Tween(
-          begin: const Offset(1, 0),
-          end: Offset.zero,
-        ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation);
-        return FadeTransition(
-          opacity: animation,
-          child: SlideTransition(position: offset, child: child),
-        );
-      },
-    );
+    return AppPageRoute<T>(builder: (_) => page);
   }
 }

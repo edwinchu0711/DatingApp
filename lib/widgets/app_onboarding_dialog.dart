@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'package:flutter/material.dart';
 
 import 'custom_widgets.dart';
@@ -103,7 +104,7 @@ class _AppOnboardingDialogState extends State<_AppOnboardingDialog> {
                     Text(
                       'FOLKS FIELD GUIDE',
                       style: TextStyle(
-                        fontSize: 10,
+                        fontSize: AppFontSize.small,
                         letterSpacing: 1.2,
                         fontWeight: FontWeight.w600,
                         color: DreamyColors.textPrimaryColor(
@@ -157,7 +158,7 @@ class _AppOnboardingDialogState extends State<_AppOnboardingDialog> {
                       Text(
                         data.eyebrow,
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: AppFontSize.small,
                           fontWeight: FontWeight.w600,
                           color: DreamyColors.textPrimaryColor(
                             context,
@@ -168,7 +169,7 @@ class _AppOnboardingDialogState extends State<_AppOnboardingDialog> {
                       Text(
                         data.title,
                         style: TextStyle(
-                          fontSize: 18,
+                          fontSize: AppFontSize.large,
                           fontWeight: FontWeight.bold,
                           color: DreamyColors.textPrimaryColor(context),
                         ),
@@ -177,7 +178,7 @@ class _AppOnboardingDialogState extends State<_AppOnboardingDialog> {
                       Text(
                         data.body,
                         style: TextStyle(
-                          fontSize: 13.5,
+                          fontSize: AppFontSize.medium,
                           height: 1.45,
                           color: DreamyColors.textPrimaryColor(
                             context,
@@ -201,7 +202,7 @@ class _AppOnboardingDialogState extends State<_AppOnboardingDialog> {
                                 child: Text(
                                   tip,
                                   style: TextStyle(
-                                    fontSize: 12.5,
+                                    fontSize: AppFontSize.small,
                                     color: DreamyColors.textPrimaryColor(
                                       context,
                                     ).withValues(alpha: 0.8),

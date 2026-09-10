@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -742,7 +743,7 @@ class _MatchHubPageState extends State<MatchHubPage>
                                           color: DreamyColors.textSubColor(
                                             context,
                                           ),
-                                          fontSize: 12,
+                                          fontSize: AppFontSize.small,
                                         ),
                                       ),
                                     ],

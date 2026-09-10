@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -405,7 +406,7 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
                                 )
                               : const Text(
                                   '送出',
-                                  style: TextStyle(fontSize: 13),
+                                  style: TextStyle(fontSize: AppFontSize.medium),
                                 ),
                         ),
                       ),
@@ -519,7 +520,7 @@ class SenderReflectionBanner extends StatelessWidget {
             child: Text(
               text,
               style: TextStyle(
-                fontSize: 13,
+                fontSize: AppFontSize.medium,
                 color: DreamyColors.textPrimaryColor(context),
                 fontWeight: FontWeight.w500,
               ),
@@ -692,7 +693,7 @@ class AmbientSafetyIcon extends StatelessWidget {
             Text(
               text,
               style: TextStyle(
-                fontSize: 11,
+                fontSize: AppFontSize.small,
                 color: DreamyColors.textSubColor(context),
               ),
             ),
@@ -743,7 +744,7 @@ class _ChoiceChip extends StatelessWidget {
             Text(
               label,
               style: TextStyle(
-                fontSize: 13,
+                fontSize: AppFontSize.medium,
                 color: DreamyColors.textPrimaryColor(context),
                 fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
               ),
@@ -779,7 +780,7 @@ class _ActionChip extends StatelessWidget {
         child: Text(
           label,
           style: TextStyle(
-            fontSize: 13,
+            fontSize: AppFontSize.medium,
             color: DreamyColors.textPrimaryColor(context),
           ),
         ),

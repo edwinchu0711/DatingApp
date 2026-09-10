@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import '../widgets/chat_composer_input.dart';
 import '../services/app_session.dart';
 import '../services/cache/room_cache_mixin.dart';
@@ -679,7 +680,6 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
   }
 
   Widget _buildQuickActions() {
-    final isDrift = DreamyColors.isEtherealDrift(context);
     return SizedBox(
       height: 36,
       child: ListView.separated(
@@ -711,7 +711,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
             child: Text(
               action,
               style: TextStyle(
-                fontSize: isDrift ? 12.5 : 13.5,
+                fontSize: AppFontSize.medium,
                 height: 1.25,
                 color: DreamyColors.textPrimaryColor(context),
               ),
@@ -806,7 +806,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
                             color: isMe
                                 ? DreamyColors.userBubbleText(context)
                                 : DreamyColors.aiBubbleText(context),
-                            fontSize: isDrift ? 15 : 16,
+                            fontSize: AppFontSize.medium,
                             height: isDrift ? 1.4 : 1.5,
                           ),
                         if (!isMe)
@@ -873,7 +873,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
                         (!_isSending || _processingChoiceId != null),
                     onSubmitted: (_) => _sendMessage(),
                     hint: '問阿月關於這個人...',
-                    fontSize: isDrift ? 15 : 16,
+                    fontSize: AppFontSize.medium,
                     contentPadding: ChatComposerInput.adaptivePadding(
                       context,
                       isDrift: isDrift,

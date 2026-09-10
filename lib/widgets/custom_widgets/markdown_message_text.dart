@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../theme/app_typography.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 
 import '../../services/assistant_text_presentation.dart';
@@ -24,7 +25,7 @@ class MarkdownMessageText extends StatelessWidget {
     super.key,
     required this.text,
     required this.color,
-    this.fontSize = 16,
+    this.fontSize = AppFontSize.medium,
     this.height = 1.5,
     this.decoration,
     this.selectable = true,
@@ -41,7 +42,7 @@ class MarkdownMessageText extends StatelessWidget {
   Widget build(BuildContext context) {
     final style = TextStyle(
       color: color,
-      fontSize: fontSize,
+      fontSize: AppFontSize.resolve(fontSize),
       height: assistant && height < 1.5 ? 1.5 : height,
       decoration: decoration,
     );
@@ -73,7 +74,7 @@ class MarkdownMessageText extends StatelessWidget {
         ),
         code: style.copyWith(
           fontFamily: 'monospace',
-          fontSize: fontSize * 0.92,
+          fontSize: AppFontSize.small,
           backgroundColor: color.withValues(alpha: isLight ? 0.08 : 0.18),
         ),
         codeblockDecoration: BoxDecoration(
@@ -95,23 +96,23 @@ class MarkdownMessageText extends StatelessWidget {
         ),
         blockquotePadding: const EdgeInsets.only(left: 10),
         h1: style.copyWith(
-          fontSize: fontSize * (assistant ? 1.15 : 1.3),
+          fontSize: AppFontSize.large,
           fontWeight: FontWeight.w700,
         ),
         h2: style.copyWith(
-          fontSize: fontSize * (assistant ? 1.1 : 1.2),
+          fontSize: AppFontSize.large,
           fontWeight: FontWeight.w700,
         ),
         h3: style.copyWith(
-          fontSize: fontSize * 1.1,
+          fontSize: AppFontSize.large,
           fontWeight: FontWeight.w700,
         ),
         h4: style.copyWith(
-          fontSize: fontSize * 1.05,
+          fontSize: AppFontSize.medium,
           fontWeight: FontWeight.w700,
         ),
         h5: style.copyWith(
-          fontSize: fontSize * 1.02,
+          fontSize: AppFontSize.medium,
           fontWeight: FontWeight.w700,
         ),
         h6: style,

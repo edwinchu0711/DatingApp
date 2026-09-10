@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'package:flutter/material.dart';
 
 import '../../theme/ethereal_drift_tokens.dart';
@@ -190,7 +191,7 @@ class _OtterDropdownFieldState<T> extends State<OtterDropdownField<T>> {
                 color: hasValue
                     ? tokens.onSurface
                     : tokens.onSurfaceVariant,
-                fontSize: 14,
+                fontSize: AppFontSize.medium,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -244,7 +245,7 @@ class _OtterDropdownFieldState<T> extends State<OtterDropdownField<T>> {
               widget.labelText!,
               style: TextStyle(
                 color: tokens.onSurfaceVariant,
-                fontSize: 13,
+                fontSize: AppFontSize.medium,
                 fontWeight: FontWeight.w400,
               ),
             ),
@@ -257,7 +258,7 @@ class _OtterDropdownFieldState<T> extends State<OtterDropdownField<T>> {
                 color: hasValue
                     ? tokens.onSurface
                     : tokens.onSurfaceVariant.withValues(alpha: 0.6),
-                fontSize: 14,
+                fontSize: AppFontSize.medium,
                 fontWeight: FontWeight.w500,
               ),
               overflow: TextOverflow.ellipsis,
@@ -522,7 +523,7 @@ class _OtterMenuActionCardState extends State<_OtterMenuActionCard>
                           action.label,
                           style: TextStyle(
                             color: color,
-                            fontSize: 13,
+                            fontSize: AppFontSize.medium,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -599,6 +600,7 @@ class _OtterDropdownMenuState<T> extends State<_OtterDropdownMenu<T>>
         ),
         alignment: Alignment.topLeft,
         child: Container(
+          clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
             color: menuSurface,
             borderRadius: BorderRadius.circular(kDriftRadiusLg),
@@ -618,6 +620,8 @@ class _OtterDropdownMenuState<T> extends State<_OtterDropdownMenu<T>>
             separatorBuilder: (context, index) => Divider(
               height: 1,
               thickness: 1,
+              indent: 14,
+              endIndent: 14,
               color: t.primary.withValues(alpha: 0.45),
             ),
             itemBuilder: (context, index) {
@@ -634,7 +638,7 @@ class _OtterDropdownMenuState<T> extends State<_OtterDropdownMenu<T>>
                   child: DefaultTextStyle(
                     style: TextStyle(
                       color: t.onSurface,
-                      fontSize: 13,
+                      fontSize: AppFontSize.medium,
                       fontWeight: FontWeight.w500,
                     ),
                     child: IconTheme(

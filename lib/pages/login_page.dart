@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 
 import 'package:appwrite/appwrite.dart';
@@ -244,7 +245,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                     Text(
                       'Folks',
                       style: Theme.of(context).textTheme.headlineMedium
-                          ?.copyWith(fontWeight: FontWeight.bold, fontSize: 26),
+                          ?.copyWith(fontWeight: FontWeight.bold, fontSize: AppFontSize.large),
                     ),
                     const SizedBox(height: 6),
                     Text(
@@ -320,7 +321,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                                     child: Text(
                                       _formError!,
                                       style: TextStyle(
-                                        fontSize: 12.5,
+                                        fontSize: AppFontSize.small,
                                         color: Theme.of(
                                           context,
                                         ).colorScheme.onErrorContainer,
@@ -361,7 +362,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                           '還沒有帳號？',
                           style: TextStyle(
                             color: DreamyColors.textSubColor(context),
-                            fontSize: 13,
+                            fontSize: AppFontSize.medium,
                           ),
                         ),
                         GestureDetector(
@@ -382,7 +383,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                               style: TextStyle(
                                 color: DreamyColors.brand(context),
                                 fontWeight: FontWeight.bold,
-                                fontSize: 13,
+                                fontSize: AppFontSize.medium,
                               ),
                             ),
                           ),
@@ -395,7 +396,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                       icon: const Icon(Icons.network_check, size: 14),
                       label: const Text(
                         '檢查連線狀態',
-                        style: TextStyle(fontSize: 12),
+                        style: TextStyle(fontSize: AppFontSize.small),
                       ),
                       style: TextButton.styleFrom(
                         foregroundColor: DreamyColors.textSubColor(context),
@@ -418,7 +419,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                               : DreamyColors.textPrimaryColor(
                                   context,
                                 ).withValues(alpha: 0.7),
-                          fontSize: 12,
+                          fontSize: AppFontSize.small,
                         ),
                       ),
                     ],

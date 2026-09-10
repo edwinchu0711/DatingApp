@@ -1,4 +1,6 @@
+import 'package:dating_app/theme/app_typography.dart';
 import '../widgets/avatar_image_picker.dart';
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -6,6 +8,7 @@ import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../services/registration_voice_service.dart';
 import '../widgets/custom_widgets.dart';
 import 'personality_chat_page.dart';
 
@@ -35,7 +38,9 @@ const List<String> _taiwanCities = [
 ];
 
 class RegisterPage extends StatefulWidget {
-  const RegisterPage({super.key});
+  final RegistrationVoiceClient? voiceClient;
+
+  const RegisterPage({super.key, this.voiceClient});
 
   @override
   State<RegisterPage> createState() => _RegisterPageState();
@@ -49,9 +54,13 @@ class _RegisterPageState extends State<RegisterPage> {
   final _phoneController = TextEditingController();
   final _ageController = TextEditingController();
   final _interestController = TextEditingController();
+  final _passwordFocusNode = FocusNode();
 
   final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
+  late final RegistrationVoiceClient _voiceClient;
+  StreamSubscription<RegistrationVoiceEvent>? _voiceSubscription;
+  Timer? _voiceFormSyncDebounce;
 
   String? _selectedGender;
   String? _selectedRegion;
@@ -59,6 +68,357 @@ class _RegisterPageState extends State<RegisterPage> {
   Uint8List? _profileImageBytes;
   bool _isLoading = false;
   bool _obscurePassword = true;
+  bool _applyingVoicePatch = false;
+  bool _voiceWasUsed = false;
+  int _formRevision = 0;
+  RegistrationVoicePhase _voicePhase = RegistrationVoicePhase.idle;
+  String _voiceStatus = '點擊麥克風後，可以不照欄位順序說';
+  final Set<String> _voiceFilledFields = {};
+  final Map<String, dynamic> _pendingVoiceChanges = {};
+
+  bool get _voiceActive => switch (_voicePhase) {
+    RegistrationVoicePhase.connecting ||
+    RegistrationVoicePhase.listening ||
+    RegistrationVoicePhase.processing => true,
+    _ => false,
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    _voiceClient = widget.voiceClient ?? RegistrationVoiceService();
+    _voiceSubscription = _voiceClient.events.listen(_handleVoiceEvent);
+    for (final entry in <TextEditingController, String>{
+      _nameController: 'nickname',
+      _emailController: 'email',
+      _phoneController: 'phone',
+      _ageController: 'age',
+      _interestController: 'interest',
+    }.entries) {
+      entry.key.addListener(() => _noteManualEdit(entry.value));
+    }
+    _passwordFocusNode.addListener(() {
+      if (_passwordFocusNode.hasFocus && _voiceActive) {
+        unawaited(_voiceClient.stop());
+        if (mounted) {
+          setState(() => _voiceStatus = '已停止錄音；密碼請手動輸入');
+        }
+      }
+    });
+  }
+
+  Map<String, dynamic> _safeVoiceForm() => {
+    'nickname': _nameController.text.trim(),
+    'email': _emailController.text.trim(),
+    'gender': _selectedGender,
+    'phone': _phoneController.text.trim(),
+    'age': int.tryParse(_ageController.text),
+    'region': _selectedRegion,
+    'interest': _interestController.text.trim(),
+  };
+
+  void _noteManualEdit(String field) {
+    if (_applyingVoicePatch) return;
+    _formRevision++;
+    final changedPresentation =
+        _voiceFilledFields.remove(field) ||
+        _pendingVoiceChanges.remove(field) != null;
+    if (changedPresentation && mounted) setState(() {});
+    if (!_voiceActive) return;
+    _voiceFormSyncDebounce?.cancel();
+    _voiceFormSyncDebounce = Timer(const Duration(milliseconds: 250), () {
+      _voiceClient.updateForm(_safeVoiceForm(), _formRevision);
+    });
+  }
+
+  void _handleVoiceEvent(RegistrationVoiceEvent event) {
+    if (!mounted) return;
+    if (event.type == 'state') {
+      final phaseName = event.data['phase']?.toString();
+      final phase = RegistrationVoicePhase.values.where(
+        (value) => value.name == phaseName,
+      );
+      if (phase.isNotEmpty) {
+        setState(() {
+          _voicePhase = phase.first;
+          _voiceStatus = _statusForPhase(
+            phase.first,
+            event.data['message']?.toString(),
+          );
+        });
+      }
+      return;
+    }
+    if (event.type == 'form_patch') {
+      _handleVoicePatch(event);
+      return;
+    }
+    if (event.type == 'error') {
+      final message = _voiceErrorMessage(event.data['code']?.toString() ?? '');
+      setState(() => _voiceStatus = message);
+      _showSnackBar(message);
+      return;
+    }
+    if (event.type == 'closed') {
+      setState(() => _voiceStatus = '語音填寫完成，請檢查後再建立帳號');
+    }
+  }
+
+  String _statusForPhase(
+    RegistrationVoicePhase phase,
+    String? providerMessage,
+  ) {
+    return switch (phase) {
+      RegistrationVoicePhase.idle =>
+        _voiceFilledFields.isEmpty ? '點擊麥克風後，可以不照欄位順序說' : '語音填寫完成，請檢查後再建立帳號',
+      RegistrationVoicePhase.connecting => providerMessage ?? '正在連線語音服務',
+      RegistrationVoicePhase.listening => '正在聆聽，可以繼續說或直接手動修改',
+      RegistrationVoicePhase.processing => '正在整理最後的內容',
+      RegistrationVoicePhase.failed => providerMessage ?? '語音服務暫時無法使用',
+    };
+  }
+
+  String _voiceErrorMessage(String code) => switch (code) {
+    'microphone_permission_denied' => '未取得麥克風權限，仍可手動填寫',
+    'voice_local_rate_limit' || 'local_rate_limit' => '語音使用次數已達目前上限，請手動填寫',
+    'provider_unavailable' => '語音服務連線暫時中斷，請再試一次或手動填寫',
+    'connection_timeout' => '語音連線逾時，請稍後重試或手動填寫',
+    'voice_registration_unavailable' => '語音填寫目前尚未開放',
+    _ => '語音服務暫時無法使用，仍可手動填寫',
+  };
+
+  void _handleVoicePatch(RegistrationVoiceEvent event) {
+    final changes = event.changes;
+    if (event.baseRevision != _formRevision) {
+      setState(() {
+        _pendingVoiceChanges.addAll(changes);
+        _voiceStatus = '你剛剛手動修改過資料，請決定是否套用新的語音建議';
+      });
+    } else {
+      _applyVoiceChanges(changes, event.revision);
+    }
+
+    final notices = <String>[];
+    for (final rejected in event.rejected) {
+      notices.add(switch (rejected['code']) {
+        'age_out_of_range' => '年齡必須介於 18–120 歲，這次沒有填入',
+        'invalid_email' => 'Email 沒有聽清楚，請手動確認',
+        'invalid_phone' => '電話格式沒有聽清楚，請手動確認',
+        'unsupported_region' => '目前只能填寫台灣縣市',
+        _ => '有一個語音欄位無法安全填入',
+      });
+    }
+    if (event.warnings.contains('password_spoken')) {
+      notices.add('為了安全，語音不會填入密碼；請改用手動輸入');
+    }
+    if (event.warnings.contains('district_not_stored')) {
+      notices.add('目前地區欄位只保存縣市，不保存鄉鎮區');
+    }
+    if (event.warnings.contains('unsupported_language')) {
+      notices.add('這段語音無法辨識，請重新說一次或手動填寫');
+    }
+    if (notices.isNotEmpty) _showSnackBar(notices.join('\n'));
+  }
+
+  void _applyVoiceChanges(Map<String, dynamic> changes, int revision) {
+    _applyingVoicePatch = true;
+    setState(() {
+      void assign(TextEditingController controller, dynamic value) {
+        final text = value?.toString() ?? '';
+        controller.value = TextEditingValue(
+          text: text,
+          selection: TextSelection.collapsed(offset: text.length),
+        );
+      }
+
+      if (changes.containsKey('nickname')) {
+        assign(_nameController, changes['nickname']);
+      }
+      if (changes.containsKey('email')) {
+        assign(_emailController, changes['email']);
+      }
+      if (changes.containsKey('phone')) {
+        assign(_phoneController, changes['phone']);
+      }
+      if (changes.containsKey('age')) assign(_ageController, changes['age']);
+      if (changes.containsKey('interest')) {
+        assign(_interestController, changes['interest']);
+      }
+      if (changes.containsKey('gender')) {
+        _selectedGender = changes['gender']?.toString();
+      }
+      if (changes.containsKey('region')) {
+        _selectedRegion = changes['region']?.toString();
+      }
+      _voiceFilledFields.addAll(changes.keys);
+      _pendingVoiceChanges.removeWhere((key, _) => changes.containsKey(key));
+      if (changes.isNotEmpty) {
+        _formRevision = revision > _formRevision ? revision : _formRevision + 1;
+      }
+      _voiceStatus = changes.isEmpty
+          ? _voiceStatus
+          : '已更新 ${changes.length} 個欄位，仍可手動修改';
+    });
+    _applyingVoicePatch = false;
+  }
+
+  Future<void> _startVoice() async {
+    FocusScope.of(context).unfocus();
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        final colorScheme = Theme.of(dialogContext).colorScheme;
+        final textTheme = Theme.of(dialogContext).textTheme;
+        return AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+          ),
+          titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+          contentPadding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+          actionsPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+          title: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: colorScheme.primary.withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  Icons.mic_none_rounded,
+                  color: colorScheme.primary,
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  '語音快速填寫',
+                  style: textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: colorScheme.primary.withValues(alpha: 0.07),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: colorScheme.primary.withValues(alpha: 0.12),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '可以這樣說',
+                        style: textTheme.labelLarge?.copyWith(
+                          color: colorScheme.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        '「我叫小歌，25 歲，住台東縣，平常喜歡看電影和打球。」',
+                        style: textTheme.bodyMedium?.copyWith(height: 1.45),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                _VoiceDialogInfoRow(
+                  icon: Icons.edit_note_rounded,
+                  text: '暱稱、Email、性別、電話、年齡、地區與興趣都可協助填寫，可以不照欄位順序說',
+                ),
+                const SizedBox(height: 10),
+                const _VoiceDialogInfoRow(
+                  icon: Icons.schedule_rounded,
+                  text: '每次最多錄音 1 分鐘，送出前都能手動修改',
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colorScheme.errorContainer.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.lock_outline_rounded,
+                        size: 18,
+                        color: colorScheme.error,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '密碼請使用鍵盤輸入，請不要說出密碼。',
+                          style: textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onErrorContainer,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Divider(color: colorScheme.outlineVariant),
+                const SizedBox(height: 6),
+                Text(
+                  '你主動說出的內容與音訊會經由本服務後端傳送至 '
+                  'Google AI Studio；免費服務內容可能用於改善 Google 產品。',
+                  style: textTheme.bodySmall?.copyWith(
+                    fontSize: 11,
+                    height: 1.4,
+                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.78),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              key: const Key('voice_consent_accept_button'),
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('同意並開始'),
+            ),
+          ],
+        );
+      },
+    );
+    if (accepted != true || !mounted) return;
+    setState(() {
+      _voiceWasUsed = true;
+      _pendingVoiceChanges.clear();
+    });
+    await _voiceClient.start(form: _safeVoiceForm(), revision: _formRevision);
+  }
+
+  void _applyPendingVoiceChanges() {
+    if (_pendingVoiceChanges.isEmpty) return;
+    final changes = Map<String, dynamic>.from(_pendingVoiceChanges);
+    _applyVoiceChanges(changes, _formRevision + 1);
+    _voiceClient.updateForm(_safeVoiceForm(), _formRevision);
+  }
 
   Future<void> _pickImage() async {
     final pickedFile = await pickAvatarImage(context);
@@ -73,6 +433,7 @@ class _RegisterPageState extends State<RegisterPage> {
   }
 
   Future<void> _register() async {
+    if (_voiceActive) await _voiceClient.stop();
     if (!_formKey.currentState!.validate()) return;
     if (_selectedGender == null) {
       _showSnackBar('請選擇性別');
@@ -164,6 +525,222 @@ class _RegisterPageState extends State<RegisterPage> {
     ).showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Widget _buildVoiceAssistantCard(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final listening = _voicePhase == RegistrationVoicePhase.listening;
+    final busy =
+        _voicePhase == RegistrationVoicePhase.connecting ||
+        _voicePhase == RegistrationVoicePhase.processing;
+    final showSessionDetails =
+        _voiceWasUsed &&
+        (_voiceActive ||
+            _voicePhase == RegistrationVoicePhase.failed ||
+            _pendingVoiceChanges.isNotEmpty);
+
+    return GlassCard(
+      radius: 16,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  colorScheme.primary.withValues(alpha: 0.12),
+                  colorScheme.secondary.withValues(alpha: 0.06),
+                ],
+              ),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: colorScheme.primary.withValues(alpha: 0.15),
+              ),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: colorScheme.surface.withValues(alpha: 0.85),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: colorScheme.primary.withValues(alpha: 0.16),
+                    ),
+                  ),
+                  child: Icon(
+                    listening
+                        ? Icons.graphic_eq_rounded
+                        : Icons.mic_none_rounded,
+                    size: 18,
+                    color: colorScheme.primary,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '語音快速填寫',
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13.5,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '說出基本資料，系統會協助填入表單',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                          fontSize: 11.5,
+                          height: 1.25,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (showSessionDetails) ...[
+            const SizedBox(height: 8),
+            AnimatedContainer(
+              key: const Key('voice_status_panel'),
+              duration: const Duration(milliseconds: 180),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              decoration: BoxDecoration(
+                color: listening
+                    ? colorScheme.primary.withValues(alpha: 0.10)
+                    : colorScheme.surface.withValues(alpha: 0.35),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: [
+                  if (busy)
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else
+                    Icon(
+                      listening
+                          ? Icons.hearing_rounded
+                          : Icons.info_outline_rounded,
+                      size: 15,
+                      color: colorScheme.primary,
+                    ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      _voiceStatus,
+                      style: Theme.of(
+                        context,
+                      ).textTheme.bodySmall?.copyWith(fontSize: 11),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (_pendingVoiceChanges.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Container(
+              key: const Key('voice_pending_suggestion'),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              decoration: BoxDecoration(
+                color: colorScheme.tertiaryContainer.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    '你剛剛手動修改過欄位，是否套用新的語音建議？',
+                    style: TextStyle(
+                      fontSize: AppFontSize.small,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      TextButton(
+                        key: const Key('voice_apply_suggestion_button'),
+                        onPressed: _applyPendingVoiceChanges,
+                        child: const Text('套用建議'),
+                      ),
+                      TextButton(
+                        onPressed: () => setState(_pendingVoiceChanges.clear),
+                        child: const Text('忽略'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Center(
+            child: GlowButton(
+              key: const Key('registration_voice_button'),
+              height: 32,
+              radius: 10,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              outlined: listening,
+              icon: listening ? Icons.stop_rounded : Icons.mic_rounded,
+              onPressed: busy
+                  ? null
+                  : listening
+                  ? () => unawaited(_voiceClient.stop())
+                  : _startVoice,
+              child: Text(
+                listening
+                    ? '停止並整理資料'
+                    : _voiceWasUsed
+                    ? '再次使用語音'
+                    : '查看說明並開始',
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVoiceUsageSummary(BuildContext context) {
+    if (!_voiceWasUsed) return const SizedBox.shrink();
+    final count = _voiceFilledFields.length;
+    final colorScheme = Theme.of(context).colorScheme;
+    return Container(
+      key: const Key('voice_usage_summary'),
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      decoration: BoxDecoration(
+        color: colorScheme.primary.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(
+        count == 0
+            ? '已使用語音協助填寫，送出前請確認所有資料。'
+            : '語音已協助填入 $count 個欄位，送出前請確認；仍可手動修改。',
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+          color: colorScheme.primary,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -200,7 +777,7 @@ class _RegisterPageState extends State<RegisterPage> {
                         style: Theme.of(context).textTheme.headlineMedium
                             ?.copyWith(
                               fontWeight: FontWeight.bold,
-                              fontSize: 22,
+                              fontSize: AppFontSize.large,
                             ),
                       ),
                     ],
@@ -245,7 +822,9 @@ class _RegisterPageState extends State<RegisterPage> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 10),
+                  _buildVoiceAssistantCard(context),
+                  const SizedBox(height: 10),
                   GlassCard(
                     radius: 20,
                     padding: const EdgeInsets.all(14),
@@ -260,6 +839,7 @@ class _RegisterPageState extends State<RegisterPage> {
                         ),
                         const SizedBox(height: 10),
                         AnimatedInputField(
+                          key: const Key('email_field'),
                           controller: _emailController,
                           label: 'Email',
                           prefixIcon: Icons.alternate_email,
@@ -272,7 +852,9 @@ class _RegisterPageState extends State<RegisterPage> {
                         ),
                         const SizedBox(height: 10),
                         AnimatedInputField(
+                          key: const Key('password_field'),
                           controller: _passwordController,
+                          focusNode: _passwordFocusNode,
                           label: '密碼',
                           prefixIcon: Icons.lock_outline,
                           suffixIcon: _obscurePassword
@@ -288,10 +870,24 @@ class _RegisterPageState extends State<RegisterPage> {
                             return null;
                           },
                         ),
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4, left: 4),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              '為了安全，密碼只能手動輸入',
+                              style: TextStyle(
+                                fontSize: AppFontSize.small,
+                                color: Theme.of(context).colorScheme.error,
+                              ),
+                            ),
+                          ),
+                        ),
                         const SizedBox(height: 10),
                         _buildGenderDropdown(),
                         const SizedBox(height: 10),
                         AnimatedInputField(
+                          key: const Key('phone_field'),
                           controller: _phoneController,
                           label: '電話',
                           prefixIcon: Icons.phone_outlined,
@@ -326,6 +922,7 @@ class _RegisterPageState extends State<RegisterPage> {
                           validator: (v) =>
                               v?.trim().isEmpty ?? true ? '請分享一項平常喜歡做的事' : null,
                         ),
+                        _buildVoiceUsageSummary(context),
                         const SizedBox(height: 14),
                         GlowButton(
                           key: const Key('register_button'),
@@ -368,7 +965,10 @@ class _RegisterPageState extends State<RegisterPage> {
         DropdownMenuItem(value: 'male', child: Text('男')),
         DropdownMenuItem(value: 'female', child: Text('女')),
       ],
-      onChanged: (v) => setState(() => _selectedGender = v),
+      onChanged: (v) {
+        setState(() => _selectedGender = v);
+        _noteManualEdit('gender');
+      },
     );
   }
 
@@ -382,12 +982,19 @@ class _RegisterPageState extends State<RegisterPage> {
       items: _taiwanCities
           .map((v) => DropdownMenuItem(value: v, child: Text(v)))
           .toList(),
-      onChanged: (v) => setState(() => _selectedRegion = v),
+      onChanged: (v) {
+        setState(() => _selectedRegion = v);
+        _noteManualEdit('region');
+      },
     );
   }
 
   @override
   void dispose() {
+    _voiceFormSyncDebounce?.cancel();
+    unawaited(_voiceSubscription?.cancel());
+    unawaited(_voiceClient.dispose());
+    _passwordFocusNode.dispose();
     _emailController.dispose();
     _passwordController.dispose();
     _nameController.dispose();
@@ -396,5 +1003,30 @@ class _RegisterPageState extends State<RegisterPage> {
     _interestController.dispose();
     _matchmakingService.dispose();
     super.dispose();
+  }
+}
+
+class _VoiceDialogInfoRow extends StatelessWidget {
+  final IconData icon;
+  final String text;
+
+  const _VoiceDialogInfoRow({required this.icon, required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 19, color: colorScheme.primary),
+        const SizedBox(width: 9),
+        Expanded(
+          child: Text(
+            text,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(height: 1.4),
+          ),
+        ),
+      ],
+    );
   }
 }

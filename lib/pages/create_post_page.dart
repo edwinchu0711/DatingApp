@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import '../widgets/cached_app_image.dart';
 import '../widgets/chat_image_picker_sheet.dart';
 import 'dart:io';
@@ -261,7 +262,7 @@ class _CreatePostPageState extends State<CreatePostPage>
               _isEditing ? '編輯貼文' : '發布新動態',
               style: TextStyle(
                 color: Colors.white,
-                fontSize: 20,
+                fontSize: AppFontSize.large,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 0.8,
               ),
@@ -319,7 +320,7 @@ class _CreatePostPageState extends State<CreatePostPage>
                     color: canPublish
                         ? DreamyColors.brandForeground(context)
                         : DreamyColors.textSubColor(context),
-                    fontSize: 14,
+                    fontSize: AppFontSize.medium,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -405,7 +406,7 @@ class _CreatePostPageState extends State<CreatePostPage>
                               _isEditing ? '正在儲存貼文...' : '正在發布貼文...',
                               style: TextStyle(
                                 color: DreamyColors.textPrimaryColor(context),
-                                fontSize: 16,
+                                fontSize: AppFontSize.medium,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
@@ -416,7 +417,7 @@ class _CreatePostPageState extends State<CreatePostPage>
                                   : '已處理 $_uploaded / $_total 張相片',
                               style: TextStyle(
                                 color: DreamyColors.textSubColor(context),
-                                fontSize: 12.5,
+                                fontSize: AppFontSize.small,
                               ),
                             ),
                           ],
@@ -455,7 +456,7 @@ class _CreatePostPageState extends State<CreatePostPage>
                           _isEditing ? '儲存未完成' : '發布未完成',
                           style: TextStyle(
                             color: DreamyColors.textPrimaryColor(context),
-                            fontSize: 16,
+                            fontSize: AppFontSize.medium,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
@@ -467,7 +468,7 @@ class _CreatePostPageState extends State<CreatePostPage>
                     errorMessage,
                     style: TextStyle(
                       color: DreamyColors.textSubColor(context),
-                      fontSize: 13,
+                      fontSize: AppFontSize.medium,
                     ),
                   ),
                   const SizedBox(height: 20),
@@ -480,7 +481,7 @@ class _CreatePostPageState extends State<CreatePostPage>
                           _isEditing ? '返回編輯' : '取消發布',
                           style: TextStyle(
                             color: DreamyColors.textSubColor(context),
-                            fontSize: 13.5,
+                            fontSize: AppFontSize.medium,
                           ),
                         ),
                       ),
@@ -504,7 +505,7 @@ class _CreatePostPageState extends State<CreatePostPage>
                         child: Text(
                           _isEditing ? '重試儲存' : '重試上傳',
                           style: TextStyle(
-                            fontSize: 13.5,
+                            fontSize: AppFontSize.medium,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -566,7 +567,7 @@ class _CreatePostPageState extends State<CreatePostPage>
                 widget.userName,
                 style: TextStyle(
                   color: DreamyColors.textPrimaryColor(context),
-                  fontSize: 16,
+                  fontSize: AppFontSize.medium,
                   fontWeight: FontWeight.w700,
                 ),
               ),
@@ -597,7 +598,7 @@ class _CreatePostPageState extends State<CreatePostPage>
               maxLines: 5,
               minLines: 3,
               hint: '寫下這一刻的想法，或是這些照片背後的故事...',
-              fontSize: 15,
+              fontSize: AppFontSize.medium,
               counterText: '',
             ),
             const SizedBox(height: 6),
@@ -611,7 +612,7 @@ class _CreatePostPageState extends State<CreatePostPage>
                       : DreamyColors.textSubColor(
                           context,
                         ).withValues(alpha: 0.5),
-                  fontSize: 11.5,
+                  fontSize: AppFontSize.small,
                   fontWeight: FontWeight.w500,
                 ),
               ),
@@ -662,7 +663,7 @@ class _CreatePostPageState extends State<CreatePostPage>
             textAlign: TextAlign.center,
             style: TextStyle(
               color: DreamyColors.textPrimaryColor(context),
-              fontSize: 16,
+              fontSize: AppFontSize.medium,
               fontWeight: FontWeight.w700,
             ),
           ),
@@ -672,7 +673,7 @@ class _CreatePostPageState extends State<CreatePostPage>
             textAlign: TextAlign.center,
             style: TextStyle(
               color: DreamyColors.textSubColor(context),
-              fontSize: 12.5,
+              fontSize: AppFontSize.small,
               height: 1.4,
             ),
           ),
@@ -712,7 +713,7 @@ class _CreatePostPageState extends State<CreatePostPage>
                     '相片預覽',
                     style: TextStyle(
                       color: DreamyColors.textPrimaryColor(context),
-                      fontSize: 15,
+                      fontSize: AppFontSize.medium,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -732,7 +733,7 @@ class _CreatePostPageState extends State<CreatePostPage>
                       '${_media.length} / $_maxImages',
                       style: TextStyle(
                         color: DreamyColors.brand(context),
-                        fontSize: 12,
+                        fontSize: AppFontSize.small,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -822,7 +823,7 @@ class _CreatePostPageState extends State<CreatePostPage>
                 '${index + 1}',
                 style: const TextStyle(
                   color: Colors.white,
-                  fontSize: 11,
+                  fontSize: AppFontSize.small,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -903,7 +904,7 @@ class _CreatePostPageState extends State<CreatePostPage>
               '新增相片',
               style: TextStyle(
                 color: DreamyColors.brand(context),
-                fontSize: 12,
+                fontSize: AppFontSize.small,
                 fontWeight: FontWeight.w600,
               ),
             ),

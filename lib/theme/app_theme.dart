@@ -1,9 +1,11 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'ethereal_drift_tokens.dart';
+import '../navigation/app_page_route.dart';
 
 enum ThemeType { dark, light, nightBlue, retroAyue, etherealDrift }
 
@@ -404,7 +406,7 @@ class AppTheme {
       return base.apply(fontFamily: isRetro ? 'monospace' : null);
     }
 
-    return ThemeData(
+    final theme = ThemeData(
       fontFamilyFallback: const ['NotoSansTC'],
       useMaterial3: true,
       fontFamily: isDrift
@@ -416,9 +418,8 @@ class AppTheme {
       scaffoldBackgroundColor: config.background,
       pageTransitionsTheme: PageTransitionsTheme(
         builders: {
-          TargetPlatform.android: PredictiveBackPageTransitionsBuilder(
-            fallbackColor: config.background,
-          ),
+          for (final platform in TargetPlatform.values)
+            platform: const AppPageTransitionsBuilder(),
         },
       ),
       colorScheme: scheme,
@@ -437,7 +438,7 @@ class AppTheme {
         ),
         titleTextStyle: applyFont(
           TextStyle(
-            fontSize: 18,
+            fontSize: AppFontSize.large,
             fontWeight: FontWeight.w700,
             color: config.textPrimary,
             letterSpacing: 0,
@@ -465,7 +466,7 @@ class AppTheme {
                   : 14,
             ),
           ),
-          textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+          textStyle: const TextStyle(fontSize: AppFontSize.medium, fontWeight: FontWeight.w500),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
@@ -680,9 +681,12 @@ class AppTheme {
         ),
       ),
       textTheme: TextTheme(
+        displayLarge: applyFont(TextStyle(fontSize: AppFontSize.large, color: config.textPrimary)),
+        displayMedium: applyFont(TextStyle(fontSize: AppFontSize.large, color: config.textPrimary)),
+        displaySmall: applyFont(TextStyle(fontSize: AppFontSize.large, color: config.textPrimary)),
         headlineLarge: applyFont(
           TextStyle(
-            fontSize: isDrift ? 36 : 32,
+            fontSize: AppFontSize.large,
             fontWeight: FontWeight.w800,
             color: config.textPrimary,
             height: 1.12,
@@ -691,7 +695,7 @@ class AppTheme {
         ),
         headlineMedium: applyFont(
           TextStyle(
-            fontSize: isDrift ? 24 : 28,
+            fontSize: AppFontSize.large,
             fontWeight: isDrift ? FontWeight.w600 : FontWeight.w800,
             color: config.textPrimary,
             height: 1.18,
@@ -700,7 +704,7 @@ class AppTheme {
         ),
         headlineSmall: applyFont(
           TextStyle(
-            fontSize: 24,
+            fontSize: AppFontSize.large,
             fontWeight: FontWeight.w800,
             color: config.textPrimary,
             height: 1.18,
@@ -708,7 +712,7 @@ class AppTheme {
         ),
         titleLarge: applyFont(
           TextStyle(
-            fontSize: 20,
+            fontSize: AppFontSize.large,
             fontWeight: FontWeight.w700,
             color: config.textPrimary,
             height: 1.25,
@@ -716,7 +720,7 @@ class AppTheme {
         ),
         titleMedium: applyFont(
           TextStyle(
-            fontSize: 17,
+            fontSize: AppFontSize.medium,
             fontWeight: FontWeight.w700,
             color: config.textPrimary,
             height: 1.3,
@@ -724,7 +728,7 @@ class AppTheme {
         ),
         titleSmall: applyFont(
           TextStyle(
-            fontSize: 15,
+            fontSize: AppFontSize.medium,
             fontWeight: FontWeight.w700,
             color: config.textSecondary,
             height: 1.35,
@@ -732,7 +736,7 @@ class AppTheme {
         ),
         bodyLarge: applyFont(
           TextStyle(
-            fontSize: isDrift ? 18 : 16,
+            fontSize: AppFontSize.large,
             fontWeight: FontWeight.w400,
             color: config.textSecondary,
             height: isDrift ? 1.55 : 1.55,
@@ -740,7 +744,7 @@ class AppTheme {
         ),
         bodyMedium: applyFont(
           TextStyle(
-            fontSize: isDrift ? 16 : 14,
+            fontSize: AppFontSize.medium,
             fontWeight: FontWeight.w400,
             color: config.textSecondary,
             height: isDrift ? 1.5 : 1.5,
@@ -748,7 +752,7 @@ class AppTheme {
         ),
         bodySmall: applyFont(
           TextStyle(
-            fontSize: 12,
+            fontSize: AppFontSize.small,
             fontWeight: FontWeight.w400,
             color: config.textMuted,
             height: 1.4,
@@ -756,12 +760,14 @@ class AppTheme {
         ),
         labelLarge: applyFont(
           TextStyle(
-            fontSize: isDrift ? 12 : 14,
+            fontSize: AppFontSize.medium,
             fontWeight: isDrift ? FontWeight.w700 : FontWeight.w500,
             color: config.textPrimary,
             letterSpacing: isDrift ? 0.05 : 0,
           ),
         ),
+        labelMedium: applyFont(TextStyle(fontSize: AppFontSize.small, color: config.textSecondary)),
+        labelSmall: applyFont(TextStyle(fontSize: AppFontSize.small, color: config.textMuted)),
       ),
       iconTheme: IconThemeData(color: config.textSecondary),
       dividerTheme: DividerThemeData(
@@ -773,6 +779,14 @@ class AppTheme {
             ? config.surfaceVariant.withValues(alpha: 0.5)
             : config.textPrimary.withValues(alpha: 0.10),
         thickness: 1,
+      ),
+    );
+    // Material's generated primaryTextTheme otherwise reintroduces its default
+    // 14/20/24/57 sizes on primary-colored surfaces.
+    return theme.copyWith(
+      primaryTextTheme: theme.textTheme.apply(
+        bodyColor: scheme.onPrimary,
+        displayColor: scheme.onPrimary,
       ),
     );
   }

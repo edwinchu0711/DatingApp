@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 
 import '../widgets/cached_app_image.dart';
@@ -74,6 +75,7 @@ class _SettingsPageState extends State<SettingsPage> {
       DeviceLocationService.instance;
 
   bool _isLoading = true;
+  bool _isLoggingOut = false;
   bool _isSavingCare = false;
   bool _isSavingNotifications = false;
   Map<String, dynamic>? _userData;
@@ -223,14 +225,46 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _logout() async {
-    await _pushService.unregisterCurrentUser();
-    await _authService.logout();
-    if (mounted) {
-      Navigator.pushAndRemoveUntil(
-        context,
-        MaterialPageRoute(builder: (context) => const LoginPage()),
-        (route) => false,
-      );
+    if (_isLoggingOut) return;
+    setState(() => _isLoggingOut = true);
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final progress = DialogRoute<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Row(
+            children: [
+              SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              SizedBox(width: 16),
+              Text('正在登出…'),
+            ],
+          ),
+        ),
+      ),
+    );
+    unawaited(navigator.push(progress));
+    try {
+      // Start while the old account is still available to push cleanup.
+      final pushCleanup = _pushService
+          .unregisterCurrentUser()
+          .timeout(const Duration(seconds: 3))
+          .catchError((Object _) {});
+      await _authService.logout(beforeRemote: pushCleanup);
+    } finally {
+      if (progress.isActive) navigator.removeRoute(progress);
+      if (mounted) {
+        setState(() => _isLoggingOut = false);
+        navigator.pushAndRemoveUntil(
+          AppPageRoute(builder: (_) => const LoginPage()),
+          (route) => false,
+        );
+      }
     }
   }
 
@@ -503,47 +537,6 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
           ),
-          // Top floating header.
-          Positioned(
-            top: topPadding + 11,
-            left: kDriftContainerPaddingMobile,
-            right: kDriftContainerPaddingMobile,
-            child: Center(
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: DreamyColors.isLight(context)
-                      ? Colors.white.withValues(alpha: 0.35)
-                      : DreamyColors.surface2(context).withValues(alpha: 0.4),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.4),
-                    width: 1,
-                  ),
-                ),
-                child: ShaderMask(
-                  shaderCallback: (bounds) => LinearGradient(
-                    colors: [
-                      DreamyColors.brand(context),
-                      DreamyColors.tertiary(context),
-                    ],
-                  ).createShader(bounds),
-                  child: const Text(
-                    '個人頁面',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.5,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
           // Floating name + region.
           Positioned(
             left: kDriftContainerPaddingMobile,
@@ -556,7 +549,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   name,
                   style: TextStyle(
                     color: DreamyColors.textPrimaryColor(context),
-                    fontSize: 20,
+                    fontSize: AppFontSize.large,
                     fontWeight: FontWeight.w700,
                     letterSpacing: -0.02,
                   ),
@@ -574,7 +567,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       region,
                       style: TextStyle(
                         color: DreamyColors.textSubColor(context),
-                        fontSize: 13,
+                        fontSize: AppFontSize.medium,
                       ),
                     ),
                   ],
@@ -635,7 +628,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'About Me',
           style: TextStyle(
             color: kDriftPrimary,
-            fontSize: 18,
+            fontSize: AppFontSize.large,
             fontWeight: FontWeight.w600,
             letterSpacing: -0.01,
           ),
@@ -647,7 +640,7 @@ class _SettingsPageState extends State<SettingsPage> {
               : '再寫一點只有懂你的人才會懂的事。',
           style: TextStyle(
             color: DreamyColors.textPrimaryColor(context),
-            fontSize: 15,
+            fontSize: AppFontSize.medium,
             height: 1.55,
           ),
         ),
@@ -688,7 +681,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 '動態貼文',
                 style: TextStyle(
                   color: kDriftPrimary,
-                  fontSize: 18,
+                  fontSize: AppFontSize.large,
                   fontWeight: FontWeight.w600,
                   letterSpacing: -0.01,
                 ),
@@ -1095,7 +1088,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 '登出',
                 style: TextStyle(
                   color: Color(0xFFFF9BAE),
-                  fontSize: 15,
+                  fontSize: AppFontSize.medium,
                   fontWeight: FontWeight.w600,
                   letterSpacing: 0.5,
                 ),
@@ -1452,7 +1445,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
         Text(
           '所在地（僅用於附近資訊查詢）',
           style: Theme.of(context).textTheme.titleSmall?.copyWith(
-            fontSize: 13.5,
+            fontSize: AppFontSize.medium,
             fontWeight: FontWeight.w700,
           ),
         ),
@@ -1462,7 +1455,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
               ? '顯示到道路、不包含門牌；精確座標只用於當次附近查詢。'
               : '只儲存城市與行政區，不需要填寫詳細地址。',
           style: TextStyle(
-            fontSize: 12.5,
+            fontSize: AppFontSize.small,
             color: DreamyColors.textSubColor(context),
             height: 1.4,
           ),
@@ -1507,7 +1500,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
             '定位開啟時不會覆寫你原本手動設定的所在地。',
             style: TextStyle(
               color: DreamyColors.textSubColor(context),
-              fontSize: 12,
+              fontSize: AppFontSize.small,
             ),
           ),
         ] else if (_isLoadingLocation)
@@ -1791,7 +1784,7 @@ class DriftSettingsPage extends StatelessWidget {
         '設定',
         style: TextStyle(
           color: Colors.white,
-          fontSize: 22,
+          fontSize: AppFontSize.large,
           fontWeight: FontWeight.w700,
           letterSpacing: 1,
         ),
@@ -1838,7 +1831,7 @@ class DriftSettingsPage extends StatelessWidget {
                 '登出',
                 style: TextStyle(
                   color: subtleErrorText,
-                  fontSize: 14,
+                  fontSize: AppFontSize.medium,
                   fontWeight: FontWeight.w600,
                   letterSpacing: 0.3,
                 ),
@@ -2090,7 +2083,7 @@ class DriftSettingsPage extends StatelessWidget {
                     title,
                     style: TextStyle(
                       color: DreamyColors.textPrimaryColor(context),
-                      fontSize: 13.5,
+                      fontSize: AppFontSize.medium,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -2099,7 +2092,7 @@ class DriftSettingsPage extends StatelessWidget {
                     subtitle,
                     style: TextStyle(
                       color: DreamyColors.textSubColor(context),
-                      fontSize: 11.5,
+                      fontSize: AppFontSize.small,
                     ),
                   ),
                 ],

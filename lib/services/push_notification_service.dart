@@ -433,8 +433,17 @@ class PushNotificationService extends ChangeNotifier
 
   Future<void> unregisterCurrentUser() async {
     if (!isSupported) return;
+    final ownerEpoch = AppSession.instance.epoch;
     final user = await _authService.getCurrentUser();
     if (user == null) return;
+    bool ownsCleanup() {
+      final session = AppSession.instance;
+      return (session.epoch == ownerEpoch && session.userId == user.$id) ||
+          (session.epoch == ownerEpoch + 1 &&
+              session.userId == null &&
+              session.explicitlySignedOut);
+    }
+
     final prefs = await SharedPreferences.getInstance();
     final targetKey = '$_targetIdPrefPrefix:${user.$id}';
     final targetId = prefs.getString(targetKey);
@@ -447,6 +456,9 @@ class PushNotificationService extends ChangeNotifier
         debugPrint('Appwrite push target cleanup failed: $e');
       }
     }
+    // Local logout may already have completed while the remote target call
+    // was pending. Never delete a token belonging to a new login.
+    if (!ownsCleanup()) return;
     try {
       if (kIsWeb) {
         await deleteWebPushToken();
@@ -456,6 +468,7 @@ class PushNotificationService extends ChangeNotifier
     } catch (e) {
       debugPrint('FCM token cleanup failed: $e');
     }
+    if (!ownsCleanup()) return;
     await prefs.remove(targetKey);
     _setHealth(
       const PushHealth(PushHealthStatus.permissionRequired, '已移除此裝置通知'),

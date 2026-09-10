@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:dating_app/theme/app_typography.dart';
 
 import 'package:dating_app/services/chat_service.dart';
 import 'package:dating_app/widgets/intervention_widgets.dart';
@@ -230,7 +231,7 @@ void main() {
       }
       final detailField = tester.widget<TextField>(find.byType(TextField));
       expect(detailField.maxLength, 2000);
-      expect(detailField.style?.fontSize, 13);
+      expect(detailField.style?.fontSize, AppFontSize.medium);
 
       var submit = tester.widget<FilledButton>(
         find.widgetWithText(FilledButton, '送出檢舉'),

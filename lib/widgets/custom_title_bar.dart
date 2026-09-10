@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -25,7 +26,7 @@ class CustomTitleBar extends StatelessWidget {
               title,
               style: TextStyle(
                 color: titleColor,
-                fontSize: 12,
+                fontSize: AppFontSize.small,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 0.4,
               ),

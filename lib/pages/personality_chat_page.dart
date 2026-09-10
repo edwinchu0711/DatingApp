@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import '../services/cache/app_cache.dart';
 import '../widgets/chat_composer_input.dart';
 import '../services/app_session.dart';
@@ -406,11 +407,11 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
         return AlertDialog(
           title: const Text(
             '你的第一版個性分析完成了',
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+            style: TextStyle(fontSize: AppFontSize.medium, fontWeight: FontWeight.bold),
           ),
           content: const Text(
             'AI 已經抓到你的基本偏好。你可以繼續聊深一點，或先回到配對頁看看。',
-            style: TextStyle(fontSize: 14, height: 1.4),
+            style: TextStyle(fontSize: AppFontSize.medium, height: 1.4),
           ),
           actions: [
             TextButton(
@@ -555,7 +556,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
                         '像懂你的朋友，不像問卷',
                         style: TextStyle(
                           color: DreamyColors.textSubColor(context),
-                          fontSize: 12,
+                          fontSize: AppFontSize.small,
                         ),
                       ),
                     ],
@@ -742,7 +743,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
                             _messages.isNotEmpty,
                         onSubmitted: (_) => _sendCurrentMessage(),
                         hint: '慢慢說，我在聽...',
-                        fontSize: isDrift ? 15 : 16,
+                        fontSize: AppFontSize.medium,
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -882,7 +883,7 @@ class _AnimatedBubble extends StatelessWidget {
                   color: isMe
                       ? DreamyColors.userBubbleText(context)
                       : DreamyColors.aiBubbleText(context),
-                  fontSize: isDrift ? 15 : 16,
+                  fontSize: AppFontSize.medium,
                   height: isDrift ? 1.4 : 1.5,
                 ),
               ),

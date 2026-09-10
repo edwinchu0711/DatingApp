@@ -1,3 +1,5 @@
+import '../navigation/app_page_route.dart';
+import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 import 'package:appwrite/models.dart' as models;
 import '../services/profile_cache_repository.dart';
@@ -402,7 +404,7 @@ class ChatListPageState extends State<ChatListPage> {
                               '還沒有開始深夜對話',
                               style: TextStyle(
                                 color: DreamyColors.textPrimaryColor(context),
-                                fontSize: 20,
+                                fontSize: AppFontSize.large,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
@@ -411,7 +413,7 @@ class ChatListPageState extends State<ChatListPage> {
                               '當有人和你的頻率對上，聊天室會在這裡亮起來。',
                               style: TextStyle(
                                 color: DreamyColors.textSubColor(context),
-                                fontSize: 16,
+                                fontSize: AppFontSize.medium,
                               ),
                               textAlign: TextAlign.center,
                             ),
@@ -450,7 +452,7 @@ class ChatListPageState extends State<ChatListPage> {
                                     '最近配對',
                                     style: TextStyle(
                                       color: DreamyColors.textSubColor(context),
-                                      fontSize: 12,
+                                      fontSize: AppFontSize.small,
                                       fontWeight: FontWeight.w700,
                                       letterSpacing: 0.05,
                                     ),
@@ -552,7 +554,7 @@ class ChatListPageState extends State<ChatListPage> {
                   '聊天',
                   style: TextStyle(
                     color: Colors.white,
-                    fontSize: 22,
+                    fontSize: AppFontSize.large,
                     fontWeight: FontWeight.w800,
                     letterSpacing: 1.5,
                   ),
@@ -650,7 +652,7 @@ class ChatListPageState extends State<ChatListPage> {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: DreamyColors.textPrimaryColor(context),
-                  fontSize: 11,
+                  fontSize: AppFontSize.small,
                   fontWeight: FontWeight.w700,
                   letterSpacing: 0.05,
                 ),
@@ -666,7 +668,7 @@ class ChatListPageState extends State<ChatListPage> {
   /// widest name's width, clamped to [56, 80]. Over-long names ellipsize.
   double get _matchTileWidth {
     const nameStyle = TextStyle(
-      fontSize: 11,
+      fontSize: AppFontSize.small,
       fontWeight: FontWeight.w700,
       letterSpacing: 0.05,
     );
@@ -730,7 +732,7 @@ class ChatListPageState extends State<ChatListPage> {
                         contact.name,
                         style: TextStyle(
                           color: DreamyColors.textPrimaryColor(context),
-                          fontSize: 14,
+                          fontSize: AppFontSize.medium,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -740,7 +742,7 @@ class ChatListPageState extends State<ChatListPage> {
                           color: contact.unread
                               ? DreamyColors.brand(context)
                               : DreamyColors.textSubColor(context),
-                          fontSize: 11,
+                          fontSize: AppFontSize.small,
                           fontWeight: FontWeight.w700,
                           letterSpacing: 0.05,
                         ),
@@ -756,7 +758,7 @@ class ChatListPageState extends State<ChatListPage> {
                       color: contact.unread
                           ? DreamyColors.textPrimaryColor(context)
                           : DreamyColors.textSubColor(context),
-                      fontSize: 13,
+                      fontSize: AppFontSize.medium,
                       fontWeight: contact.unread
                           ? FontWeight.w600
                           : FontWeight.w400,
@@ -800,19 +802,7 @@ class ChatListPageState extends State<ChatListPage> {
   }
 
   Route<T> _dreamRoute<T>(Widget page) {
-    return PageRouteBuilder<T>(
-      pageBuilder: (context, animation, secondaryAnimation) => page,
-      transitionsBuilder: (context, animation, secondaryAnimation, child) {
-        final offset = Tween(
-          begin: const Offset(1, 0),
-          end: Offset.zero,
-        ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation);
-        return FadeTransition(
-          opacity: animation,
-          child: SlideTransition(position: offset, child: child),
-        );
-      },
-    );
+    return AppPageRoute<T>(builder: (_) => page);
   }
 
   Widget _buildAvatar(String? photoId) {

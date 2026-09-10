@@ -27,8 +27,8 @@ class AuthService {
   static final ProfileCacheRepository _profileCache = ProfileCacheRepository();
   static Stream<ProfileUpdate> get profileUpdates => _profileCache.updates;
 
-  AuthService() {
-    _account = Account(_client);
+  AuthService({Account? account}) {
+    _account = account ?? Account(_client);
     _databases = Databases(_client);
     _storage = Storage(_client);
   }
@@ -52,8 +52,10 @@ class AuthService {
   }
 
   static bool _loggingOut = false;
+  static Future<void>? _logoutInFlight;
   static Future<models.User?>? _refreshing;
-  Future<models.User?> refreshCurrentUser() => _loggingOut
+  Future<models.User?> refreshCurrentUser() =>
+      _loggingOut || AppSession.instance.explicitlySignedOut
       ? Future.value(null)
       : _refreshing ??= _refreshCurrentUser().whenComplete(
           () => _refreshing = null,
@@ -95,11 +97,14 @@ class AuthService {
 
   // Email/Password Login
   Future<models.Session> login(String email, String password) async {
-    if (useMock) return MockAuthService.login(email, password);
-    return await _account.createEmailPasswordSession(
-      email: email,
-      password: password,
-    );
+    final session = useMock
+        ? await MockAuthService.login(email, password)
+        : await _account.createEmailPasswordSession(
+            email: email,
+            password: password,
+          );
+    AppSession.instance.explicitlySignedOut = false;
+    return session;
   }
 
   // Email/Password Registration
@@ -119,7 +124,11 @@ class AuthService {
 
   // Google OAuth2 Sign In
   Future<void> signInWithGoogle() async {
-    if (useMock) return MockAuthService.signInWithGoogle();
+    if (useMock) {
+      await MockAuthService.signInWithGoogle();
+      AppSession.instance.explicitlySignedOut = false;
+      return;
+    }
     try {
       final callbackUrl = kIsWeb ? Uri.base.toString() : null;
       await _account.createOAuth2Session(
@@ -127,6 +136,7 @@ class AuthService {
         success: callbackUrl,
         failure: callbackUrl,
       );
+      AppSession.instance.explicitlySignedOut = false;
       debugPrint('✅ Appwrite session 建立成功');
     } catch (e) {
       debugPrint('❌ OAuth 錯誤: $e');
@@ -135,29 +145,50 @@ class AuthService {
   }
 
   // Logout
-  Future<void> logout() async {
-    if (useMock) return MockAuthService.logout();
+  Future<void> logout({Future<void>? beforeRemote}) => _logoutInFlight ??=
+      _performLogout(beforeRemote).whenComplete(() => _logoutInFlight = null);
+
+  Future<void> _performLogout(Future<void>? beforeRemote) async {
     _loggingOut = true;
-    await _clearAccountCache();
+    final clearing = _clearAccountCache().catchError((Object _) {});
     try {
-      await _account.deleteSession(sessionId: 'current');
+      // Push-target removal still needs the old authenticated session.
+      if (beforeRemote != null) {
+        await beforeRemote
+            .timeout(const Duration(seconds: 3), onTimeout: () {})
+            .catchError((Object _) {});
+      }
+      if (useMock) {
+        await MockAuthService.logout();
+      } else {
+        await _account
+            .deleteSession(sessionId: 'current')
+            .timeout(const Duration(seconds: 4));
+      }
     } catch (e) {
       // Ignore if no session exists
     } finally {
+      await clearing.timeout(const Duration(seconds: 1), onTimeout: () {});
       _loggingOut = false;
-      _profileCache.clear();
+      if (AppSession.instance.userId == null) _profileCache.clear();
     }
   }
 
   Future<void> _clearAccountCache() async {
     final userId = AppSession.instance.userId;
     // Revoke synchronously before any asynchronous cleanup or remote logout.
-    await AppSession.instance.signOut();
+    final clearing = AppSession.instance.signOut();
+    final signedOutEpoch = AppSession.instance.epoch;
     _profileCache.clear();
     ImageCacheRepository.instance.clearMemory();
+    await clearing;
     try {
       final prefs = await SharedPreferences.getInstance();
       for (final key in prefs.getKeys()) {
+        if (signedOutEpoch != AppSession.instance.epoch ||
+            AppSession.instance.userId != null) {
+          return;
+        }
         if ((userId != null &&
                 (key.contains(userId) &&
                     (key.startsWith('ai_rooms_cache_') ||

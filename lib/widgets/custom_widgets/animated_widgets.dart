@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -113,7 +114,7 @@ class _TypingIndicatorState extends State<TypingIndicator>
               color: textSubColor.withValues(
                 alpha: DreamyColors.isLight(context) ? 0.7 : 0.85,
               ),
-              fontSize: 13,
+              fontSize: AppFontSize.medium,
               fontWeight: FontWeight.w500,
               letterSpacing: 0.5,
             ),
@@ -374,7 +375,7 @@ class _AppLoadingIndicatorState extends State<AppLoadingIndicator> {
                 color: DreamyColors.textPrimaryColor(context).withValues(
                   alpha: DreamyColors.isLight(context) ? 0.45 : 0.55,
                 ),
-                fontSize: 12.5,
+                fontSize: AppFontSize.small,
                 letterSpacing: 1.2,
                 fontWeight: FontWeight.w400,
               ),
@@ -452,7 +453,7 @@ class _FlowerBloomLoadingState extends State<FlowerBloomLoading>
               color: DreamyColors.textPrimaryColor(
                 context,
               ).withValues(alpha: DreamyColors.isLight(context) ? 0.38 : 0.42),
-              fontSize: 12,
+              fontSize: AppFontSize.small,
               letterSpacing: 1.4,
               fontWeight: FontWeight.w300,
             ),
@@ -773,7 +774,7 @@ class MatchRevealCard extends StatelessWidget {
                 color: DreamyColors.textPrimaryColor(
                   context,
                 ).withValues(alpha: DreamyColors.isLight(context) ? 0.45 : 1),
-                fontSize: 11,
+                fontSize: AppFontSize.small,
                 letterSpacing: 1.2,
                 fontWeight: FontWeight.w500,
               ),
@@ -787,7 +788,7 @@ class MatchRevealCard extends StatelessWidget {
                 color: DreamyColors.textPrimaryColor(
                   context,
                 ).withValues(alpha: 0.7),
-                fontSize: 14,
+                fontSize: AppFontSize.medium,
                 height: 1.5,
               ),
             ),

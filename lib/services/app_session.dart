@@ -13,6 +13,7 @@ class AppSession extends ChangeNotifier {
   SessionMode mode = SessionMode.signedOut;
   Map<String, dynamic>? user;
   bool profileReady = false;
+  bool explicitlySignedOut = false;
   int epoch = 0;
   String? get userId => user?['\$id']?.toString();
   bool get readOnly => userId != null && mode != SessionMode.online;
@@ -49,6 +50,7 @@ class AppSession extends ChangeNotifier {
     }
   }();
   Future<void> verified(Map<String, dynamic> value, {bool? hasProfile}) async {
+    explicitlySignedOut = false;
     user = value;
     profileReady = hasProfile ?? profileReady;
     mode = SessionMode.online;
@@ -80,17 +82,21 @@ class AppSession extends ChangeNotifier {
   Future<void> signOut() async {
     final id = userId;
     epoch++;
+    explicitlySignedOut = true;
     user = null;
     profileReady = false;
     mode = SessionMode.signedOut;
     notifyListeners();
-    if (id != null) {
-      broadcastCacheClear(id);
-      await AppCache.instance.clearUser(id);
-    }
-    await AppCache.instance.serial(
+    if (id != null) broadcastCacheClear(id);
+    final clearing = id == null
+        ? Future<void>.value()
+        : AppCache.instance.clearUser(id);
+    // Queue before awaiting cleanup: a later login must be written after this
+    // removal, never erased by delayed logout work.
+    final removal = AppCache.instance.serial(
       () => AppCache.instance.store.remove('session:v1'),
     );
+    await Future.wait([clearing, removal]);
   }
 }
 

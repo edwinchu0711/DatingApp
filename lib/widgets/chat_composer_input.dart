@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../theme/app_typography.dart';
 import 'package:flutter/services.dart';
 import '../services/app_session.dart';
 import 'custom_widgets/dreamy_colors.dart';
@@ -59,7 +60,7 @@ class ChatComposerInput extends StatelessWidget {
     if (strutStyle != null) return strutStyle;
     if (!isNativeMobile) return null;
     return StrutStyle(
-      fontSize: fontSize ?? 16.0,
+      fontSize: AppFontSize.resolve(fontSize),
       height: 1.0,
       forceStrutHeight: true,
     );
@@ -100,7 +101,7 @@ class ChatComposerInput extends StatelessWidget {
           keyboardType: TextInputType.multiline,
           textInputAction: TextInputAction.newline,
           hint: hint,
-          fontSize: fontSize,
+          fontSize: AppFontSize.resolve(fontSize),
           contentPadding: contentPadding,
           borderWidth: borderWidth,
           borderColor: borderColor,

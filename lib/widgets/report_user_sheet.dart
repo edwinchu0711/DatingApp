@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'package:flutter/material.dart';
 
 import 'custom_widgets.dart';
@@ -120,7 +121,7 @@ class _UserReportSheetState extends State<UserReportSheet> {
                   maxLength: 2000,
                   label: '補充說明（選填）',
                   hint: '請勿填寫密碼、地址等敏感資料',
-                  fontSize: 13,
+                  fontSize: AppFontSize.medium,
                   contentPadding: const EdgeInsets.symmetric(
                     horizontal: 12,
                     vertical: 10,

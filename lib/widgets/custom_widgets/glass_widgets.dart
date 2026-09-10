@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
@@ -268,7 +269,7 @@ class GlowButton extends StatelessWidget {
             color: outlined
                 ? DreamyColors.textPrimaryColor(context)
                 : DreamyColors.brandForeground(context),
-            fontSize: 15,
+            fontSize: AppFontSize.medium,
             fontWeight: outlined ? FontWeight.w500 : FontWeight.w600,
           ),
           child: IconTheme(
@@ -336,7 +337,7 @@ class GlassInput extends StatelessWidget {
       cursorColor: DreamyColors.textPrimaryColor(context),
       style: TextStyle(
         color: DreamyColors.textPrimaryColor(context),
-        fontSize: 14,
+        fontSize: AppFontSize.medium,
         fontWeight: FontWeight.w500,
       ),
       decoration: InputDecoration(
@@ -345,21 +346,21 @@ class GlassInput extends StatelessWidget {
         labelText: label,
         counterText: counterText,
         labelStyle: TextStyle(
-          fontSize: 13,
+          fontSize: AppFontSize.medium,
           color: DreamyColors.textSubColor(context),
         ),
         floatingLabelStyle: TextStyle(
-          fontSize: 12,
+          fontSize: AppFontSize.small,
           color: DreamyColors.brand(context),
         ),
         hintText: hint,
         hintStyle: TextStyle(
-          fontSize: 13,
+          fontSize: AppFontSize.medium,
           color: DreamyColors.textSubColor(context).withValues(alpha: 0.6),
         ),
         counterStyle: TextStyle(
           color: DreamyColors.textSubColor(context),
-          fontSize: 11,
+          fontSize: AppFontSize.small,
         ),
         filled: true,
         fillColor: DreamyColors.surface(context),
@@ -522,7 +523,6 @@ class SystemInputField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDrift = DreamyColors.isEtherealDrift(context);
     final effectiveBorderRadius = borderRadius ?? BorderRadius.circular(10);
     return TextField(
       controller: controller,
@@ -539,7 +539,7 @@ class SystemInputField extends StatelessWidget {
       strutStyle: strutStyle,
       style: TextStyle(
         color: DreamyColors.textPrimaryColor(context),
-        fontSize: fontSize ?? (isDrift ? 13 : 14),
+        fontSize: AppFontSize.resolve(fontSize),
         height: strutStyle != null ? (strutStyle!.height ?? 1.0) : null,
       ),
       decoration: InputDecoration(
@@ -547,11 +547,11 @@ class SystemInputField extends StatelessWidget {
         labelText: label,
         hintStyle: TextStyle(
           color: DreamyColors.textSubColor(context).withValues(alpha: 0.7),
-          fontSize: fontSize == null ? (isDrift ? 12 : 13) : fontSize! - 1,
+          fontSize: AppFontSize.small,
         ),
         labelStyle: TextStyle(
           color: DreamyColors.textSubColor(context),
-          fontSize: fontSize == null ? (isDrift ? 12 : 13) : fontSize! - 1,
+          fontSize: AppFontSize.small,
         ),
         filled: true,
         fillColor: DreamyColors.surface(context),
@@ -561,7 +561,7 @@ class SystemInputField extends StatelessWidget {
             const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         counterStyle: TextStyle(
           color: DreamyColors.textSubColor(context),
-          fontSize: 11,
+          fontSize: AppFontSize.small,
         ),
         counterText: counterText,
         border: OutlineInputBorder(
@@ -755,7 +755,7 @@ class FloatingNavBar extends StatelessWidget {
                                 Text(
                                   item.label,
                                   style: TextStyle(
-                                    fontSize: 11.0,
+                                    fontSize: AppFontSize.small,
                                     fontWeight: active
                                         ? FontWeight.bold
                                         : FontWeight.w500,

@@ -1,3 +1,5 @@
+import '../navigation/app_page_route.dart';
+import 'package:dating_app/theme/app_typography.dart';
 import '../widgets/adaptive_chat_title.dart';
 import '../widgets/chat_composer_input.dart';
 import '../services/app_session.dart';
@@ -1958,19 +1960,7 @@ class _MatchChatPageState extends State<MatchChatPage>
   }
 
   Route<T> _dreamRoute<T>(Widget page) {
-    return PageRouteBuilder<T>(
-      pageBuilder: (context, animation, secondaryAnimation) => page,
-      transitionsBuilder: (context, animation, secondaryAnimation, child) {
-        final offset = Tween(
-          begin: const Offset(1, 0),
-          end: Offset.zero,
-        ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation);
-        return FadeTransition(
-          opacity: animation,
-          child: SlideTransition(position: offset, child: child),
-        );
-      },
-    );
+    return AppPageRoute<T>(builder: (_) => page);
   }
 
   // --- Multi-room AI surface: header dropdown ---
@@ -2072,7 +2062,7 @@ class _MatchChatPageState extends State<MatchChatPage>
         label,
         style: TextStyle(
           color: DreamyColors.textSubColor(context),
-          fontSize: 12,
+          fontSize: AppFontSize.small,
           fontWeight: FontWeight.w700,
         ),
       ),
@@ -2192,7 +2182,7 @@ class _MatchChatPageState extends State<MatchChatPage>
                 'NEW!',
                 style: TextStyle(
                   color: DreamyColors.brand(context),
-                  fontSize: 9,
+                  fontSize: AppFontSize.small,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 0.3,
                 ),
@@ -2213,7 +2203,7 @@ class _MatchChatPageState extends State<MatchChatPage>
                 unreadCount > 99 ? '99+' : '$unreadCount',
                 style: const TextStyle(
                   color: Colors.white,
-                  fontSize: 10,
+                  fontSize: AppFontSize.small,
                   fontWeight: FontWeight.w700,
                 ),
               ),
@@ -2226,7 +2216,7 @@ class _MatchChatPageState extends State<MatchChatPage>
               _hubRoomSubtitle(room),
               style: TextStyle(
                 color: DreamyColors.brand(context),
-                fontSize: 12,
+                fontSize: AppFontSize.small,
                 fontWeight: FontWeight.w600,
               ),
             )
@@ -2235,14 +2225,14 @@ class _MatchChatPageState extends State<MatchChatPage>
               assessmentStatus,
               style: TextStyle(
                 color: DreamyColors.brand(context),
-                fontSize: 12,
+                fontSize: AppFontSize.small,
                 fontWeight: FontWeight.w600,
               ),
             )
           : isLegacy
-          ? const Text('預設聊天室', style: TextStyle(fontSize: 12))
+          ? const Text('預設聊天室', style: TextStyle(fontSize: AppFontSize.small))
           : (room['needs_title'] == true
-                ? const Text('標題產生中…', style: TextStyle(fontSize: 12))
+                ? const Text('標題產生中…', style: TextStyle(fontSize: AppFontSize.small))
                 : null),
       trailing: isLegacy || isHub || isLegacyProposal
           ? null
@@ -2848,7 +2838,7 @@ class _MatchChatPageState extends State<MatchChatPage>
                             (!_isSending || _processingChoiceId != null),
                         onSubmitted: (_) => _sendMessage(),
                         hint: '說一點最近的你...',
-                        fontSize: isDrift ? 15 : 16,
+                        fontSize: AppFontSize.medium,
                         contentPadding: ChatComposerInput.adaptivePadding(
                           context,
                           isDrift: isDrift,
@@ -3055,7 +3045,7 @@ class _MatchChatPageState extends State<MatchChatPage>
                                               color: textColor.withValues(
                                                 alpha: enabled ? 0.9 : 0.4,
                                               ),
-                                              fontSize: 13,
+                                              fontSize: AppFontSize.medium,
                                               height: 1.15,
                                               fontWeight: FontWeight.w500,
                                             ),
@@ -3334,7 +3324,7 @@ class _ChatBubble extends StatelessWidget {
                       color: isMe
                           ? DreamyColors.userBubbleText(context)
                           : DreamyColors.aiBubbleText(context),
-                      fontSize: isDrift ? 15 : 16,
+                      fontSize: AppFontSize.medium,
                       height: isDrift ? 1.4 : 1.5,
                     ),
                     if (!isMe) ..._buildPresentationExtras(context),
@@ -3655,7 +3645,7 @@ class _InfoSurface extends StatelessWidget {
                     text: body,
                     assistant: true,
                     color: DreamyColors.textSubColor(context),
-                    fontSize: 14,
+                    fontSize: AppFontSize.medium,
                     height: 1.35,
                   ),
                 ],

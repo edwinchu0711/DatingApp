@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -401,7 +402,7 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
                       '選擇相簿',
                       style: TextStyle(
                         color: DreamyColors.textPrimaryColor(context),
-                        fontSize: 17,
+                        fontSize: AppFontSize.medium,
                         fontWeight: FontWeight.w700,
                         letterSpacing: 0.3,
                       ),
@@ -410,7 +411,7 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
                       '共 ${_albums.length} 個相簿',
                       style: TextStyle(
                         color: DreamyColors.textSubColor(context),
-                        fontSize: 12.5,
+                        fontSize: AppFontSize.small,
                       ),
                     ),
                   ],
@@ -472,7 +473,7 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
                             color: isSelected
                                 ? DreamyColors.brand(context)
                                 : DreamyColors.textPrimaryColor(context),
-                            fontSize: 15,
+                            fontSize: AppFontSize.medium,
                             fontWeight: isSelected
                                 ? FontWeight.w700
                                 : FontWeight.w500,
@@ -488,7 +489,7 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
                               countText,
                               style: TextStyle(
                                 color: DreamyColors.textSubColor(context),
-                                fontSize: 12,
+                                fontSize: AppFontSize.small,
                               ),
                             );
                           },
@@ -549,7 +550,7 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
                         _selectedAlbum?.name ?? '相簿相片',
                         style: TextStyle(
                           color: DreamyColors.textPrimaryColor(context),
-                          fontSize: 15,
+                          fontSize: AppFontSize.medium,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -577,7 +578,7 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: DreamyColors.textSubColor(context),
-                          fontSize: 12.5,
+                          fontSize: AppFontSize.small,
                         ),
                       ),
                     ),
@@ -671,7 +672,7 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
               '需要讀取相簿權限以選擇相片',
               style: TextStyle(
                 color: DreamyColors.textSubColor(context),
-                fontSize: 13,
+                fontSize: AppFontSize.medium,
               ),
             ),
             const SizedBox(height: 8),
@@ -693,7 +694,7 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
           '此相簿中尚無照片',
           style: TextStyle(
             color: DreamyColors.textSubColor(context),
-            fontSize: 13,
+            fontSize: AppFontSize.medium,
           ),
         ),
       );
