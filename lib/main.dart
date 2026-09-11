@@ -16,10 +16,12 @@ import 'pages/login_page.dart';
 import 'pages/main_page.dart';
 import 'pages/profile_setup_page.dart';
 import 'services/auth_service.dart';
+import 'services/app_voice/app_voice_navigation_observer.dart';
 import 'services/push_notification_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/custom_widgets.dart';
 import 'widgets/custom_title_bar.dart';
+import 'widgets/app_voice_assistant_overlay.dart';
 
 bool get _isWindowsDesktop =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
@@ -79,6 +81,9 @@ class MyApp extends StatelessWidget {
             title: 'Folks',
             debugShowCheckedModeBanner: false,
             navigatorKey: PushNotificationService.instance.navigatorKey,
+            navigatorObservers: <NavigatorObserver>[
+              AppVoiceNavigationObserver.instance,
+            ],
             scaffoldMessengerKey:
                 PushNotificationService.instance.scaffoldMessengerKey,
             theme: themeProvider.themeData,
@@ -95,6 +100,10 @@ class MyApp extends StatelessWidget {
               final brightness = Theme.of(context).brightness;
               final appChild = SessionBoundary(
                 child: child ?? const SizedBox.shrink(),
+              );
+              final voicedChild = AppVoiceAssistantOverlay(
+                navigatorKey: PushNotificationService.instance.navigatorKey,
+                child: appChild,
               );
               return AnnotatedRegion<SystemUiOverlayStyle>(
                 value: SystemUiOverlayStyle(
@@ -118,9 +127,9 @@ class MyApp extends StatelessWidget {
                       child: DreamyBackground(child: SizedBox.expand()),
                     ),
                     if (_isWindowsDesktop)
-                      Positioned.fill(top: 32, child: appChild)
+                      Positioned.fill(top: 32, child: voicedChild)
                     else
-                      appChild,
+                      voicedChild,
                     if (_isWindowsDesktop)
                       const Positioned(
                         top: 0,

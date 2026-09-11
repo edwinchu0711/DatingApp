@@ -1,11 +1,9 @@
 import 'package:dating_app/theme/app_typography.dart';
-import 'dart:async';
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
 import '../services/ayue_v3_api_service.dart';
 import 'custom_widgets.dart';
+import 'google_place_search_field.dart';
 
 class RelationshipDateCoordinationCard extends StatefulWidget {
   final String currentUserId;
@@ -237,8 +235,10 @@ class _RelationshipDateCoordinationCardState
             if (_status == 'active') ...[
               const SizedBox(height: 10),
               Text(
-                mineConfirmed ? '你已確認，正在等對方。'
-                    : readyToConfirm ? '編輯後需要雙方重新確認。'
+                mineConfirmed
+                    ? '你已確認，正在等對方。'
+                    : readyToConfirm
+                    ? '編輯後需要雙方重新確認。'
                     : '請先編輯日期與開始、結束時間，再確認安排。',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
@@ -259,7 +259,8 @@ class _RelationshipDateCoordinationCardState
                   Expanded(
                     child: OutlinedButton(
                       onPressed: _busy || mineConfirmed || !readyToConfirm
-                          ? null : _confirm,
+                          ? null
+                          : _confirm,
                       child: Text(mineConfirmed ? '已確認' : '確認安排'),
                     ),
                   ),
@@ -319,15 +320,6 @@ class _RelationshipDateEditorDialogState
   late final TextEditingController _activity;
   late final TextEditingController _location;
   late final TextEditingController _notes;
-  final AyueV3ApiService _placesService = AyueV3ApiService();
-  Timer? _locationSearchTimer;
-  int _locationSearchEpoch = 0;
-  bool _suppressLocationSearch = false;
-  String? _placeSessionToken;
-  bool _locationSearching = false;
-  bool _placeSearchHadNoResults = false;
-  String? _placeSearchError;
-  List<Map<String, dynamic>> _locationSuggestions = const [];
   late DateTime _date;
   late TimeOfDay _start;
   late TimeOfDay _end;
@@ -344,7 +336,6 @@ class _RelationshipDateEditorDialogState
     _notes = TextEditingController(
       text: widget.initial['notes']?.toString() ?? '',
     );
-    _location.addListener(_scheduleLocationSearch);
     _date =
         DateTime.tryParse(widget.initial['date']?.toString() ?? '') ??
         DateTime.now().add(const Duration(days: 1));
@@ -367,7 +358,10 @@ class _RelationshipDateEditorDialogState
     return AlertDialog(
       title: const Text(
         '編輯共同約會',
-        style: TextStyle(fontSize: AppFontSize.medium, fontWeight: FontWeight.bold),
+        style: TextStyle(
+          fontSize: AppFontSize.medium,
+          fontWeight: FontWeight.bold,
+        ),
       ),
       content: SingleChildScrollView(
         child: Column(
@@ -381,7 +375,10 @@ class _RelationshipDateEditorDialogState
                 visualDensity: VisualDensity.compact,
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                 leading: const Icon(Icons.calendar_today_outlined, size: 18),
-                title: const Text('日期 *', style: TextStyle(fontSize: AppFontSize.small)),
+                title: const Text(
+                  '日期 *',
+                  style: TextStyle(fontSize: AppFontSize.small),
+                ),
                 subtitle: Text(
                   _dateOnly(_date),
                   style: const TextStyle(
@@ -487,309 +484,11 @@ class _RelationshipDateEditorDialogState
   }
 
   Widget _locationField() {
-    return _placeSearchField(
+    return GooglePlaceSearchField(
       controller: _location,
       label: '地點',
       hint: '輸入店名或地址，例如：台北車站',
     );
-  }
-
-  Widget _placeSearchField({
-    required TextEditingController controller,
-    required String label,
-    required String hint,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: SystemInputField(
-                controller: controller,
-                label: label,
-                hint: hint,
-                minLines: 2,
-                maxLines: 2,
-              ),
-            ),
-            const SizedBox(width: 4),
-            IconButton(
-              key: const ValueKey('date-place-search-location'),
-              tooltip: '使用 Places API (New) 搜尋地點',
-              visualDensity: VisualDensity.compact,
-              onPressed: () => _schedulePlaceSearch(immediate: true),
-              icon: const Icon(Icons.search_rounded, size: 20),
-            ),
-          ],
-        ),
-        if (_locationSearching)
-          Padding(
-            padding: const EdgeInsets.only(top: 5, left: 4),
-            child: Text(
-              '正在透過 Places API (New) 搜尋…',
-              style: TextStyle(
-                color: DreamyColors.textSubColor(context),
-                fontSize: AppFontSize.small,
-              ),
-            ),
-          ),
-        if (_placeSearchError != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 5),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Text(
-                    _placeSearchError!,
-                    style: const TextStyle(
-                      color: Color(0xFFB14F49),
-                      fontSize: AppFontSize.small,
-                    ),
-                  ),
-                ),
-                TextButton(
-                  onPressed: () => _schedulePlaceSearch(immediate: true),
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                  ),
-                  child: const Text('重試'),
-                ),
-              ],
-            ),
-          ),
-        if (_placeSearchHadNoResults)
-          Padding(
-            padding: const EdgeInsets.only(top: 5, left: 4),
-            child: Text(
-              '找不到符合的 Google 地點，你仍可直接輸入文字。',
-              style: TextStyle(
-                color: DreamyColors.textSubColor(context),
-                fontSize: AppFontSize.small,
-              ),
-            ),
-          ),
-        if (_locationSuggestions.isNotEmpty) ...[
-          const SizedBox(height: 5),
-          Material(
-            color: DreamyColors.surface(context),
-            borderRadius: BorderRadius.circular(10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 7, 10, 3),
-                  child: Text(
-                    'Google Places API (New) 地點建議',
-                    style: TextStyle(
-                      color: DreamyColors.textSubColor(context),
-                      fontSize: AppFontSize.small,
-                    ),
-                  ),
-                ),
-                ..._locationSuggestions.map(_locationSuggestionTile),
-              ],
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _locationSuggestionTile(Map<String, dynamic> suggestion) {
-    final name = suggestion['name']?.toString().trim() ?? '';
-    final description = suggestion['description']?.toString().trim() ?? '';
-    final address = suggestion['address']?.toString().trim() ?? '';
-    return InkWell(
-      onTap: () => _selectLocationSuggestion(suggestion),
-      borderRadius: BorderRadius.circular(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              name.isEmpty ? description : name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: DreamyColors.textPrimaryColor(context),
-                fontSize: AppFontSize.small,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            if (address.isNotEmpty || description.isNotEmpty)
-              Text(
-                address.isEmpty ? description : address,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: DreamyColors.textSubColor(context),
-                  fontSize: AppFontSize.small,
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _scheduleLocationSearch() {
-    _schedulePlaceSearch();
-  }
-
-  void _schedulePlaceSearch({bool immediate = false}) {
-    _locationSearchTimer?.cancel();
-    if (_suppressLocationSearch) {
-      _suppressLocationSearch = false;
-      return;
-    }
-    final query = _location.text.trim();
-    final requestId = ++_locationSearchEpoch;
-    if (query.length < 2) {
-      _placeSessionToken = null;
-      if (mounted) {
-        setState(() {
-          _locationSearching = false;
-          _locationSuggestions = const [];
-          _placeSearchHadNoResults = false;
-          _placeSearchError = immediate ? '請先輸入至少 2 個字再搜尋。' : null;
-        });
-      }
-      return;
-    }
-    _placeSessionToken ??= _newPlaceSessionToken();
-    if (mounted) {
-      setState(() {
-        _locationSearching = true;
-        _locationSuggestions = const [];
-        _placeSearchHadNoResults = false;
-        _placeSearchError = null;
-      });
-    }
-
-    Future<void> search() async {
-      try {
-        final suggestions = await _placesService.autocompletePlaces(
-          input: query,
-          sessionToken: _placeSessionToken,
-        );
-        if (!mounted || requestId != _locationSearchEpoch) return;
-        setState(() {
-          _locationSearching = false;
-          _locationSuggestions = suggestions.take(5).toList(growable: false);
-          _placeSearchHadNoResults = suggestions.isEmpty;
-          _placeSearchError = null;
-        });
-      } catch (error) {
-        if (!mounted || requestId != _locationSearchEpoch) return;
-        setState(() {
-          _locationSearching = false;
-          _locationSuggestions = const [];
-          _placeSearchHadNoResults = false;
-          _placeSearchError = _placeSearchErrorMessage(error);
-        });
-      }
-    }
-
-    if (immediate) {
-      unawaited(search());
-    } else {
-      _locationSearchTimer = Timer(
-        const Duration(milliseconds: 450),
-        () => unawaited(search()),
-      );
-    }
-  }
-
-  String _placeSearchErrorMessage(Object error) {
-    final message = error.toString();
-    if (message.contains('google_places_rate_limited')) {
-      return 'Google 地點搜尋目前達到請求上限，請稍後再試；你仍可直接輸入文字。';
-    }
-    if (message.contains('502') || message.contains('503')) {
-      return '地點搜尋服務暫時無法連線，請稍後重試；你仍可直接輸入文字。';
-    }
-    return '目前無法取得地點建議，請稍後重試；你仍可直接輸入文字。';
-  }
-
-  void _selectLocationSuggestion(Map<String, dynamic> suggestion) {
-    _locationSearchTimer?.cancel();
-    _locationSearchEpoch += 1;
-    final name = suggestion['name']?.toString().trim() ?? '';
-    final description = suggestion['description']?.toString().trim() ?? '';
-    final address = suggestion['address']?.toString().trim() ?? '';
-    final placeId = suggestion['place_id']?.toString().trim() ?? '';
-    final sessionToken = _placeSessionToken;
-    setState(() {
-      _locationSearching = true;
-      _locationSuggestions = const [];
-    });
-    () async {
-      Map<String, dynamic>? details;
-      if (placeId.isNotEmpty && sessionToken != null) {
-        try {
-          details = await _placesService.getPlaceDetails(
-            placeId: placeId,
-            sessionToken: sessionToken,
-          );
-        } catch (_) {
-          // Keep the prediction usable if the terminating details request fails.
-        }
-      }
-      if (!mounted) return;
-      final resolved = details ?? suggestion;
-      final resolvedName = resolved['name']?.toString().trim() ?? name;
-      final resolvedDescription =
-          resolved['description']?.toString().trim() ?? description;
-      final resolvedAddress = resolved['address']?.toString().trim() ?? address;
-      final location = _placeNameAndAddress(
-        name: resolvedName,
-        address: resolvedAddress,
-        description: resolvedDescription,
-      );
-      if (location.isNotEmpty) {
-        _suppressLocationSearch = true;
-        _setControllerText(_location, location);
-      }
-      _placeSessionToken = null;
-      setState(() {
-        _locationSearching = false;
-        _locationSuggestions = const [];
-        _placeSearchHadNoResults = false;
-        _placeSearchError = null;
-      });
-    }();
-  }
-
-  String _placeNameAndAddress({
-    required String name,
-    required String address,
-    required String description,
-  }) {
-    final details = address.isNotEmpty ? address : description;
-    if (name.isEmpty) return details;
-    if (details.isEmpty || details == name) return name;
-    if (details.contains(name)) return details;
-    return '$name\n$details';
-  }
-
-  void _setControllerText(TextEditingController controller, String value) {
-    controller.value = TextEditingValue(
-      text: value,
-      selection: TextSelection.collapsed(offset: value.length),
-    );
-  }
-
-  String _newPlaceSessionToken() {
-    final random = math.Random.secure();
-    final suffix = List.generate(
-      16,
-      (_) => random.nextInt(36).toRadixString(36),
-    ).join();
-    return '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-$suffix';
   }
 
   Widget _timeDropdown(
@@ -834,13 +533,9 @@ class _RelationshipDateEditorDialogState
 
   @override
   void dispose() {
-    _location.removeListener(_scheduleLocationSearch);
-    _locationSearchTimer?.cancel();
-    _placeSessionToken = null;
     _activity.dispose();
     _location.dispose();
     _notes.dispose();
-    _placesService.dispose();
     super.dispose();
   }
 }
@@ -854,8 +549,15 @@ bool relationshipDateFormReady(Map<String, dynamic> form) {
   if (start == null || end == null) return false;
   final endDate = DateTime.tryParse('${form['end_date'] ?? form['date']}');
   if (endDate == null) return false;
-  return DateTime(endDate.year, endDate.month, endDate.day, end.hour, end.minute)
-      .isAfter(DateTime(date.year, date.month, date.day, start.hour, start.minute));
+  return DateTime(
+    endDate.year,
+    endDate.month,
+    endDate.day,
+    end.hour,
+    end.minute,
+  ).isAfter(
+    DateTime(date.year, date.month, date.day, start.hour, start.minute),
+  );
 }
 
 int? _asInt(dynamic value) {
@@ -880,7 +582,13 @@ TimeOfDay? _parseTime(dynamic value) {
   if (parts.length < 2) return null;
   final hour = int.tryParse(parts[0]);
   final minute = int.tryParse(parts[1]);
-  if (hour == null || minute == null || hour < 0 || minute < 0 || hour > 23 || minute > 59) return null;
+  if (hour == null ||
+      minute == null ||
+      hour < 0 ||
+      minute < 0 ||
+      hour > 23 ||
+      minute > 59)
+    return null;
   return TimeOfDay(hour: hour, minute: minute);
 }
 

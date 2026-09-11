@@ -1,12 +1,15 @@
 import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 import '../services/app_session.dart';
+import '../services/app_voice/app_voice_models.dart';
+import '../services/app_voice/app_voice_scope.dart';
 import '../services/calendar_cache.dart';
 import '../services/cache/app_cache.dart';
 import 'package:flutter/material.dart';
 
 import '../services/ayue_v3_api_service.dart';
 import '../widgets/custom_widgets.dart';
+import '../widgets/google_place_search_field.dart';
 
 class AyueCalendarPage extends StatefulWidget {
   final String userId;
@@ -17,7 +20,8 @@ class AyueCalendarPage extends StatefulWidget {
   State<AyueCalendarPage> createState() => _AyueCalendarPageState();
 }
 
-class _AyueCalendarPageState extends State<AyueCalendarPage> {
+class _AyueCalendarPageState extends State<AyueCalendarPage>
+    implements AppVoicePageScope {
   final AyueV3ApiService _service = AyueV3ApiService();
   List<AyueCalendarEvent> _events = const [];
   bool _loading = true;
@@ -29,8 +33,13 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
   bool get _canEdit => _synced && !AppSession.instance.readOnly && !_saving;
 
   @override
+  AppVoicePageContext get voiceContext =>
+      const AppVoicePageContext(scope: 'calendar');
+
+  @override
   void initState() {
     super.initState();
+    AppVoiceScopeRegistry.instance.register(this);
     _wasReadOnly = AppSession.instance.readOnly;
     AppSession.instance.addListener(_sessionChanged);
     AppSession.instance.calendarRevision.addListener(_calendarChanged);
@@ -53,10 +62,16 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
 
   @override
   void dispose() {
+    AppVoiceScopeRegistry.instance.unregister(this);
     AppSession.instance.removeListener(_sessionChanged);
     AppSession.instance.calendarRevision.removeListener(_calendarChanged);
     _service.dispose();
     super.dispose();
+  }
+
+  @override
+  Future<AppVoiceActionResult> executeVoiceAction(AppVoiceAction action) async {
+    return const AppVoiceActionResult.failure('行事曆操作會由阿月處理。');
   }
 
   Future<void> _restoreAndLoad() async {
@@ -172,7 +187,10 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
       builder: (context) => AlertDialog(
         title: const Text(
           '取消行程？',
-          style: TextStyle(fontSize: AppFontSize.medium, fontWeight: FontWeight.bold),
+          style: TextStyle(
+            fontSize: AppFontSize.medium,
+            fontWeight: FontWeight.bold,
+          ),
         ),
         content: Text(
           '「${event.title}」取消後，會以目前 revision 送交後端確認。',
@@ -272,7 +290,10 @@ class _AyueCalendarPageState extends State<AyueCalendarPage> {
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _canEdit ? _createEvent : null,
         icon: const Icon(Icons.add, size: 18),
-        label: const Text('新增行程', style: TextStyle(fontSize: AppFontSize.medium)),
+        label: const Text(
+          '新增行程',
+          style: TextStyle(fontSize: AppFontSize.medium),
+        ),
       ),
       body: ListView(
         physics: const ClampingScrollPhysics(),
@@ -665,7 +686,10 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
     return AlertDialog(
       title: Text(
         _isReschedule ? '提出約會改期' : '新增行程',
-        style: const TextStyle(fontSize: AppFontSize.medium, fontWeight: FontWeight.bold),
+        style: const TextStyle(
+          fontSize: AppFontSize.medium,
+          fontWeight: FontWeight.bold,
+        ),
       ),
       content: SingleChildScrollView(
         child: Column(
@@ -673,7 +697,11 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (!_isReschedule) ...[
-              SystemInputField(controller: _title, label: '標題'),
+              SystemInputField(
+                controller: _title,
+                label: '標題',
+                hint: '例如：吃飯、看電影或散步',
+              ),
               const SizedBox(height: 10),
             ],
             Material(
@@ -683,7 +711,10 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
                 visualDensity: VisualDensity.compact,
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                 leading: const Icon(Icons.calendar_today_outlined, size: 18),
-                title: const Text('日期 *', style: TextStyle(fontSize: AppFontSize.small)),
+                title: const Text(
+                  '日期 *',
+                  style: TextStyle(fontSize: AppFontSize.small),
+                ),
                 subtitle: Text(
                   _dateOnly(_date),
                   style: const TextStyle(
@@ -737,9 +768,18 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
               ],
             ),
             const SizedBox(height: 10),
-            SystemInputField(controller: _location, label: '地點'),
+            GooglePlaceSearchField(
+              controller: _location,
+              label: '地點',
+              hint: '輸入店名或地址，例如：台北車站',
+            ),
             const SizedBox(height: 10),
-            SystemInputField(controller: _notes, label: '備註'),
+            SystemInputField(
+              controller: _notes,
+              minLines: 1,
+              maxLines: 3,
+              label: '備註',
+            ),
           ],
         ),
       ),
@@ -783,23 +823,29 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
     List<TimeOfDay> options,
     ValueChanged<TimeOfDay> save,
   ) {
-    return OtterDropdownField<int>(
-      value: _minutesOfDay(value),
-      isExpanded: true,
-      labelText: label,
-      hintText: label,
-      items: options
-          .map(
-            (option) => DropdownMenuItem<int>(
-              value: _minutesOfDay(option),
-              child: Text(_clock(option), style: const TextStyle(fontSize: AppFontSize.medium)),
-            ),
-          )
-          .toList(),
-      onChanged: (minutes) {
-        if (minutes == null) return;
-        setState(() => save(_timeFromMinutes(minutes)));
-      },
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: Theme.of(context).textTheme.bodySmall),
+        const SizedBox(height: 4),
+        OtterDropdownField<int>(
+          value: _minutesOfDay(value),
+          isExpanded: true,
+          hintText: '選擇時間',
+          items: options
+              .map(
+                (option) => DropdownMenuItem<int>(
+                  value: _minutesOfDay(option),
+                  child: Text(_clock(option)),
+                ),
+              )
+              .toList(),
+          onChanged: (minutes) {
+            if (minutes == null) return;
+            setState(() => save(_timeFromMinutes(minutes)));
+          },
+        ),
+      ],
     );
   }
 

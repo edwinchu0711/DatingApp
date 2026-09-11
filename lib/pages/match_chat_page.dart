@@ -3,6 +3,10 @@ import 'package:dating_app/theme/app_typography.dart';
 import '../widgets/adaptive_chat_title.dart';
 import '../widgets/chat_composer_input.dart';
 import '../services/app_session.dart';
+import '../services/app_voice/app_voice_conversation_updates.dart';
+import '../services/app_voice/app_voice_models.dart';
+import '../services/app_voice/app_voice_scope.dart';
+import '../services/app_voice/app_voice_visible_choice_registry.dart';
 import '../services/cache/app_cache.dart';
 import '../services/cache/room_cache_mixin.dart';
 import 'dart:async';
@@ -79,6 +83,11 @@ class MatchChatPage extends StatefulWidget {
   final AuthService? authService;
   final MatchmakingApiService? matchmakingService;
   final AyueV3ApiService? ayueV3Service;
+  final String? initialVoiceMessage;
+  final ValueChanged<String>? onInitialVoiceReply;
+  final ValueChanged<String>? onInitialVoiceError;
+  final ValueChanged<AyueV3FinalResponse>? onInitialVoiceResponse;
+  final bool allowVoiceDeviceLocation;
 
   const MatchChatPage({
     super.key,
@@ -89,6 +98,11 @@ class MatchChatPage extends StatefulWidget {
     this.authService,
     this.matchmakingService,
     this.ayueV3Service,
+    this.initialVoiceMessage,
+    this.onInitialVoiceReply,
+    this.onInitialVoiceError,
+    this.onInitialVoiceResponse,
+    this.allowVoiceDeviceLocation = true,
   });
 
   @override
@@ -96,7 +110,8 @@ class MatchChatPage extends StatefulWidget {
 }
 
 class _MatchChatPageState extends State<MatchChatPage>
-    with RoomCacheMixin<MatchChatPage> {
+    with RoomCacheMixin<MatchChatPage>
+    implements AppVoicePageScope {
   late final AuthService _authService = widget.authService ?? AuthService();
   late final MatchmakingApiService _matchmakingService =
       widget.matchmakingService ?? MatchmakingApiService();
@@ -108,10 +123,14 @@ class _MatchChatPageState extends State<MatchChatPage>
   Timer? _proactiveTimer;
   Timer? _progressTimer;
   Timer? _matchStatusTimer;
+  StreamSubscription<AppVoiceConversationUpdate>? _voiceUpdateSubscription;
+  bool _voiceRefreshInFlight = false;
+  bool _voiceRefreshPending = false;
 
   String? _userId;
   bool _isInitializing = true;
   bool _isSending = false;
+  bool _initialVoiceMessageSent = false;
   bool _notificationsEnabled = true;
   bool _isUpdatingNotifications = false;
   bool _showProgress = false;
@@ -138,6 +157,7 @@ class _MatchChatPageState extends State<MatchChatPage>
   int? _streamingEntryIndex;
   late final StreamingTextPacer _streamingTextPacer;
   String? _processingChoiceId;
+  Completer<(AyueV3FinalResponse?, String?)>? _voiceChoiceOutcome;
 
   // Multi-room surface: the title of the current room and the cached room list
   // shown in the header dropdown. Only used when widget.aiRoomId is set.
@@ -158,14 +178,55 @@ class _MatchChatPageState extends State<MatchChatPage>
   double? _oldestMessageTimestamp;
 
   @override
+  AppVoicePageContext get voiceContext => AppVoicePageContext(
+    scope: widget.aiRoomId?.trim().isNotEmpty == true
+        ? 'ayue_public_named'
+        : 'ayue_public',
+  );
+
+  @override
   void initState() {
     super.initState();
     _streamingTextPacer = StreamingTextPacer(onText: _renderStreamingText);
+    _voiceUpdateSubscription = AppVoiceConversationUpdates.instance.stream
+        .listen(_handleVoiceConversationUpdate);
     // Old notification routes may still point at the former Hub chat room.
     // Never load its chat history or activate a composer for that destination.
     if (widget.aiRoomId?.endsWith('::match_hub') == true) return;
+    AppVoiceScopeRegistry.instance.register(this);
     _scrollController.addListener(_onHistoryScroll);
     _initializeUser();
+  }
+
+  void _handleVoiceConversationUpdate(AppVoiceConversationUpdate update) {
+    if (!mounted ||
+        widget.aiRoomId?.trim().isNotEmpty == true ||
+        update.surface != AppVoiceConversationSurface.publicAyue ||
+        update.userId != _userId ||
+        _isSending) {
+      return;
+    }
+    if (_voiceRefreshInFlight) {
+      _voiceRefreshPending = true;
+      return;
+    }
+    _voiceRefreshInFlight = true;
+    unawaited(_refreshVoiceConversation(update.userId));
+  }
+
+  Future<void> _refreshVoiceConversation(String userId) async {
+    try {
+      await _initializeLegacyRoom(userId);
+    } catch (_) {
+      // Existing content remains visible; normal polling can retry later.
+    } finally {
+      _voiceRefreshInFlight = false;
+      if (_voiceRefreshPending && mounted) {
+        _voiceRefreshPending = false;
+        _voiceRefreshInFlight = true;
+        unawaited(_refreshVoiceConversation(userId));
+      }
+    }
   }
 
   @override
@@ -240,6 +301,7 @@ class _MatchChatPageState extends State<MatchChatPage>
     if (user == null) {
       setState(() => _isInitializing = false);
       _showError('需要先登入，AI 才能陪你校準配對。');
+      widget.onInitialVoiceError?.call('需要先登入才能詢問配對阿月。');
       return;
     }
 
@@ -251,6 +313,7 @@ class _MatchChatPageState extends State<MatchChatPage>
     if (!mounted) return;
     if (AppSession.instance.readOnly) {
       setState(() => _isInitializing = false);
+      widget.onInitialVoiceError?.call('離線模式不能送出配對問題。');
       return;
     }
     unawaited(_activatePublicAyue(user.$id));
@@ -274,15 +337,163 @@ class _MatchChatPageState extends State<MatchChatPage>
           'public:${widget.aiRoomId}',
         );
         if (!mounted) return;
+        final fallbackPage =
+            widget.initialVoiceMessage?.trim().isNotEmpty == true
+            ? MatchChatPage(
+                initialVoiceMessage: widget.initialVoiceMessage,
+                onInitialVoiceReply: widget.onInitialVoiceReply,
+                onInitialVoiceError: widget.onInitialVoiceError,
+                onInitialVoiceResponse: widget.onInitialVoiceResponse,
+                allowVoiceDeviceLocation: widget.allowVoiceDeviceLocation,
+              )
+            : const MatchChatPage();
         Navigator.pushReplacement<void, void>(
           context,
-          _dreamRoute<void>(const MatchChatPage()),
+          _dreamRoute<void>(fallbackPage),
         );
         return;
       }
       setState(() => _isInitializing = false);
       _showError(e.toString());
+      widget.onInitialVoiceError?.call(e.toString());
+      return;
     }
+    _sendInitialVoiceMessage();
+  }
+
+  void _sendInitialVoiceMessage() {
+    if (_initialVoiceMessageSent || !mounted) return;
+    final prompt = widget.initialVoiceMessage?.trim() ?? '';
+    if (prompt.isEmpty) return;
+    _initialVoiceMessageSent = true;
+    unawaited(
+      _sendMessage(
+        overrideText: prompt,
+        onReply: widget.onInitialVoiceReply,
+        onError: widget.onInitialVoiceError,
+        onResponse: widget.onInitialVoiceResponse,
+      ),
+    );
+  }
+
+  @override
+  Future<AppVoiceActionResult> executeVoiceAction(AppVoiceAction action) async {
+    if (widget.aiRoomId?.trim().isNotEmpty == true) {
+      return const AppVoiceActionResult.failure('語音助理需要回到固定的阿月聊天室。');
+    }
+    final prompt = switch (action.intent) {
+      'personality.explore' => action.arguments['message']?.toString() ?? '',
+      'match.ayue_query' ||
+      'ayue.public_query' => action.arguments['question']?.toString() ?? '',
+      'ui.choice.activate' =>
+        action.arguments['action']?.toString() == 'cancel' ? '取消' : '確認',
+      _ => '',
+    };
+    if (prompt.trim().isEmpty) {
+      return const AppVoiceActionResult.failure('要詢問阿月的內容是空的。');
+    }
+    final choiceAction = _voiceChoiceAction(prompt);
+    final hubOnlyMessage = choiceAction == null
+        ? null
+        : _latestPendingHubOnlyChoiceMessage();
+    if (hubOnlyMessage != null) {
+      final userId = _userId;
+      if (userId == null) {
+        return const AppVoiceActionResult.failure('目前無法開啟阿月牽線。');
+      }
+      final matchId = AyueMatchProposalProjection.matchId(
+        hubOnlyMessage.metadata,
+      );
+      unawaited(
+        Navigator.of(context).push<void>(
+          AppPageRoute<void>(
+            builder: (_) => MatchHubPage(
+              userId: userId,
+              initialFocusMatchId: matchId.isEmpty ? null : matchId,
+              initialFocusNamespace: AyueMatchProposalProjection.namespaceOf(
+                hubOnlyMessage.metadata,
+              ),
+            ),
+          ),
+        ),
+      );
+      return const AppVoiceActionResult.failure(
+        '這是牽線邀請，我已打開阿月牽線。請直接說接受、婉拒或撤回哪一則。',
+      );
+    }
+    AyueV3FinalResponse? response;
+    String? error;
+    if (choiceAction != null) {
+      final completion = Completer<(AyueV3FinalResponse?, String?)>();
+      _voiceChoiceOutcome = completion;
+      final button = await AppVoiceVisibleChoiceRegistry.instance.activate(
+        choiceAction,
+      );
+      if (!button.activated) {
+        if (identical(_voiceChoiceOutcome, completion)) {
+          _voiceChoiceOutcome = null;
+        }
+        return AppVoiceActionResult.failure(button.message);
+      }
+      final outcome = await completion.future.timeout(
+        const Duration(minutes: 2),
+        onTimeout: () => (null, '按鈕已觸發，但等待阿月結果逾時。'),
+      );
+      response = outcome.$1;
+      error = outcome.$2;
+    } else {
+      await _sendMessage(
+        overrideText: prompt,
+        onResponse: (value) => response = value,
+        onError: (value) => error = value,
+      );
+    }
+    final finalResponse = response;
+    if (finalResponse == null) {
+      return AppVoiceActionResult.failure(error ?? '阿月這次沒有完成回覆。');
+    }
+    final isCalendarConfirmation =
+        action.intent == 'ayue.public_query' &&
+        action.arguments['domain']?.toString() == 'calendar' &&
+        choiceAction == 'confirm';
+    if (isCalendarConfirmation && !finalResponse.calendarStateChanged) {
+      return const AppVoiceActionResult.failure('行事曆尚未真的變更，我沒有把它當成成功。');
+    }
+    if (finalResponse.calendarStateChanged && mounted) {
+      unawaited(
+        Navigator.of(context).push<void>(
+          AppPageRoute<void>(
+            builder: (_) => AyueCalendarPage(userId: _userId!),
+          ),
+        ),
+      );
+    }
+    final reply = finalResponse.messages
+        .map((item) => item.trim())
+        .where((item) => item.isNotEmpty)
+        .join('\n\n');
+    final spokenReply = reply.isNotEmpty ? reply : finalResponse.reply.trim();
+    return spokenReply.isEmpty
+        ? const AppVoiceActionResult.failure('阿月這次沒有文字回覆。')
+        : AppVoiceActionResult.success(spokenReply);
+  }
+
+  String? _voiceChoiceAction(String message) {
+    return appVoiceVisibleChoiceAction(message);
+  }
+
+  _ChatEntry? _latestPendingHubOnlyChoiceMessage() {
+    for (final message in _messages.reversed) {
+      if (message.isMe) continue;
+      final choice = AyueChatChoice.tryParse(message.metadata['choice_prompt']);
+      if (choice != null &&
+          choice.hubOnly &&
+          choice.state == 'pending' &&
+          !choice.isExpired) {
+        return message;
+      }
+    }
+    return null;
   }
 
   String _legacyConversationId(String userId) {
@@ -813,13 +1024,22 @@ class _MatchChatPageState extends State<MatchChatPage>
     String? assessmentAction,
     String? choiceId,
     String? choiceAction,
+    ValueChanged<String>? onReply,
+    ValueChanged<String>? onError,
+    ValueChanged<AyueV3FinalResponse>? onResponse,
   }) async {
-    if (!roomActionsEnabled) return;
+    if (!roomActionsEnabled) {
+      _completeVoiceChoice(null, '目前這個配對房間無法送出訊息。');
+      onError?.call('目前這個配對房間無法送出訊息。');
+      return;
+    }
     final userId = _userId;
     final text = (overrideText ?? _messageController.text).trim();
     final isChoiceAction =
         choiceId?.isNotEmpty == true && choiceAction?.isNotEmpty == true;
     if (userId == null || (!isChoiceAction && text.isEmpty) || _isSending) {
+      _completeVoiceChoice(null, '配對阿月正忙碌或問題是空的。');
+      onError?.call('配對阿月正忙碌或問題是空的。');
       return;
     }
 
@@ -853,7 +1073,8 @@ class _MatchChatPageState extends State<MatchChatPage>
 
     try {
       final locationService = DeviceLocationService.instance;
-      if (locationService.state.enabled &&
+      if (widget.allowVoiceDeviceLocation &&
+          locationService.state.enabled &&
           locationService.activeSnapshot == null) {
         await locationService.refreshIfEnabled();
       }
@@ -869,7 +1090,9 @@ class _MatchChatPageState extends State<MatchChatPage>
         focusedMatchId: widget.focusedMatchId,
         focusedMatchNamespace: widget.focusedMatchNamespace,
         focusedMatchRevision: widget.focusedMatchRevision,
-        deviceLocation: locationService.activeSnapshot,
+        deviceLocation: widget.allowVoiceDeviceLocation
+            ? locationService.activeSnapshot
+            : null,
       )) {
         if (!mounted) return;
         if (event.type == 'run_started') {
@@ -912,6 +1135,8 @@ class _MatchChatPageState extends State<MatchChatPage>
       if (response.choiceResolution != null) {
         _applyChoiceProjection(response.choiceResolution!);
       }
+      _completeVoiceChoice(response, null);
+      onResponse?.call(response);
       final presentationMetadata = <String, dynamic>{
         'presentation_blocks': response.presentationBlocks,
         'place_cards': response.placeCards,
@@ -950,6 +1175,10 @@ class _MatchChatPageState extends State<MatchChatPage>
                   .join('\n\n'),
             ]
           : replies;
+      final voiceReply = replies
+          .map((item) => item.trim())
+          .where((item) => item.isNotEmpty)
+          .join('\n\n');
       setState(() {
         var firstReplyHandled = false;
         for (var index = 0; index < completedReplies.length; index++) {
@@ -980,6 +1209,11 @@ class _MatchChatPageState extends State<MatchChatPage>
           }
         }
       });
+      if (voiceReply.isNotEmpty) {
+        onReply?.call(voiceReply);
+      } else {
+        onError?.call('配對阿月這次沒有文字回覆。');
+      }
       _streamingEntryIndex = null;
       _streamingTextPacer.reset();
       final mediatorCard = response.mediatorCard;
@@ -1018,6 +1252,8 @@ class _MatchChatPageState extends State<MatchChatPage>
         });
       }
       if (mounted) _showError(e.toString());
+      _completeVoiceChoice(null, e.toString());
+      onError?.call(e.toString());
       unawaited(_refreshChoiceStates());
     } finally {
       _clearProgress();
@@ -1044,6 +1280,13 @@ class _MatchChatPageState extends State<MatchChatPage>
       choiceId: choiceId,
       choiceAction: action,
     );
+  }
+
+  void _completeVoiceChoice(AyueV3FinalResponse? response, String? error) {
+    final completion = _voiceChoiceOutcome;
+    if (completion == null || completion.isCompleted) return;
+    completion.complete((response, error));
+    _voiceChoiceOutcome = null;
   }
 
   void _markPendingChoicesAutoCancelled() {
@@ -2232,7 +2475,10 @@ class _MatchChatPageState extends State<MatchChatPage>
           : isLegacy
           ? const Text('預設聊天室', style: TextStyle(fontSize: AppFontSize.small))
           : (room['needs_title'] == true
-                ? const Text('標題產生中…', style: TextStyle(fontSize: AppFontSize.small))
+                ? const Text(
+                    '標題產生中…',
+                    style: TextStyle(fontSize: AppFontSize.small),
+                  )
                 : null),
       trailing: isLegacy || isHub || isLegacyProposal
           ? null
@@ -3164,6 +3410,8 @@ class _MatchChatPageState extends State<MatchChatPage>
 
   @override
   void dispose() {
+    _completeVoiceChoice(null, '聊天室已關閉。');
+    AppVoiceScopeRegistry.instance.unregister(this);
     final conversationId = _notificationConversationId;
     if (conversationId != null) {
       unawaited(
@@ -3177,6 +3425,7 @@ class _MatchChatPageState extends State<MatchChatPage>
     _proactiveTimer?.cancel();
     _progressTimer?.cancel();
     _matchStatusTimer?.cancel();
+    unawaited(_voiceUpdateSubscription?.cancel());
     _streamingTextPacer.dispose();
     _messageController.dispose();
     _scrollController.removeListener(_onHistoryScroll);

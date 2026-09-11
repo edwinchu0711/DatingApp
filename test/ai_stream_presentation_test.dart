@@ -2,9 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:appwrite/models.dart' as models;
+import 'package:dating_app/pages/ayue_calendar_page.dart';
 import 'package:dating_app/pages/match_chat_page.dart';
 import 'package:dating_app/pages/mediator_private_chat_page.dart';
 import 'package:dating_app/services/app_session.dart';
+import 'package:dating_app/services/app_voice/app_voice_models.dart';
+import 'package:dating_app/services/app_voice/app_voice_scope.dart';
 import 'package:dating_app/services/auth_service.dart';
 import 'package:dating_app/services/ayue_v3_api_service.dart';
 import 'package:dating_app/services/cache/app_cache.dart';
@@ -55,10 +58,10 @@ class _StreamClient extends http.BaseClient {
     final path = request.url.path;
     if (path.endsWith('/direct_chat/stream') ||
         path.endsWith('/mediator/private/stream')) {
-      sent.add(
-        jsonDecode(await request.finalize().bytesToString())
-            as Map<String, dynamic>,
-      );
+      final requestBody =
+          jsonDecode(await request.finalize().bytesToString())
+              as Map<String, dynamic>;
+      sent.add(requestBody);
       if (sent.length == 1) {
         return http.StreamedResponse(
           tokens.stream,
@@ -66,14 +69,17 @@ class _StreamClient extends http.BaseClient {
           headers: {'content-type': 'application/x-ndjson'},
         );
       }
+      final isChoiceConfirmation =
+          requestBody['choice_action']?.toString() == 'confirm';
       return http.StreamedResponse(
         Stream.value(
           utf8.encode(
             '${jsonEncode({
               'type': 'final',
               'response': {
-                'reply': '確認完成。',
-                'choice_resolution': {'id': 'choice-1', 'state': 'confirmed', 'selected': 'confirm', 'expires_at': 0, 'confirm_label': '確認安排', 'cancel_label': '先不套用'},
+                'reply': isChoiceConfirmation ? '確認完成。' : '你們也聊過旅行。',
+                'calendar_state_changed': isChoiceConfirmation,
+                if (isChoiceConfirmation) 'choice_resolution': {'id': 'choice-1', 'state': 'confirmed', 'selected': 'confirm', 'expires_at': 0, 'confirm_label': '確認安排', 'cancel_label': '先不套用'},
               },
             })}\n',
           ),
@@ -295,4 +301,213 @@ void main() {
       );
     }
   }
+
+  testWidgets(
+    'initial voice question uses the public Ayue stream and returns its reply',
+    (tester) async {
+      prepareCacheBridgeFixture();
+      SharedPreferences.setMockInitialValues({});
+      final previousCache = AppCache.instanceForTesting;
+      final previousUser = AppSession.instance.user;
+      final previousMode = AppSession.instance.mode;
+      AppCache.instanceForTesting = AppCache(store: MemoryCacheStore());
+      final auth = _StreamAuth();
+      AppSession.instance.epoch++;
+      AppSession.instance.user = auth.owner.toMap();
+      AppSession.instance.mode = SessionMode.online;
+      final client = _StreamClient();
+      String? spokenReply;
+      String? spokenError;
+      AyueV3FinalResponse? canonicalResponse;
+      addTearDown(() {
+        AppSession.instance.epoch++;
+        AppCache.instanceForTesting = previousCache;
+        AppSession.instance.user = previousUser;
+        AppSession.instance.mode = previousMode;
+        PushNotificationService.instance.didChangeAppLifecycleState(
+          AppLifecycleState.paused,
+        );
+      });
+
+      await http.runWithClient(() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.getThemeData(ThemeType.light),
+            home: MatchChatPage(
+              authService: auth,
+              ayueV3Service: AyueV3ApiService(client: client),
+              matchmakingService: MatchmakingApiService(client: client),
+              initialVoiceMessage: '我現在的配對進度如何？',
+              onInitialVoiceReply: (value) => spokenReply = value,
+              onInitialVoiceError: (value) => spokenError = value,
+              onInitialVoiceResponse: (value) => canonicalResponse = value,
+            ),
+          ),
+        );
+        await _pump(tester);
+        await tester.runAsync(() async {
+          for (var index = 0; index < 20 && client.sent.isEmpty; index++) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+        });
+        await _pump(tester);
+        expect(client.sent, hasLength(1));
+        expect(client.sent.single['message'], '我現在的配對進度如何？');
+        expect(client.sent.single, isNot(contains('ai_room_id')));
+        expect(AppVoiceScopeRegistry.instance.context.scope, 'ayue_public');
+
+        client.event({
+          'type': 'final',
+          'response': {
+            'reply': '目前正在幫你尋找合適的對象。',
+            'choice_prompt': {
+              'id': 'choice-1',
+              'state': 'pending',
+              'expires_at': 0,
+              'confirm_label': '確認開始',
+              'cancel_label': '取消',
+            },
+          },
+        });
+        await tester.runAsync(() async {
+          await Future<void>.delayed(Duration.zero);
+        });
+        await _pump(tester);
+        expect(spokenReply, '目前正在幫你尋找合適的對象。');
+        expect(spokenError, isNull);
+        expect(canonicalResponse?.reply, spokenReply);
+
+        final scope = AppVoiceScopeRegistry.instance.current!;
+        late AppVoiceActionResult confirmation;
+        await tester.runAsync(() async {
+          confirmation = await scope.executeVoiceAction(
+            const AppVoiceAction(
+              actionId: 'voice-confirm-choice',
+              intent: 'ui.choice.activate',
+              arguments: <String, dynamic>{'action': 'confirm'},
+              confirmed: true,
+            ),
+          );
+        });
+        await _pump(tester);
+        expect(confirmation.success, isTrue, reason: confirmation.message);
+        expect(client.sent, hasLength(2));
+        expect(client.sent.last['message'], '');
+        expect(client.sent.last['choice_id'], 'choice-1');
+        expect(client.sent.last['choice_action'], 'confirm');
+        expect(find.byType(AyueCalendarPage), findsOneWidget);
+        unawaited(client.tokens.close());
+        await tester.pumpWidget(const SizedBox.shrink());
+        PushNotificationService.instance.didChangeAppLifecycleState(
+          AppLifecycleState.paused,
+        );
+        await tester.pump(const Duration(seconds: 4));
+      }, () => client);
+    },
+  );
+
+  testWidgets(
+    'initial voice question uses Private Ayue and returns a natural reply',
+    (tester) async {
+      prepareCacheBridgeFixture();
+      SharedPreferences.setMockInitialValues({});
+      final previousCache = AppCache.instanceForTesting;
+      final previousUser = AppSession.instance.user;
+      final previousMode = AppSession.instance.mode;
+      AppCache.instanceForTesting = AppCache(store: MemoryCacheStore());
+      final auth = _StreamAuth();
+      AppSession.instance.epoch++;
+      AppSession.instance.user = auth.owner.toMap();
+      AppSession.instance.mode = SessionMode.online;
+      final client = _StreamClient();
+      String? spokenReply;
+      String? spokenError;
+      AyueV3FinalResponse? canonicalResponse;
+      addTearDown(() {
+        AppSession.instance.epoch++;
+        AppCache.instanceForTesting = previousCache;
+        AppSession.instance.user = previousUser;
+        AppSession.instance.mode = previousMode;
+        PushNotificationService.instance.didChangeAppLifecycleState(
+          AppLifecycleState.paused,
+        );
+      });
+
+      await http.runWithClient(() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.getThemeData(ThemeType.light),
+            home: MediatorPrivateChatPage(
+              currentUserId: 'owner',
+              otherUserId: 'other',
+              otherUserName: '朋友',
+              ayueV3Service: AyueV3ApiService(client: client),
+              matchmakingService: MatchmakingApiService(client: client),
+              initialVoiceMessage: '我們以前聊過籃球嗎？',
+              onInitialVoiceReply: (value) => spokenReply = value,
+              onInitialVoiceError: (value) => spokenError = value,
+              onInitialVoiceResponse: (value) => canonicalResponse = value,
+            ),
+          ),
+        );
+        await _pump(tester);
+        await tester.runAsync(() async {
+          for (var index = 0; index < 30 && client.sent.isEmpty; index++) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+        });
+        await _pump(tester);
+        expect(client.sent, hasLength(1));
+        expect(client.sent.single['message'], '我們以前聊過籃球嗎？');
+        expect(AppVoiceScopeRegistry.instance.context.scope, 'ayue_private');
+
+        client.event({
+          'type': 'final',
+          'response': {'reply': '你們之前聊過籃球，可以從最近看的比賽繼續。'},
+        });
+        await tester.runAsync(() async {
+          await Future<void>.delayed(Duration.zero);
+        });
+        await _pump(tester);
+        expect(spokenReply, '你們之前聊過籃球，可以從最近看的比賽繼續。');
+        expect(spokenError, isNull);
+        expect(canonicalResponse?.reply, spokenReply);
+
+        final scope = AppVoiceScopeRegistry.instance.current!;
+        late AppVoiceActionResult followUp;
+        await tester.runAsync(() async {
+          followUp = await scope.executeVoiceAction(
+            const AppVoiceAction(
+              actionId: 'private-voice-follow-up',
+              intent: 'ayue.private_query',
+              arguments: <String, dynamic>{
+                'contact_name': '朋友',
+                'question': '那旅行呢？',
+              },
+              confirmed: true,
+            ),
+          );
+        });
+        await _pump(tester);
+        expect(followUp.success, isTrue, reason: followUp.message);
+        expect(client.sent, hasLength(2));
+        expect(client.sent.last['message'], '那旅行呢？');
+        expect(
+          find.byWidgetPredicate(
+            (widget) =>
+                widget is MarkdownMessageText &&
+                widget.assistant &&
+                widget.text == '你們也聊過旅行。',
+          ),
+          findsOneWidget,
+        );
+        unawaited(client.tokens.close());
+        await tester.pumpWidget(const SizedBox.shrink());
+        PushNotificationService.instance.didChangeAppLifecycleState(
+          AppLifecycleState.paused,
+        );
+        await tester.pump(const Duration(seconds: 4));
+      }, () => client);
+    },
+  );
 }

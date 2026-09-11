@@ -118,13 +118,17 @@ class _OtterDropdownFieldState<T> extends State<OtterDropdownField<T>> {
         if (menuLeft + menuWidth > screenWidth - horizontalMargin) {
           menuLeft = (screenWidth - horizontalMargin) - menuWidth;
         }
-        menuLeft = menuLeft.clamp(horizontalMargin, screenWidth - horizontalMargin - menuWidth);
+        menuLeft = menuLeft.clamp(
+          horizontalMargin,
+          screenWidth - horizontalMargin - menuWidth,
+        );
 
         // Top edge: prefer just below the field, but flip above if there's
         // not enough room below.
         final gap = 8.0;
         final belowTop = fieldBottom + gap;
-        final spaceBelow = screenHeight - fieldBottom - gap - screenPadding.bottom;
+        final spaceBelow =
+            screenHeight - fieldBottom - gap - screenPadding.bottom;
         final menuMaxHeight = (spaceBelow).clamp(80.0, 200.0);
         var menuTop = belowTop;
 
@@ -142,9 +146,7 @@ class _OtterDropdownFieldState<T> extends State<OtterDropdownField<T>> {
               child: Material(
                 type: MaterialType.transparency,
                 child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: menuMaxHeight,
-                  ),
+                  constraints: BoxConstraints(maxHeight: menuMaxHeight),
                   child: _OtterDropdownMenu<T>(
                     items: widget.items,
                     value: widget.value,
@@ -191,18 +193,37 @@ class _OtterDropdownFieldState<T> extends State<OtterDropdownField<T>> {
         behavior: HitTestBehavior.opaque,
         onTap: _toggleOverlay,
         child: Row(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisSize: widget.isExpanded ? MainAxisSize.max : MainAxisSize.min,
           children: [
-            Text(
-              currentLabel,
-              style: TextStyle(
-                color: hasValue
-                    ? tokens.onSurface
-                    : tokens.onSurfaceVariant,
-                fontSize: AppFontSize.medium,
-                fontWeight: FontWeight.w600,
+            if (widget.isExpanded)
+              Expanded(
+                child: Text(
+                  currentLabel,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                  style: TextStyle(
+                    color: hasValue
+                        ? tokens.onSurface
+                        : tokens.onSurfaceVariant,
+                    fontSize: AppFontSize.medium,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              )
+            else
+              Text(
+                currentLabel,
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: hasValue ? tokens.onSurface : tokens.onSurfaceVariant,
+                  fontSize: AppFontSize.medium,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-            ),
             const SizedBox(width: 4),
             Icon(
               _isOpen
@@ -237,7 +258,8 @@ class _OtterDropdownFieldState<T> extends State<OtterDropdownField<T>> {
         borderRadius: BorderRadius.circular(10),
         boxShadow: widget.boxShadow,
         border: Border.all(
-          color: widget.borderColor ??
+          color:
+              widget.borderColor ??
               (_isOpen
                   ? tokens.primary
                   : tokens.outlineVariant.withValues(alpha: 0.75)),
@@ -352,7 +374,8 @@ class _OtterActionMenuState extends State<OtterActionMenu> {
         menuLeft = menuLeft.clamp(16.0, screenWidth - menuWidth - 16.0);
 
         final gap = 6.0;
-        final spaceBelow = screenHeight - triggerBottom - gap - screenPadding.bottom;
+        final spaceBelow =
+            screenHeight - triggerBottom - gap - screenPadding.bottom;
         final menuMaxHeight = spaceBelow.clamp(80.0, 240.0);
         final menuTop = triggerBottom + gap;
 
@@ -521,7 +544,10 @@ class _OtterMenuActionCardState extends State<_OtterMenuActionCard>
                 onTap: () => widget.onSelect(action.value),
                 pressedScale: 0.98,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
                   child: Row(
                     children: [
                       if (action.icon != null) ...[

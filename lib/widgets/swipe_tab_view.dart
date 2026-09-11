@@ -8,10 +8,12 @@ class SwipeTabView extends StatefulWidget {
     required this.index,
     required this.onChanged,
     required this.children,
+    this.onTransitionCompleted,
   });
   final int index;
   final ValueChanged<int> onChanged;
   final List<Widget> children;
+  final ValueChanged<int>? onTransitionCompleted;
 
   @override
   State<SwipeTabView> createState() => _SwipeTabViewState();
@@ -21,6 +23,7 @@ class _SwipeTabViewState extends State<SwipeTabView> {
   late final PageController _controller = PageController(
     initialPage: widget.index,
   );
+  int? _programmaticTarget;
 
   @override
   void didUpdateWidget(covariant SwipeTabView oldWidget) {
@@ -28,12 +31,22 @@ class _SwipeTabViewState extends State<SwipeTabView> {
     if (oldWidget.index != widget.index &&
         _controller.hasClients &&
         _controller.page?.round() != widget.index) {
-      // Navigation taps change directly; swipes retain PageView's own motion.
+      _programmaticTarget = widget.index;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted &&
             _controller.hasClients &&
             _controller.page?.round() != widget.index) {
-          _controller.jumpToPage(widget.index);
+          _controller
+              .animateToPage(
+                widget.index,
+                duration: const Duration(milliseconds: 280),
+                curve: Curves.easeOutCubic,
+              )
+              .then((_) {
+                if (!mounted || _programmaticTarget != widget.index) return;
+                _programmaticTarget = null;
+                widget.onTransitionCompleted?.call(widget.index);
+              });
         }
       });
     }
@@ -57,8 +70,7 @@ class _SwipeTabViewState extends State<SwipeTabView> {
       controller: _controller,
       physics: const ClampingScrollPhysics(),
       onPageChanged: (index) {
-        // A navigation-driven jump already updated the parent. Do not notify
-        // it again synchronously from didUpdateWidget during the build phase.
+        if (_programmaticTarget != null) return;
         if (index != widget.index) widget.onChanged(index);
       },
       children: [

@@ -5,19 +5,73 @@ import 'package:flutter_test/flutter_test.dart';
 import 'dart:io';
 
 void main() {
-  testWidgets('main stack keeps a full viewport beside an offstage controller', (tester) async {
-    expect(File('lib/pages/main_page.dart').readAsStringSync(), contains('fit: StackFit.expand'));
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Stack(
-      fit: StackFit.expand,
-      children: [
-        Positioned.fill(child: SwipeTabView(index: 0, onChanged: (_) {},
-          children: const [Center(child: Text('visible tab'))])),
-        const Offstage(child: SizedBox()),
-      ],
-    ))));
-    expect(tester.getSize(find.byType(PageView)), const Size(800, 600));
-    expect(find.text('visible tab').hitTestable(), findsOneWidget);
+  testWidgets('programmatic main-tab changes animate before completing', (
+    tester,
+  ) async {
+    var selected = 0;
+    var completed = -1;
+    late StateSetter update;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) {
+            update = setState;
+            return SwipeTabView(
+              index: selected,
+              onChanged: (value) => setState(() => selected = value),
+              onTransitionCompleted: (value) => completed = value,
+              children: const [Text('0'), Text('1'), Text('2'), Text('3')],
+            );
+          },
+        ),
+      ),
+    );
+
+    update(() => selected = 3);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    final page = tester
+        .widget<PageView>(find.byType(PageView))
+        .controller!
+        .page!;
+    expect(page, greaterThan(0));
+    expect(page, lessThan(3));
+    expect(completed, -1);
+    await tester.pumpAndSettle();
+    expect(completed, 3);
   });
+
+  testWidgets(
+    'main stack keeps a full viewport beside an offstage controller',
+    (tester) async {
+      expect(
+        File('lib/pages/main_page.dart').readAsStringSync(),
+        contains('fit: StackFit.expand'),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Stack(
+              fit: StackFit.expand,
+              children: [
+                Positioned.fill(
+                  child: SwipeTabView(
+                    index: 0,
+                    onChanged: (_) {},
+                    children: const [Center(child: Text('visible tab'))],
+                  ),
+                ),
+                const Offstage(child: SizedBox()),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(tester.getSize(find.byType(PageView)), const Size(800, 600));
+      expect(find.text('visible tab').hitTestable(), findsOneWidget);
+    },
+  );
   for (final mouse in [false, true]) {
     testWidgets(
       'swipes and navigation agree; page state survives mouse=$mouse',

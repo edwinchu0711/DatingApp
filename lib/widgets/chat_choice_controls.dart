@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../services/ayue_v3_api_service.dart';
+import '../services/app_voice/app_voice_visible_choice_registry.dart';
 
 /// Confirmation controls rendered inside an ordinary AI chat bubble.
 class ChatChoiceControls extends StatefulWidget {
@@ -30,12 +31,78 @@ class _ChatChoiceControlsState extends State<ChatChoiceControls> {
   void initState() {
     super.initState();
     _scheduleExpiry();
+    _scheduleRegistrationSync();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _scheduleRegistrationSync();
   }
 
   @override
   void didUpdateWidget(covariant ChatChoiceControls oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.rawChoice != widget.rawChoice) _scheduleExpiry();
+    if (oldWidget.rawChoice != widget.rawChoice ||
+        oldWidget.onSelected != widget.onSelected ||
+        oldWidget.processing != widget.processing) {
+      _scheduleExpiry();
+      _scheduleRegistrationSync();
+    }
+  }
+
+  void _scheduleRegistrationSync() {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncRegistration());
+  }
+
+  void _syncRegistration() {
+    if (!mounted) return;
+    final choice = _choice;
+    if (choice == null ||
+        choice.hubOnly ||
+        choice.state != 'pending' ||
+        choice.isExpired ||
+        widget.processing ||
+        widget.onSelected == null) {
+      AppVoiceVisibleChoiceRegistry.instance.unregister(this);
+      return;
+    }
+    AppVoiceVisibleChoiceRegistry.instance.register(
+      this,
+      choiceId: choice.id,
+      isCurrentRoute: () =>
+          mounted && (ModalRoute.of(context)?.isCurrent ?? true),
+      isVisible: _isVisibleOnScreen,
+      isAvailable: () {
+        final current = _choice;
+        return mounted &&
+            !widget.processing &&
+            current?.id == choice.id &&
+            current?.state == 'pending' &&
+            current?.isExpired == false &&
+            widget.onSelected != null;
+      },
+      onSelected: (choiceId, action) async {
+        final current = _choice;
+        if (!mounted ||
+            current?.id != choiceId ||
+            current?.state != 'pending' ||
+            current?.isExpired != false ||
+            widget.onSelected == null) {
+          throw StateError('choice_not_available');
+        }
+        await widget.onSelected!(choiceId, action);
+      },
+    );
+  }
+
+  bool _isVisibleOnScreen() {
+    if (!mounted) return false;
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return false;
+    final topLeft = box.localToGlobal(Offset.zero);
+    final rect = topLeft & box.size;
+    return rect.overlaps(Offset.zero & MediaQuery.sizeOf(context));
   }
 
   void _scheduleExpiry() {
@@ -51,12 +118,18 @@ class _ChatChoiceControlsState extends State<ChatChoiceControls> {
     );
     if (remaining <= Duration.zero) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) setState(() {});
+        if (mounted) {
+          setState(() {});
+          _syncRegistration();
+        }
       });
       return;
     }
     _expiryTimer = Timer(remaining, () {
-      if (mounted) setState(() {});
+      if (mounted) {
+        setState(() {});
+        _syncRegistration();
+      }
     });
   }
 
@@ -177,6 +250,7 @@ class _ChatChoiceControlsState extends State<ChatChoiceControls> {
 
   @override
   void dispose() {
+    AppVoiceVisibleChoiceRegistry.instance.unregister(this);
     _expiryTimer?.cancel();
     super.dispose();
   }

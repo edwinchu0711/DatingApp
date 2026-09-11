@@ -11,6 +11,53 @@ import 'match_results_page.dart';
 import 'matching_page.dart';
 import 'settings_page.dart';
 
+class MainPageController extends ChangeNotifier {
+  MainPageController._();
+
+  static final MainPageController instance = MainPageController._();
+  int? _requestedIndex;
+  int? _selectionTarget;
+  Completer<void>? _selectionCompletion;
+
+  bool get ready => hasListeners;
+
+  int? takeRequestedIndex() {
+    final value = _requestedIndex;
+    _requestedIndex = null;
+    return value;
+  }
+
+  Future<void> select(int index) {
+    final target = index.clamp(0, 3);
+    _selectionCompletion?.complete();
+    final completion = Completer<void>();
+    _selectionCompletion = completion;
+    _selectionTarget = target;
+    _requestedIndex = target;
+    notifyListeners();
+    // A listener may complete the selection synchronously when the requested
+    // tab is already visible. Keep the local completer instead of reading the
+    // nullable field again after notifyListeners().
+    return completion.future.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () {
+        if (identical(_selectionCompletion, completion)) {
+          _selectionCompletion = null;
+          _selectionTarget = null;
+        }
+      },
+    );
+  }
+
+  void completeSelection(int index) {
+    if (_selectionTarget != index) return;
+    _selectionTarget = null;
+    final completion = _selectionCompletion;
+    _selectionCompletion = null;
+    if (completion != null && !completion.isCompleted) completion.complete();
+  }
+}
+
 class MainPage extends StatefulWidget {
   const MainPage({super.key});
 
@@ -35,7 +82,13 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    MainPageController.instance.addListener(_handleExternalSelection);
     unawaited(_refreshLocationOnEntry());
+  }
+
+  void _handleExternalSelection() {
+    final index = MainPageController.instance.takeRequestedIndex();
+    if (index != null && mounted) _onItemTapped(index);
   }
 
   Future<void> _refreshLocationOnEntry() async {
@@ -53,10 +106,16 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    MainPageController.instance.removeListener(_handleExternalSelection);
     super.dispose();
   }
 
   void _onItemTapped(int index) {
+    if (_selectedIndex == index) {
+      if (index == 0) _chatListKey.currentState?.refreshFromParent();
+      MainPageController.instance.completeSelection(index);
+      return;
+    }
     setState(() {
       if (index == 0 && _selectedIndex != 0) {
         _chatListKey.currentState?.refreshFromParent();
@@ -87,6 +146,8 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
               child: SwipeTabView(
                 index: _selectedIndex,
                 onChanged: _onItemTapped,
+                onTransitionCompleted:
+                    MainPageController.instance.completeSelection,
                 children: _pages.take(4).toList(),
               ),
             ),

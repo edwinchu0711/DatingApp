@@ -1,6 +1,11 @@
 import 'package:dating_app/theme/app_typography.dart';
+import '../navigation/app_page_route.dart';
 import '../widgets/chat_composer_input.dart';
 import '../services/app_session.dart';
+import '../services/app_voice/app_voice_conversation_updates.dart';
+import '../services/app_voice/app_voice_models.dart';
+import '../services/app_voice/app_voice_scope.dart';
+import '../services/app_voice/app_voice_visible_choice_registry.dart';
 import '../services/cache/room_cache_mixin.dart';
 import 'dart:async';
 import 'dart:ui';
@@ -17,6 +22,7 @@ import '../services/streaming_text_pacer.dart';
 import '../widgets/chat_gif_content.dart';
 import '../widgets/chat_choice_controls.dart';
 import '../widgets/custom_widgets.dart';
+import 'ayue_calendar_page.dart';
 
 const String kMediatorDateCoordinationQuickAction = '幫我問對方要不要一起安排約會';
 
@@ -32,6 +38,10 @@ class MediatorPrivateChatPage extends StatefulWidget {
   final String otherUserName;
   final MatchmakingApiService? matchmakingService;
   final AyueV3ApiService? ayueV3Service;
+  final String? initialVoiceMessage;
+  final ValueChanged<String>? onInitialVoiceReply;
+  final ValueChanged<String>? onInitialVoiceError;
+  final ValueChanged<AyueV3FinalResponse>? onInitialVoiceResponse;
 
   const MediatorPrivateChatPage({
     super.key,
@@ -40,6 +50,10 @@ class MediatorPrivateChatPage extends StatefulWidget {
     required this.otherUserName,
     this.matchmakingService,
     this.ayueV3Service,
+    this.initialVoiceMessage,
+    this.onInitialVoiceReply,
+    this.onInitialVoiceError,
+    this.onInitialVoiceResponse,
   });
 
   @override
@@ -48,7 +62,8 @@ class MediatorPrivateChatPage extends StatefulWidget {
 }
 
 class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
-    with RoomCacheMixin<MediatorPrivateChatPage> {
+    with RoomCacheMixin<MediatorPrivateChatPage>
+    implements AppVoicePageScope {
   late final MatchmakingApiService _matchmakingService =
       widget.matchmakingService ?? MatchmakingApiService();
   late final AyueV3ApiService _ayueV3Service =
@@ -62,6 +77,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
   bool _notificationsEnabled = true;
   bool _isUpdatingNotifications = false;
   Timer? _pollingTimer;
+  StreamSubscription<AppVoiceConversationUpdate>? _voiceUpdateSubscription;
 
   static const List<String> _quickActions = [
     kMediatorDateCoordinationQuickAction,
@@ -71,15 +87,38 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
   late final StreamingTextPacer _streamingTextPacer;
   int? _streamingPendingIndex;
   String? _processingChoiceId;
+  Completer<(AyueV3FinalResponse?, String?)>? _voiceChoiceOutcome;
+  bool _initialVoiceMessageSent = false;
+
+  @override
+  AppVoicePageContext get voiceContext => AppVoicePageContext(
+    scope: 'ayue_private',
+    featureStatus: <String, dynamic>{'contact_name': widget.otherUserName},
+  );
 
   @override
   void initState() {
     super.initState();
     _streamingTextPacer = StreamingTextPacer(onText: _renderStreamingText);
+    AppVoiceScopeRegistry.instance.register(this);
+    _voiceUpdateSubscription = AppVoiceConversationUpdates.instance.stream
+        .listen(_handleVoiceConversationUpdate);
     unawaited(_activatePrivateChat());
     unawaited(_loadNotificationPreference());
-    _openCachedConversation();
+    unawaited(
+      _openCachedConversation().then((_) => _sendInitialVoiceMessage()),
+    );
     _startPolling();
+  }
+
+  void _handleVoiceConversationUpdate(AppVoiceConversationUpdate update) {
+    if (!mounted ||
+        update.surface != AppVoiceConversationSurface.privateAyue ||
+        update.userId != widget.currentUserId ||
+        update.otherUserId != widget.otherUserId) {
+      return;
+    }
+    unawaited(_loadMessages(silent: true));
   }
 
   String get _conversationId =>
@@ -282,6 +321,108 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     }
   }
 
+  Future<void> _sendInitialVoiceMessage() async {
+    if (_initialVoiceMessageSent || !mounted) return;
+    final prompt = widget.initialVoiceMessage?.trim() ?? '';
+    if (prompt.isEmpty) return;
+    if (!roomActionsEnabled) {
+      _initialVoiceMessageSent = true;
+      widget.onInitialVoiceError?.call('離線模式不能詢問阿月悄悄話。');
+      return;
+    }
+    _initialVoiceMessageSent = true;
+    await _sendMessage(
+      overrideText: prompt,
+      onReply: widget.onInitialVoiceReply,
+      onError: widget.onInitialVoiceError,
+      onResponse: widget.onInitialVoiceResponse,
+    );
+  }
+
+  @override
+  Future<AppVoiceActionResult> executeVoiceAction(AppVoiceAction action) async {
+    if (action.intent != 'ayue.private_query' &&
+        action.intent != 'ui.choice.activate') {
+      return const AppVoiceActionResult.failure('這個悄悄話操作目前不支援。');
+    }
+    final requestedContact =
+        action.arguments['contact_name']?.toString().trim() ?? '';
+    if (requestedContact.isNotEmpty &&
+        _normalizedName(requestedContact) !=
+            _normalizedName(widget.otherUserName)) {
+      return AppVoiceActionResult.failure(
+        '目前開啟的是${widget.otherUserName}的悄悄話，請重新指定對象。',
+      );
+    }
+    final prompt = action.intent == 'ui.choice.activate'
+        ? (action.arguments['action']?.toString() == 'cancel' ? '取消' : '確認')
+        : action.arguments['question']?.toString().trim() ?? '';
+    if (prompt.isEmpty) {
+      return const AppVoiceActionResult.failure('悄悄話問題是空的。');
+    }
+    final choiceAction = _voiceChoiceAction(prompt);
+    AyueV3FinalResponse? response;
+    String? error;
+    if (choiceAction != null) {
+      final completion = Completer<(AyueV3FinalResponse?, String?)>();
+      _voiceChoiceOutcome = completion;
+      final button = await AppVoiceVisibleChoiceRegistry.instance.activate(
+        choiceAction,
+      );
+      if (!button.activated) {
+        if (identical(_voiceChoiceOutcome, completion)) {
+          _voiceChoiceOutcome = null;
+        }
+        return AppVoiceActionResult.failure(button.message);
+      }
+      final outcome = await completion.future.timeout(
+        const Duration(minutes: 2),
+        onTimeout: () => (null, '按鈕已觸發，但等待悄悄話結果逾時。'),
+      );
+      response = outcome.$1;
+      error = outcome.$2;
+    } else {
+      await _sendMessage(
+        overrideText: prompt,
+        onResponse: (value) => response = value,
+        onError: (value) => error = value,
+      );
+    }
+    final finalResponse = response;
+    if (finalResponse == null) {
+      return AppVoiceActionResult.failure(error ?? '悄悄話這次沒有完成回覆。');
+    }
+    if (choiceAction == 'confirm' &&
+        action.arguments['domain']?.toString() == 'calendar' &&
+        !finalResponse.calendarStateChanged) {
+      return const AppVoiceActionResult.failure('行事曆尚未真的變更，我沒有把它當成成功。');
+    }
+    if (finalResponse.calendarStateChanged && mounted) {
+      unawaited(
+        Navigator.of(context).push<void>(
+          AppPageRoute<void>(
+            builder: (_) => AyueCalendarPage(userId: widget.currentUserId),
+          ),
+        ),
+      );
+    }
+    final reply = finalResponse.messages
+        .map((item) => item.trim())
+        .where((item) => item.isNotEmpty)
+        .join('\n\n');
+    final spokenReply = reply.isNotEmpty ? reply : finalResponse.reply.trim();
+    return spokenReply.isEmpty
+        ? const AppVoiceActionResult.failure('悄悄話這次沒有文字回覆。')
+        : AppVoiceActionResult.success(spokenReply);
+  }
+
+  String _normalizedName(String value) =>
+      value.toLowerCase().replaceAll(RegExp(r'[\s，,。.!！?？]'), '');
+
+  String? _voiceChoiceAction(String message) {
+    return appVoiceVisibleChoiceAction(message);
+  }
+
   List<_PrivateChatEntry> _retainHistoryPresentationIdentities(
     List<_PrivateChatEntry> incoming,
   ) {
@@ -305,16 +446,27 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
         .toList();
   }
 
-  Future<void> _sendMessage([
+  Future<void> _sendMessage({
     String? overrideText,
     String? choiceId,
     String? choiceAction,
-  ]) async {
-    if (!roomActionsEnabled) return;
+    ValueChanged<String>? onReply,
+    ValueChanged<String>? onError,
+    ValueChanged<AyueV3FinalResponse>? onResponse,
+  }) async {
+    if (!roomActionsEnabled) {
+      _completeVoiceChoice(null, '目前這個悄悄話房間無法送出訊息。');
+      onError?.call('目前這個悄悄話房間無法送出訊息。');
+      return;
+    }
     final text = (overrideText ?? _messageController.text).trim();
     final isChoiceAction =
         choiceId?.isNotEmpty == true && choiceAction?.isNotEmpty == true;
-    if ((!isChoiceAction && text.isEmpty) || _isSending) return;
+    if ((!isChoiceAction && text.isEmpty) || _isSending) {
+      _completeVoiceChoice(null, '阿月正忙碌或悄悄話問題是空的。');
+      onError?.call('阿月正忙碌或悄悄話問題是空的。');
+      return;
+    }
     if (!isChoiceAction) _messageController.clear();
     final pendingIndex = _messages.length + (isChoiceAction ? 0 : 1);
     setState(() {
@@ -382,6 +534,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       if (response.choiceResolution != null) {
         _applyChoiceProjection(response.choiceResolution!);
       }
+      _completeVoiceChoice(response, null);
+      onResponse?.call(response);
       final metadata = <String, dynamic>{
         if (response.choicePrompt != null)
           'choice_prompt': response.choicePrompt!.toJson(),
@@ -412,6 +566,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       _streamingPendingIndex = null;
       _streamingTextPacer.reset();
       _scrollToEnd(animated: true);
+      onReply?.call(response.reply);
     } catch (e) {
       await _streamingTextPacer.drain();
       final hasPartial = _streamingTextPacer.hasVisibleText;
@@ -436,6 +591,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       _streamingPendingIndex = null;
       _streamingTextPacer.reset();
       if (mounted) _showError(e.toString());
+      _completeVoiceChoice(null, e.toString());
+      onError?.call(e.toString());
       if (!hasPartial) unawaited(_loadMessages(silent: true));
     } finally {
       if (mounted) {
@@ -448,7 +605,18 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
   }
 
   Future<void> _sendChoice(String choiceId, String action) {
-    return _sendMessage('', choiceId, action);
+    return _sendMessage(
+      overrideText: '',
+      choiceId: choiceId,
+      choiceAction: action,
+    );
+  }
+
+  void _completeVoiceChoice(AyueV3FinalResponse? response, String? error) {
+    final completion = _voiceChoiceOutcome;
+    if (completion == null || completion.isCompleted) return;
+    completion.complete((response, error));
+    _voiceChoiceOutcome = null;
   }
 
   void _markPendingChoicesAutoCancelled() {
@@ -707,7 +875,9 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
               ).withValues(alpha: 0.35),
               foregroundColor: DreamyColors.textPrimaryColor(context),
             ),
-            onPressed: _isSending ? null : () => _sendMessage(action),
+            onPressed: _isSending
+                ? null
+                : () => _sendMessage(overrideText: action),
             child: Text(
               action,
               style: TextStyle(
@@ -914,6 +1084,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
 
   @override
   void dispose() {
+    _completeVoiceChoice(null, '悄悄話已關閉。');
+    AppVoiceScopeRegistry.instance.unregister(this);
     unawaited(
       PushNotificationService.instance.clearActiveChat(
         surface: NotificationSurface.mediatorPrivate,
@@ -921,6 +1093,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       ),
     );
     _pollingTimer?.cancel();
+    unawaited(_voiceUpdateSubscription?.cancel());
     _streamingTextPacer.dispose();
     _matchmakingService.dispose();
     _ayueV3Service.dispose();

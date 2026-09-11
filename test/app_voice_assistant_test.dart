@@ -1,0 +1,1541 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:dating_app/services/app_session.dart';
+import 'package:dating_app/services/app_voice/app_voice_client.dart';
+import 'package:dating_app/services/app_voice/app_voice_coordinator.dart';
+import 'package:dating_app/services/app_voice/app_voice_models.dart';
+import 'package:dating_app/services/app_voice/app_voice_preferences.dart';
+import 'package:dating_app/services/app_voice/app_voice_scope.dart';
+import 'package:dating_app/services/app_voice/app_voice_speech.dart';
+import 'package:dating_app/services/app_voice/app_voice_visible_choice_registry.dart';
+import 'package:dating_app/widgets/app_voice_assistant_overlay.dart';
+import 'package:dating_app/pages/create_post_page.dart';
+import 'package:dating_app/pages/settings_page.dart';
+import 'package:dating_app/pages/voice_assistant_settings_page.dart';
+import 'package:dating_app/theme/app_theme.dart';
+import 'package:dating_app/widgets/custom_widgets.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeClient implements AppVoiceClient {
+  final StreamController<AppVoiceEvent> controller =
+      StreamController<AppVoiceEvent>.broadcast();
+  bool _connected = false;
+  final List<String> utterances = <String>[];
+  final List<Uint8List> audioFrames = <Uint8List>[];
+  final List<Map<String, String>> confirmationResponses =
+      <Map<String, String>>[];
+  final List<(String, AppVoiceActionResult)> actionResults =
+      <(String, AppVoiceActionResult)>[];
+  int interruptCount = 0;
+  int connectCount = 0;
+  int closeCount = 0;
+  String? lastInputMode;
+  String? lastOutputMode;
+  bool liveAudio = false;
+  bool fullDuplex = false;
+  bool structuredConfirmation = false;
+  AppVoicePageContext? lastContext;
+
+  @override
+  bool get connected => _connected;
+
+  @override
+  String get consentVersion => 'demo-free-gemini-live-v2';
+
+  @override
+  bool get supportsLiveAudio => liveAudio;
+
+  @override
+  bool get supportsFullDuplex => fullDuplex;
+
+  @override
+  bool get supportsStructuredConfirmation => structuredConfirmation;
+
+  @override
+  Stream<AppVoiceEvent> get events => controller.stream;
+
+  @override
+  Future<void> prepare() async {}
+
+  @override
+  Future<void> connect({
+    required String userId,
+    required AppVoicePageContext context,
+    required String inputMode,
+    required String outputMode,
+  }) async {
+    connectCount++;
+    lastContext = context;
+    lastInputMode = inputMode;
+    lastOutputMode = outputMode;
+    _connected = true;
+  }
+
+  @override
+  Future<void> close() async {
+    closeCount++;
+    _connected = false;
+  }
+
+  void disconnect() {
+    _connected = false;
+    controller.add(const AppVoiceEvent('closed'));
+  }
+
+  @override
+  Future<void> dispose() async => controller.close();
+
+  @override
+  void endAudio() {}
+
+  @override
+  void sendActionResult(String actionId, AppVoiceActionResult result) =>
+      actionResults.add((actionId, result));
+
+  @override
+  void sendAudio(Uint8List bytes) => audioFrames.add(Uint8List.fromList(bytes));
+
+  @override
+  void sendUtterance(String text) => utterances.add(text);
+
+  @override
+  void sendInterrupt() => interruptCount++;
+
+  @override
+  void sendConfirmationResponse({
+    required String confirmationId,
+    required String spokenPhrase,
+  }) {
+    confirmationResponses.add(<String, String>{
+      'confirmation_id': confirmationId,
+      'spoken_phrase': spokenPhrase,
+    });
+  }
+
+  @override
+  void updateContext(AppVoicePageContext context) => lastContext = context;
+}
+
+class _Scope implements AppVoicePageScope {
+  final String name;
+  _Scope(this.name);
+
+  @override
+  AppVoicePageContext get voiceContext => AppVoicePageContext(scope: name);
+
+  @override
+  Future<AppVoiceActionResult> executeVoiceAction(AppVoiceAction action) async {
+    return const AppVoiceActionResult.success('ok');
+  }
+}
+
+class _FakeSpeech implements AppVoiceSpeechDriver {
+  int startCount = 0;
+  int wakeStartCount = 0;
+  int onDeviceStartCount = 0;
+  int playCount = 0;
+  int stopPlaybackCount = 0;
+  int liveStartCount = 0;
+  int liveFinishCount = 0;
+  int bargeInStartCount = 0;
+  final List<Uint8List> liveChunks = <Uint8List>[];
+  bool livePcm = false;
+  bool duplexInput = false;
+  bool _listening = false;
+  bool _usingFallback = false;
+  ValueChanged<String>? _onFinal;
+  ValueChanged<String>? _bargePartial;
+  ValueChanged<String>? _bargeFinal;
+  ValueChanged<Uint8List>? _duplexAudio;
+
+  @override
+  bool get listening => _listening || _usingFallback;
+
+  @override
+  bool get usingFallback => _usingFallback;
+
+  @override
+  bool get supportsLivePcm => livePcm;
+
+  @override
+  bool get supportsDuplexInput => duplexInput;
+
+  @override
+  bool get usingDuplex => _usingDuplex;
+
+  bool _usingDuplex = false;
+
+  @override
+  Future<bool> startWakeWord({
+    required ValueChanged<String> onPartial,
+    required ValueChanged<String> onFinal,
+    required ValueChanged<String> onError,
+    VoidCallback? onListeningEnded,
+  }) async {
+    startCount++;
+    wakeStartCount++;
+    _listening = true;
+    _onFinal = onFinal;
+    return true;
+  }
+
+  @override
+  Future<bool> startOnDevice({
+    required ValueChanged<String> onPartial,
+    required ValueChanged<String> onFinal,
+    required ValueChanged<String> onError,
+    VoidCallback? onListeningEnded,
+  }) async {
+    startCount++;
+    onDeviceStartCount++;
+    _listening = true;
+    _onFinal = onFinal;
+    return true;
+  }
+
+  void finish(String text) {
+    _listening = false;
+    _onFinal?.call(text);
+  }
+
+  @override
+  Future<bool> startGeminiFallback({
+    required ValueChanged<Uint8List> onAudio,
+    VoidCallback? onSpeechEnd,
+  }) async {
+    _usingFallback = true;
+    return true;
+  }
+
+  @override
+  Future<bool> startBargeIn({
+    required ValueChanged<String> onPartial,
+    required ValueChanged<String> onFinal,
+    required ValueChanged<String> onError,
+    VoidCallback? onListeningEnded,
+  }) async {
+    bargeInStartCount++;
+    _listening = true;
+    _bargePartial = onPartial;
+    _bargeFinal = onFinal;
+    return true;
+  }
+
+  @override
+  Future<bool> startLiveDuplex({
+    required ValueChanged<Uint8List> onAudio,
+    ValueChanged<bool>? onCaptureState,
+  }) async {
+    if (!duplexInput) return false;
+    _usingDuplex = true;
+    _listening = true;
+    _duplexAudio = onAudio;
+    onCaptureState?.call(true);
+    return true;
+  }
+
+  void sendDuplexAudio(Uint8List bytes) => _duplexAudio?.call(bytes);
+
+  void bargePartial(String text) => _bargePartial?.call(text);
+  void bargeFinal(String text) {
+    _listening = false;
+    _bargeFinal?.call(text);
+  }
+
+  @override
+  Future<void> stopListening() async {
+    _listening = false;
+    _usingFallback = false;
+    _usingDuplex = false;
+  }
+
+  @override
+  Future<void> playGemini(Uint8List bytes) async {
+    playCount++;
+    _listening = false;
+  }
+
+  @override
+  Future<void> startLivePcm({int sampleRate = 24000}) async {
+    liveStartCount++;
+  }
+
+  @override
+  Future<void> addLivePcm(Uint8List bytes) async => liveChunks.add(bytes);
+
+  @override
+  Future<void> finishLivePcm() async => liveFinishCount++;
+
+  @override
+  Future<void> stopPlayback() async => stopPlaybackCount++;
+
+  @override
+  Future<void> dispose() async {}
+
+  @override
+  Future<void> stopAll() async {
+    _listening = false;
+    _usingFallback = false;
+    _usingDuplex = false;
+  }
+}
+
+Uint8List _pcm16(int sample, Duration duration) {
+  const sampleRate = 16000;
+  final sampleCount = sampleRate * duration.inMilliseconds ~/ 1000;
+  final data = ByteData(sampleCount * 2);
+  for (var index = 0; index < sampleCount; index++) {
+    data.setInt16(index * 2, sample, Endian.little);
+  }
+  return data.buffer.asUint8List();
+}
+
+Uint8List _pcmPattern(List<int> pattern, {int repeats = 80}) {
+  final data = ByteData(pattern.length * repeats * 2);
+  var index = 0;
+  for (var repeat = 0; repeat < repeats; repeat++) {
+    for (final sample in pattern) {
+      data.setInt16(index * 2, sample, Endian.little);
+      index++;
+    }
+  }
+  return data.buffer.asUint8List();
+}
+
+Uint8List _pcmWav({int sampleRate = 24000, int durationMs = 1000}) {
+  final audioBytes = sampleRate * 2 * durationMs ~/ 1000;
+  final bytes = Uint8List(44 + audioBytes);
+  final data = ByteData.sublistView(bytes);
+  void text(int offset, String value) {
+    for (var index = 0; index < value.length; index++) {
+      bytes[offset + index] = value.codeUnitAt(index);
+    }
+  }
+
+  text(0, 'RIFF');
+  data.setUint32(4, 36 + audioBytes, Endian.little);
+  text(8, 'WAVE');
+  text(12, 'fmt ');
+  data.setUint32(16, 16, Endian.little);
+  data.setUint16(20, 1, Endian.little);
+  data.setUint16(22, 1, Endian.little);
+  data.setUint32(24, sampleRate, Endian.little);
+  data.setUint32(28, sampleRate * 2, Endian.little);
+  data.setUint16(32, 2, Endian.little);
+  data.setUint16(34, 16, Endian.little);
+  text(36, 'data');
+  data.setUint32(40, audioBytes, Endian.little);
+  return bytes;
+}
+
+void main() {
+  test('Android Live playback stays on the voice-call audio route', () {
+    final source = File(
+      'android/app/src/main/kotlin/com/misproject/dating_app/MainActivity.kt',
+    ).readAsStringSync();
+
+    expect(source, contains('AudioManager.STREAM_VOICE_CALL'));
+    expect(source, contains('AudioAttributes.USAGE_VOICE_COMMUNICATION'));
+    expect(source, contains('AudioManager.MODE_IN_COMMUNICATION'));
+    expect(source, contains('setCommunicationDevice'));
+    expect(source, contains('AudioDeviceInfo.TYPE_BUILTIN_SPEAKER'));
+    expect(source, contains('audioManager.isSpeakerphoneOn = true'));
+    expect(source, isNot(contains('AudioAttributes.USAGE_MEDIA')));
+    expect(source, isNot(contains('AudioManager.STREAM_MUSIC')));
+    final manifest = File(
+      'android/app/src/main/AndroidManifest.xml',
+    ).readAsStringSync();
+    expect(manifest, contains('android.permission.MODIFY_AUDIO_SETTINGS'));
+  });
+
+  test(
+    'client accepts capability when demo-only restriction is disabled',
+    () async {
+      final client = AppVoiceSocketClient(
+        httpClient: MockClient((request) async {
+          expect(request.url.path, '/api/app-voice/capability');
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'enabled': true,
+              'demo_only': false,
+              'consent_version': 'demo-free-gemini-live-v2',
+              'protocol_version': 3,
+              'gemini_live_audio': true,
+              'full_duplex_live': true,
+              'structured_confirmation': true,
+            }),
+            200,
+          );
+        }),
+      );
+      addTearDown(client.dispose);
+
+      await client.prepare();
+
+      expect(client.consentVersion, 'demo-free-gemini-live-v2');
+      expect(client.supportsLiveAudio, isTrue);
+      expect(client.supportsFullDuplex, isTrue);
+      expect(client.supportsStructuredConfirmation, isTrue);
+    },
+  );
+
+  test('scope registry restores the previous page scope', () {
+    final first = _Scope('profile');
+    final second = _Scope('post');
+    AppVoiceScopeRegistry.instance.register(first);
+    AppVoiceScopeRegistry.instance.register(second);
+    expect(AppVoiceScopeRegistry.instance.context.scope, 'post');
+
+    AppVoiceScopeRegistry.instance.unregister(second);
+    expect(AppVoiceScopeRegistry.instance.context.scope, 'profile');
+    AppVoiceScopeRegistry.instance.unregister(first);
+    expect(AppVoiceScopeRegistry.instance.context.scope, 'global');
+  });
+
+  test('Gemini fallback VAD ends a turn after speech and silence', () {
+    final detector = Pcm16SpeechEndDetector(
+      speechRmsThreshold: 100,
+      trailingSilence: const Duration(milliseconds: 900),
+    );
+
+    expect(
+      detector.add(_pcm16(1500, const Duration(milliseconds: 200))),
+      isFalse,
+    );
+    expect(detector.add(_pcm16(0, const Duration(milliseconds: 800))), isFalse);
+    expect(detector.add(_pcm16(0, const Duration(milliseconds: 120))), isTrue);
+  });
+
+  test('duplex PCM chunker emits exact 40ms frames', () {
+    final chunker = Pcm16LiveChunker();
+    expect(chunker.add(Uint8List(600)), isEmpty);
+    final first = chunker.add(Uint8List(1000)).toList();
+    expect(first, hasLength(1));
+    expect(first.single, hasLength(1280));
+    final second = chunker.add(Uint8List(960)).toList();
+    expect(second, hasLength(1));
+    expect(second.single, hasLength(1280));
+  });
+
+  test('playback echo is muted but sustained nearby speech can interrupt', () {
+    final gate = Pcm16BargeInEchoGate(
+      calibrationFrames: 2,
+      requiredLoudFrames: 2,
+      minimumInterruptRms: 500,
+      echoMultiplier: 1.5,
+    )..beginPlayback();
+    final echo = _pcm16(1000, const Duration(milliseconds: 40));
+    final user = _pcm16(4000, const Duration(milliseconds: 40));
+
+    expect(gate.filterMicrophone(echo).every((byte) => byte == 0), isTrue);
+    expect(gate.filterMicrophone(echo).every((byte) => byte == 0), isTrue);
+    expect(gate.filterMicrophone(echo).every((byte) => byte == 0), isTrue);
+    expect(gate.filterMicrophone(user).every((byte) => byte == 0), isTrue);
+    expect(gate.filterMicrophone(user), orderedEquals(user));
+    expect(gate.bargeInDetected, isTrue);
+
+    gate.endPlayback();
+    expect(gate.filterMicrophone(echo), same(echo));
+  });
+
+  test('playback reference correlation suppresses delayed self audio', () {
+    final gate = Pcm16BargeInEchoGate(
+      calibrationFrames: 0,
+      minimumInterruptRms: 500,
+    )..beginPlayback();
+    final rendered = _pcmPattern(<int>[-4200, -700, 3500, 900, 2600, -1800]);
+    gate.addPlaybackReference(rendered, sampleRate: 16000);
+
+    final filtered = gate.filterMicrophone(rendered);
+    expect(filtered.every((byte) => byte == 0), isTrue);
+    expect(gate.bargeInDetected, isFalse);
+  });
+
+  test('default echo gate ignores short loud bursts before interrupting', () {
+    final gate = Pcm16BargeInEchoGate()..beginPlayback();
+    final echo = _pcm16(900, const Duration(milliseconds: 40));
+    final nearbySpeech = _pcm16(6000, const Duration(milliseconds: 40));
+    for (var index = 0; index < 11; index++) {
+      gate.filterMicrophone(echo);
+    }
+    for (var index = 0; index < 5; index++) {
+      expect(
+        gate.filterMicrophone(nearbySpeech).every((byte) => byte == 0),
+        isTrue,
+      );
+    }
+    expect(gate.filterMicrophone(nearbySpeech), orderedEquals(nearbySpeech));
+    expect(gate.bargeInDetected, isTrue);
+  });
+
+  test('spoken close command is distinct and punctuation tolerant', () {
+    expect(isAppVoiceCloseCommand('關閉語音模式'), isTrue);
+    expect(isAppVoiceCloseCommand('關閉語音助理！'), isTrue);
+    expect(isAppVoiceCloseCommand('你休息一下'), isTrue);
+    expect(isAppVoiceCloseCommand('先不要聽'), isTrue);
+    expect(isAppVoiceCloseCommand('安靜一下'), isTrue);
+    expect(isAppVoiceCloseCommand('stop listening'), isTrue);
+    expect(isAppVoiceCloseCommand('取消目前操作'), isFalse);
+  });
+
+  test('confirmation variants become the exact pending phrase safely', () {
+    const expected = '確認關閉訊息通知';
+    expect(canonicalizeAppVoiceConfirmation('確定關閉通知', expected), expected);
+    expect(canonicalizeAppVoiceConfirmation('確認關閉訊息通知。', expected), expected);
+    expect(canonicalizeAppVoiceConfirmation('確認', expected), expected);
+    expect(canonicalizeAppVoiceConfirmation('同意', expected), expected);
+    expect(canonicalizeAppVoiceConfirmation('confirm', expected), expected);
+    expect(canonicalizeAppVoiceConfirmation('關閉訊息通知', expected), '關閉訊息通知');
+  });
+
+  test('assistant echo detection keeps a real interruption', () {
+    expect(isLikelyAppVoiceAssistantEcho('我幫你關閉', '我幫你關閉訊息通知。'), isTrue);
+    expect(isLikelyAppVoiceAssistantEcho('我帮你关闭消息通知', '我幫你關閉訊息通知。'), isTrue);
+    expect(isLikelyAppVoiceAssistantEcho('等一下', '我幫你關閉訊息通知。'), isFalse);
+  });
+
+  test(
+    'wake phrase accepts common Mandarin homophones but not plain names',
+    () {
+      for (final phrase in <String>['嘿！阿月！', '嗨 阿月', '嘿，阿岳', '黑阿悅', 'Hey 阿玥']) {
+        expect(isAppVoiceWakePhrase(phrase), isTrue, reason: phrase);
+      }
+      expect(isAppVoiceWakePhrase('我今天和阿月去打球'), isFalse);
+      expect(isAppVoiceWakePhrase('嘿，我想調整通知'), isFalse);
+    },
+  );
+
+  test('Gemini WAV duration is derived from its PCM header', () {
+    expect(appVoiceWavDuration(_pcmWav()), const Duration(seconds: 1));
+    expect(appVoiceWavDuration(Uint8List.fromList(<int>[1, 2, 3])), isNull);
+    expect(
+      appVoiceRemainingPlaybackGuard(
+        const Duration(seconds: 5),
+        const Duration(milliseconds: 100),
+      ),
+      const Duration(milliseconds: 4820),
+    );
+  });
+
+  test('voice visibility and mascot position persist locally', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final first = AppVoicePreferences();
+    await first.load();
+    await first.setMascotVisible(false);
+    await first.setMascotPosition(0.25, 0.75);
+
+    final restored = AppVoicePreferences();
+    await restored.load();
+
+    expect(restored.mascotVisible, isFalse);
+    expect(restored.positionX, 0.25);
+    expect(restored.positionY, 0.75);
+  });
+
+  test(
+    'voice permissions wake word voice speed and language persist',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final first = AppVoicePreferences();
+      await first.load();
+      await first.setWakeWordEnabled(true);
+      await first.setSpeakerphoneEnabled(false);
+      await first.setPermission('profile', false);
+      await first.setPermission('match_ayue', false);
+      await first.setVoiceName('Sulafat');
+      await first.setSpeechSpeed('fast');
+      await first.setResponseLanguage('en-US');
+
+      final restored = AppVoicePreferences();
+      await restored.load();
+      expect(restored.wakeWordEnabled, isTrue);
+      expect(restored.speakerphoneEnabled, isFalse);
+      expect(restored.allows('profile'), isFalse);
+      expect(restored.allows('settings'), isTrue);
+      expect(restored.allows('match_ayue'), isFalse);
+      expect(restored.voiceName, 'Sulafat');
+      expect(AppVoicePreferences.voiceNames, hasLength(30));
+      expect(restored.speechSpeed, 'fast');
+      expect(restored.responseLanguage, 'en-US');
+      expect(restored.allows('navigation'), isTrue);
+      expect(restored.allows('match_read'), isTrue);
+      expect(restored.allows('private_ayue'), isFalse);
+      expect(restored.allows('chat_content'), isFalse);
+    },
+  );
+
+  testWidgets(
+    'voice assistant settings expose permissions status and voice controls',
+    (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      final theme = ThemeProvider();
+      await tester.pumpWidget(
+        ChangeNotifierProvider<ThemeProvider>.value(
+          value: theme,
+          child: MaterialApp(
+            theme: theme.themeData,
+            home: VoiceAssistantSettingsPage(
+              proactiveCareEnabled: true,
+              preferences: preferences,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('阿月語音助理'), findsOneWidget);
+      expect(find.text('「嘿！阿月！」喊醒'), findsOneWidget);
+      expect(find.text('可使用的功能權限'), findsOneWidget);
+      expect(find.byKey(const Key('voice_permission_profile')), findsOneWidget);
+      final profileSwitch = find.descendant(
+        of: find.byKey(const Key('voice_permission_profile')),
+        matching: find.byType(Switch),
+      );
+      await tester.tap(profileSwitch);
+      await tester.pump();
+      expect(preferences.allows('profile'), isFalse);
+      for (final group in <String>[
+        'core',
+        'posts',
+        'matching',
+        'chat',
+        'calendar_search',
+        'memory_status',
+      ]) {
+        expect(
+          find.byKey(Key('voice_permission_group_$group')),
+          findsOneWidget,
+        );
+      }
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('voice_assistant_speed')),
+        500,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(
+        find.byKey(const Key('voice_assistant_speakerphone_switch')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('voice_assistant_speed')), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('voice_assistant_language')),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.byKey(const Key('voice_assistant_voice')), findsOneWidget);
+      expect(find.byKey(const Key('voice_assistant_language')), findsOneWidget);
+      expect(find.byType(OtterDropdownField<String>), findsNWidgets(3));
+      final voiceDropdown = find.descendant(
+        of: find.byKey(const Key('voice_assistant_voice')),
+        matching: find.byType(OtterDropdownField<String>),
+      );
+      expect(tester.getSize(voiceDropdown).width, 190);
+      expect(
+        tester.widget<OtterDropdownField<String>>(voiceDropdown).items.length,
+        30,
+      );
+      final selectedVoice = tester.widget<Text>(
+        find.descendant(
+          of: find.byKey(const Key('voice_assistant_voice')),
+          matching: find.text('Achird（親切）'),
+        ),
+      );
+      expect(selectedVoice.maxLines, 1);
+      expect(selectedVoice.softWrap, isFalse);
+      final compactTheme = tester.widget<ListTileTheme>(
+        find.byType(ListTileTheme).first,
+      );
+      expect(compactTheme.data.titleTextStyle?.fontSize, 15);
+    },
+  );
+
+  test('foreground wake phrase opens one voice session', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'app_voice_consent_demo-free-gemini-live-v2': true,
+    });
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    await preferences.setWakeWordEnabled(true);
+    final previousUser = AppSession.instance.user;
+    final previousReady = AppSession.instance.profileReady;
+    final previousMode = AppSession.instance.mode;
+    AppSession.instance.user = <String, dynamic>{r'$id': 'wake-test-user'};
+    AppSession.instance.profileReady = true;
+    AppSession.instance.mode = SessionMode.online;
+    addTearDown(() {
+      AppSession.instance.user = previousUser;
+      AppSession.instance.profileReady = previousReady;
+      AppSession.instance.mode = previousMode;
+    });
+    final client = _FakeClient();
+    final speech = _FakeSpeech();
+    final coordinator = AppVoiceCoordinator(
+      navigatorKey: GlobalKey<NavigatorState>(),
+      client: client,
+      speech: speech,
+      preferences: preferences,
+    );
+    addTearDown(coordinator.dispose);
+
+    await Future<void>.delayed(const Duration(milliseconds: 420));
+    expect(coordinator.wakeWordListening, isTrue);
+    expect(speech.startCount, 1);
+    expect(speech.wakeStartCount, 1);
+    expect(speech.onDeviceStartCount, 0);
+    expect(preferences.wakeWordStatus, 'listening');
+
+    speech.finish('嘿！阿月！');
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(coordinator.voiceModeActive, isTrue);
+    expect(coordinator.expanded, isTrue);
+    expect(client.connected, isTrue);
+    expect(speech.startCount, 2);
+    expect(speech.onDeviceStartCount, 1);
+  });
+
+  test(
+    'Gemini response id prevents the same audio from playing twice',
+    () async {
+      final client = _FakeClient();
+      final speech = _FakeSpeech();
+      final coordinator = AppVoiceCoordinator(
+        navigatorKey: GlobalKey<NavigatorState>(),
+        client: client,
+        speech: speech,
+      );
+      addTearDown(coordinator.dispose);
+      final audio = base64Encode(<int>[1, 2, 3, 4]);
+
+      client.controller.add(
+        const AppVoiceEvent('assistant_reply', <String, dynamic>{
+          'response_id': 'reply-1',
+          'text': '通知已關閉。',
+        }),
+      );
+      client.controller.add(
+        AppVoiceEvent('audio', <String, dynamic>{
+          'response_id': 'reply-1',
+          'base64': audio,
+        }),
+      );
+      client.controller.add(
+        AppVoiceEvent('audio', <String, dynamic>{
+          'response_id': 'reply-1',
+          'base64': audio,
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(speech.playCount, 1);
+    },
+  );
+
+  test('Gemini Live PCM chunks play once and complete once', () async {
+    final client = _FakeClient()..liveAudio = true;
+    final speech = _FakeSpeech()..livePcm = true;
+    final coordinator = AppVoiceCoordinator(
+      navigatorKey: GlobalKey<NavigatorState>(),
+      client: client,
+      speech: speech,
+    );
+    addTearDown(coordinator.dispose);
+
+    client.controller.add(
+      const AppVoiceEvent('assistant_reply', <String, dynamic>{
+        'response_id': 'live-1',
+        'text': '好，我幫你處理。',
+      }),
+    );
+    client.controller.add(
+      AppVoiceEvent('audio_chunk', <String, dynamic>{
+        'response_id': 'live-1',
+        'sequence': 0,
+        'base64': base64Encode(<int>[1, 2]),
+      }),
+    );
+    client.controller.add(
+      AppVoiceEvent('audio_chunk', <String, dynamic>{
+        'response_id': 'live-1',
+        'sequence': 1,
+        'base64': base64Encode(<int>[3, 4]),
+      }),
+    );
+    client.controller.add(
+      const AppVoiceEvent('audio_complete', <String, dynamic>{
+        'response_id': 'live-1',
+      }),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(speech.liveStartCount, 1);
+    expect(speech.liveChunks, hasLength(2));
+    expect(speech.liveFinishCount, 1);
+  });
+
+  test('active PCM chunks renew the audio inactivity watchdog', () async {
+    final client = _FakeClient()..liveAudio = true;
+    final speech = _FakeSpeech()..livePcm = true;
+    final coordinator = AppVoiceCoordinator(
+      navigatorKey: GlobalKey<NavigatorState>(),
+      client: client,
+      speech: speech,
+      audioResponseInactivityTimeout: const Duration(milliseconds: 60),
+    );
+    addTearDown(coordinator.dispose);
+
+    client.controller.add(
+      const AppVoiceEvent('assistant_reply', <String, dynamic>{
+        'response_id': 'slow-live-reply',
+        'text': '這是一段比較長的回答。',
+      }),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    client.controller.add(
+      AppVoiceEvent('audio_chunk', <String, dynamic>{
+        'response_id': 'slow-live-reply',
+        'sequence': 0,
+        'base64': base64Encode(<int>[1, 2, 3, 4]),
+      }),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    expect(coordinator.phase, AppVoicePhase.speaking);
+    expect(speech.liveFinishCount, 0);
+
+    client.controller.add(
+      const AppVoiceEvent('audio_complete', <String, dynamic>{
+        'response_id': 'slow-live-reply',
+      }),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(speech.liveFinishCount, 1);
+    expect(coordinator.phase, AppVoicePhase.idle);
+  });
+
+  test(
+    'full duplex keeps the real microphone open across reply and reconnect',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'app_voice_consent_demo-free-gemini-live-v2': true,
+      });
+      final previousUser = AppSession.instance.user;
+      final previousReady = AppSession.instance.profileReady;
+      final previousMode = AppSession.instance.mode;
+      AppSession.instance.user = <String, dynamic>{r'$id': 'duplex-test-user'};
+      AppSession.instance.profileReady = true;
+      AppSession.instance.mode = SessionMode.online;
+      addTearDown(() {
+        AppSession.instance.user = previousUser;
+        AppSession.instance.profileReady = previousReady;
+        AppSession.instance.mode = previousMode;
+      });
+
+      final client = _FakeClient()
+        ..liveAudio = true
+        ..fullDuplex = true;
+      final speech = _FakeSpeech()
+        ..livePcm = true
+        ..duplexInput = true;
+      final coordinator = AppVoiceCoordinator(
+        navigatorKey: GlobalKey<NavigatorState>(),
+        client: client,
+        speech: speech,
+      );
+      addTearDown(coordinator.dispose);
+
+      await coordinator.toggle();
+      expect(client.lastInputMode, 'gemini_live_audio');
+      expect(client.lastOutputMode, 'gemini_live_duplex');
+      expect(coordinator.duplexMode, isTrue);
+      expect(coordinator.microphoneActive, isTrue);
+
+      client.controller.add(
+        const AppVoiceEvent('assistant_reply', <String, dynamic>{
+          'response_id': 'duplex-reply',
+          'text': '我是阿月。',
+        }),
+      );
+      client.controller.add(
+        AppVoiceEvent('audio_chunk', <String, dynamic>{
+          'response_id': 'duplex-reply',
+          'sequence': 0,
+          'base64': base64Encode(<int>[1, 2]),
+        }),
+      );
+      client.controller.add(
+        const AppVoiceEvent('audio_complete', <String, dynamic>{
+          'response_id': 'duplex-reply',
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      expect(speech.usingDuplex, isTrue);
+      expect(speech.bargeInStartCount, 0);
+      expect(coordinator.microphoneActive, isTrue);
+      expect(coordinator.phase, AppVoicePhase.listening);
+
+      client.controller.add(
+        const AppVoiceEvent('assistant_reply', <String, dynamic>{
+          'response_id': 'duplex-interrupt',
+          'text': '我正在回答。',
+        }),
+      );
+      client.controller.add(
+        AppVoiceEvent('audio_chunk', <String, dynamic>{
+          'response_id': 'duplex-interrupt',
+          'sequence': 0,
+          'base64': base64Encode(<int>[3, 4]),
+        }),
+      );
+      client.controller.add(
+        const AppVoiceEvent('microphone_state', <String, dynamic>{
+          'state': 'speech_started',
+        }),
+      );
+      client.controller.add(
+        const AppVoiceEvent('audio_interrupted', <String, dynamic>{
+          'response_id': 'duplex-interrupt',
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(coordinator.serverHearing, isTrue);
+      expect(speech.usingDuplex, isTrue);
+      expect(coordinator.message, contains('已聽到'));
+
+      client.disconnect();
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      expect(client.connectCount, 2);
+      expect(coordinator.microphoneActive, isTrue);
+    },
+  );
+
+  test(
+    'full duplex filters playback echo before sending it to Gemini',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'app_voice_consent_demo-free-gemini-live-v2': true,
+      });
+      final previousUser = AppSession.instance.user;
+      final previousReady = AppSession.instance.profileReady;
+      final previousMode = AppSession.instance.mode;
+      AppSession.instance.user = <String, dynamic>{r'$id': 'echo-test-user'};
+      AppSession.instance.profileReady = true;
+      AppSession.instance.mode = SessionMode.online;
+      addTearDown(() {
+        AppSession.instance.user = previousUser;
+        AppSession.instance.profileReady = previousReady;
+        AppSession.instance.mode = previousMode;
+      });
+
+      final client = _FakeClient()
+        ..liveAudio = true
+        ..fullDuplex = true;
+      final speech = _FakeSpeech()
+        ..livePcm = true
+        ..duplexInput = true;
+      final coordinator = AppVoiceCoordinator(
+        navigatorKey: GlobalKey<NavigatorState>(),
+        client: client,
+        speech: speech,
+      );
+      addTearDown(coordinator.dispose);
+      await coordinator.toggle();
+
+      client.controller.add(
+        const AppVoiceEvent('assistant_reply', <String, dynamic>{
+          'response_id': 'echo-reply',
+          'text': '這是一段正在播放的回答。',
+        }),
+      );
+      client.controller.add(
+        AppVoiceEvent('audio_chunk', <String, dynamic>{
+          'response_id': 'echo-reply',
+          'sequence': 0,
+          'base64': base64Encode(<int>[1, 2]),
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      final echo = _pcm16(1000, const Duration(milliseconds: 40));
+      for (var index = 0; index < 11; index++) {
+        speech.sendDuplexAudio(echo);
+      }
+      expect(client.audioFrames.last.every((byte) => byte == 0), isTrue);
+
+      final user = _pcm16(5000, const Duration(milliseconds: 40));
+      for (var index = 0; index < 7; index++) {
+        speech.sendDuplexAudio(user);
+      }
+      expect(client.audioFrames.last, orderedEquals(user));
+    },
+  );
+
+  test(
+    'final spoken confirmation presses the visible button before Gemini tools',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'app_voice_consent_demo-free-gemini-live-v2': true,
+      });
+      final previousUser = AppSession.instance.user;
+      final previousReady = AppSession.instance.profileReady;
+      final previousMode = AppSession.instance.mode;
+      AppSession.instance.user = <String, dynamic>{
+        r'$id': 'visible-choice-user',
+        'name': 'Sunny',
+      };
+      AppSession.instance.profileReady = true;
+      AppSession.instance.mode = SessionMode.online;
+      addTearDown(() {
+        AppSession.instance.user = previousUser;
+        AppSession.instance.profileReady = previousReady;
+        AppSession.instance.mode = previousMode;
+      });
+      final client = _FakeClient()
+        ..liveAudio = true
+        ..fullDuplex = true;
+      final speech = _FakeSpeech()
+        ..livePcm = true
+        ..duplexInput = true;
+      final coordinator = AppVoiceCoordinator(
+        navigatorKey: GlobalKey<NavigatorState>(),
+        client: client,
+        speech: speech,
+      );
+      addTearDown(coordinator.dispose);
+      await coordinator.toggle();
+      expect(client.lastContext?.voiceConfig['self_name'], 'Sunny');
+      final owner = Object();
+      var pressed = '';
+      AppVoiceVisibleChoiceRegistry.instance.register(
+        owner,
+        choiceId: 'original-choice-id',
+        isCurrentRoute: () => true,
+        isVisible: () => true,
+        isAvailable: () => true,
+        onSelected: (choiceId, action) async {
+          pressed = '$choiceId:$action';
+        },
+      );
+      addTearDown(
+        () => AppVoiceVisibleChoiceRegistry.instance.unregister(owner),
+      );
+
+      client.controller.add(
+        const AppVoiceEvent('user_transcript', <String, dynamic>{
+          'text': '確認',
+          'final': true,
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(pressed, 'original-choice-id:confirm');
+
+      client.controller.add(
+        const AppVoiceEvent('action_proposal', <String, dynamic>{
+          'action_id': 'wrong-new-message',
+          'intent': 'ayue.private_query',
+          'arguments': <String, dynamic>{
+            'contact_name': '朋友',
+            'question': '確認',
+          },
+          'confirmed': true,
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(client.actionResults, hasLength(1));
+      expect(client.actionResults.single.$1, 'wrong-new-message');
+      expect(client.actionResults.single.$2.success, isTrue);
+      expect(client.actionResults.single.$2.message, contains('沒有傳送新的聊天訊息'));
+    },
+  );
+
+  test('spoken barge-in stops Live audio and becomes the next turn', () async {
+    final client = _FakeClient()..liveAudio = true;
+    final speech = _FakeSpeech()..livePcm = true;
+    final coordinator = AppVoiceCoordinator(
+      navigatorKey: GlobalKey<NavigatorState>(),
+      client: client,
+      speech: speech,
+    );
+    addTearDown(coordinator.dispose);
+
+    client.controller.add(
+      const AppVoiceEvent('assistant_reply', <String, dynamic>{
+        'response_id': 'live-interrupt',
+        'text': '我幫你關閉訊息通知。',
+      }),
+    );
+    client.controller.add(
+      AppVoiceEvent('audio_chunk', <String, dynamic>{
+        'response_id': 'live-interrupt',
+        'sequence': 0,
+        'base64': base64Encode(<int>[1, 2, 3, 4]),
+      }),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    speech.bargePartial('我幫你關閉');
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    expect(client.interruptCount, 0);
+
+    speech.bargePartial('等一下');
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    expect(client.interruptCount, 1);
+    expect(speech.stopPlaybackCount, 1);
+
+    speech.bargeFinal('不要關閉');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(client.utterances, <String>['不要關閉']);
+  });
+
+  test('structured notification confirmation is sent once', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'app_voice_consent_demo-free-gemini-live-v2': true,
+    });
+    final previousUser = AppSession.instance.user;
+    final previousReady = AppSession.instance.profileReady;
+    final previousMode = AppSession.instance.mode;
+    AppSession.instance.user = <String, dynamic>{r'$id': 'voice-test-user'};
+    AppSession.instance.profileReady = true;
+    AppSession.instance.mode = SessionMode.online;
+    addTearDown(() {
+      AppSession.instance.user = previousUser;
+      AppSession.instance.profileReady = previousReady;
+      AppSession.instance.mode = previousMode;
+    });
+
+    final client = _FakeClient()..structuredConfirmation = true;
+    final speech = _FakeSpeech();
+    final coordinator = AppVoiceCoordinator(
+      navigatorKey: GlobalKey<NavigatorState>(),
+      client: client,
+      speech: speech,
+    );
+    addTearDown(coordinator.dispose);
+
+    await coordinator.toggle();
+    speech.finish('幫我關閉訊息通知');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    client.controller.add(
+      const AppVoiceEvent('assistant_reply', <String, dynamic>{
+        'response_id': 'confirm-reply',
+        'code': 'confirmation_required',
+        'text': '請說確認關閉訊息通知。',
+      }),
+    );
+    client.controller.add(
+      const AppVoiceEvent('confirmation_required', <String, dynamic>{
+        'confirmation_id': 'confirm-notifications-off',
+        'phrase': '確認關閉訊息通知',
+      }),
+    );
+    client.controller.add(
+      AppVoiceEvent('audio', <String, dynamic>{
+        'response_id': 'confirm-reply',
+        'base64': base64Encode(<int>[1, 2]),
+      }),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 360));
+
+    speech.finish('確認');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    expect(client.utterances, <String>['幫我關閉訊息通知']);
+    expect(client.confirmationResponses, <Map<String, String>>[
+      <String, String>{
+        'confirmation_id': 'confirm-notifications-off',
+        'spoken_phrase': '確認關閉訊息通知',
+      },
+    ]);
+  });
+
+  test(
+    'legacy server keeps notification confirmation after audio ends',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'app_voice_consent_demo-free-gemini-live-v2': true,
+      });
+      final previousUser = AppSession.instance.user;
+      final previousReady = AppSession.instance.profileReady;
+      final previousMode = AppSession.instance.mode;
+      AppSession.instance.user = <String, dynamic>{r'$id': 'voice-test-user'};
+      AppSession.instance.profileReady = true;
+      AppSession.instance.mode = SessionMode.online;
+      addTearDown(() {
+        AppSession.instance.user = previousUser;
+        AppSession.instance.profileReady = previousReady;
+        AppSession.instance.mode = previousMode;
+      });
+
+      final client = _FakeClient();
+      final speech = _FakeSpeech();
+      final coordinator = AppVoiceCoordinator(
+        navigatorKey: GlobalKey<NavigatorState>(),
+        client: client,
+        speech: speech,
+      );
+      addTearDown(coordinator.dispose);
+
+      await coordinator.toggle();
+      speech.finish('幫我關閉訊息通知');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      client.controller.add(
+        const AppVoiceEvent('assistant_reply', <String, dynamic>{
+          'response_id': 'legacy-confirm-reply',
+          'code': 'confirmation_required',
+          'text': '請說確認關閉訊息通知。',
+        }),
+      );
+      client.controller.add(
+        const AppVoiceEvent('confirmation_required', <String, dynamic>{
+          'confirmation_id': 'legacy-confirm-notifications-off',
+          'phrase': '確認關閉訊息通知',
+        }),
+      );
+      client.controller.add(
+        AppVoiceEvent('audio', <String, dynamic>{
+          'response_id': 'legacy-confirm-reply',
+          'base64': base64Encode(<int>[1, 2]),
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 360));
+
+      speech.finish('確定關閉通知');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      expect(client.confirmationResponses, isEmpty);
+      expect(client.utterances, <String>['幫我關閉訊息通知', '確認關閉訊息通知']);
+    },
+  );
+
+  test('late audio from an older reply never replaces a newer reply', () async {
+    final client = _FakeClient();
+    final speech = _FakeSpeech();
+    final coordinator = AppVoiceCoordinator(
+      navigatorKey: GlobalKey<NavigatorState>(),
+      client: client,
+      speech: speech,
+    );
+    addTearDown(coordinator.dispose);
+    final audio = base64Encode(<int>[1, 2, 3, 4]);
+
+    client.controller.add(
+      const AppVoiceEvent('assistant_reply', <String, dynamic>{
+        'response_id': 'old-reply',
+        'text': '舊回覆',
+      }),
+    );
+    client.controller.add(
+      const AppVoiceEvent('assistant_reply', <String, dynamic>{
+        'response_id': 'new-reply',
+        'text': '新回覆',
+      }),
+    );
+    client.controller.add(
+      AppVoiceEvent('audio', <String, dynamic>{
+        'response_id': 'old-reply',
+        'base64': audio,
+      }),
+    );
+    client.controller.add(
+      AppVoiceEvent('audio', <String, dynamic>{
+        'response_id': 'new-reply',
+        'base64': audio,
+      }),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(speech.stopPlaybackCount, 1);
+    expect(speech.playCount, 1);
+    expect(coordinator.message, '新回覆');
+  });
+
+  test(
+    'conversation resumes and spoken close ends it after Gemini reply',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'app_voice_consent_demo-free-gemini-live-v2': true,
+      });
+      final previousUser = AppSession.instance.user;
+      final previousReady = AppSession.instance.profileReady;
+      final previousMode = AppSession.instance.mode;
+      AppSession.instance.user = <String, dynamic>{r'$id': 'voice-test-user'};
+      AppSession.instance.profileReady = true;
+      AppSession.instance.mode = SessionMode.online;
+      addTearDown(() {
+        AppSession.instance.user = previousUser;
+        AppSession.instance.profileReady = previousReady;
+        AppSession.instance.mode = previousMode;
+      });
+
+      final client = _FakeClient();
+      final speech = _FakeSpeech();
+      final coordinator = AppVoiceCoordinator(
+        navigatorKey: GlobalKey<NavigatorState>(),
+        client: client,
+        speech: speech,
+      );
+      addTearDown(coordinator.dispose);
+
+      await coordinator.toggle();
+      expect(speech.startCount, 1);
+      speech.finish('幫我開啟設定');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(client.utterances, <String>['幫我開啟設定']);
+      client.controller.add(
+        const AppVoiceEvent('assistant_reply', <String, dynamic>{
+          'response_id': 'reply-open',
+          'text': '設定已開啟。',
+        }),
+      );
+      client.controller.add(
+        AppVoiceEvent('audio', <String, dynamic>{
+          'response_id': 'reply-open',
+          'base64': base64Encode(<int>[1, 2]),
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 360));
+      expect(speech.startCount, 2);
+
+      speech.finish('關閉語音模式');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      client.controller.add(
+        const AppVoiceEvent('assistant_reply', <String, dynamic>{
+          'response_id': 'reply-close',
+          'code': 'voice_mode_closed',
+          'text': '好，語音模式已關閉。',
+        }),
+      );
+      client.controller.add(
+        AppVoiceEvent('audio', <String, dynamic>{
+          'response_id': 'reply-close',
+          'base64': base64Encode(<int>[3, 4]),
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(coordinator.voiceModeActive, isFalse);
+      expect(coordinator.expanded, isFalse);
+    },
+  );
+
+  testWidgets('global mascot opens a compact assistant bubble', (tester) async {
+    final navigatorKey = GlobalKey<NavigatorState>();
+    final fakeClient = _FakeClient();
+    final coordinator = AppVoiceCoordinator(
+      navigatorKey: navigatorKey,
+      client: fakeClient,
+      speech: _FakeSpeech(),
+    );
+    addTearDown(coordinator.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigatorKey,
+        home: AppVoiceAssistantOverlay(
+          navigatorKey: navigatorKey,
+          coordinator: coordinator,
+          debugForceVisible: true,
+          child: const Scaffold(body: SizedBox.expand()),
+        ),
+      ),
+    );
+
+    expect(find.byKey(const Key('app_voice_mascot')), findsOneWidget);
+    expect(find.byKey(const Key('app_voice_bubble')), findsNothing);
+    await tester.tap(find.byKey(const Key('app_voice_mascot')));
+    await tester.pump();
+    expect(find.byKey(const Key('app_voice_bubble')), findsOneWidget);
+    expect(find.text('Gemini 自然聲音'), findsNothing);
+    expect(find.text('本機聲音'), findsNothing);
+  });
+
+  testWidgets('mascot can be dragged and hidden by preferences', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    final coordinator = AppVoiceCoordinator(
+      navigatorKey: GlobalKey<NavigatorState>(),
+      client: _FakeClient(),
+      speech: _FakeSpeech(),
+    );
+    addTearDown(coordinator.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppVoiceAssistantOverlay(
+          navigatorKey: GlobalKey<NavigatorState>(),
+          coordinator: coordinator,
+          preferences: preferences,
+          debugForceVisible: true,
+          child: const Scaffold(body: SizedBox.expand()),
+        ),
+      ),
+    );
+    final before = tester.getTopLeft(find.byKey(const Key('app_voice_mascot')));
+    await tester.drag(
+      find.byKey(const Key('app_voice_mascot')),
+      const Offset(-140, 180),
+    );
+    await tester.pumpAndSettle();
+    final after = tester.getTopLeft(find.byKey(const Key('app_voice_mascot')));
+
+    expect(after.dx, lessThan(before.dx));
+    expect(after.dy, greaterThan(before.dy));
+    expect(preferences.positionX, lessThan(1));
+    expect(preferences.positionY, greaterThan(0));
+
+    await preferences.setMascotVisible(false);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('app_voice_mascot')), findsNothing);
+  });
+
+  testWidgets('voice caption opens as an editable unpublished post draft', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: CreatePostPage(
+          userId: 'test-user-id',
+          userName: '小歌',
+          initialCaption: '今天去了海邊，想把風和浪花記下來。',
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.textContaining('今天去了海邊'), findsOneWidget);
+    expect(AppVoiceScopeRegistry.instance.context.scope, 'post');
+    final result = await AppVoiceScopeRegistry.instance.current!
+        .executeVoiceAction(
+          const AppVoiceAction(
+            actionId: 'publish-1',
+            intent: 'post.request_publish',
+            scope: 'post',
+            baseRevision: 0,
+            confirmed: true,
+          ),
+        );
+    expect(result.success, isFalse);
+    expect(result.message, contains('圖片'));
+  });
+
+  testWidgets('voice can add the three newest photos to the current draft', (
+    tester,
+  ) async {
+    var requestedCount = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CreatePostPage(
+          userId: 'test-user-id',
+          userName: '小歌',
+          initialCaption: '最近的三張照片。',
+          recentPhotoPicker: (count) async {
+            requestedCount = count;
+            return <XFile>[
+              XFile('/tmp/recent-1.jpg'),
+              XFile('/tmp/recent-2.jpg'),
+              XFile('/tmp/recent-3.jpg'),
+            ];
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final result = await AppVoiceScopeRegistry.instance.current!
+        .executeVoiceAction(
+          const AppVoiceAction(
+            actionId: 'recent-photos',
+            intent: 'post.select_recent_photos',
+            scope: 'post',
+            baseRevision: 0,
+            confirmed: true,
+            arguments: <String, dynamic>{'count': 3},
+          ),
+        );
+    await tester.pump();
+
+    expect(result.success, isTrue);
+    expect(result.message, contains('3 張'));
+    expect(requestedCount, 3);
+    expect(AppVoiceScopeRegistry.instance.context.mediaCount, 3);
+    expect(AppVoiceScopeRegistry.instance.context.canPublish, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('recent-photo voice action can open a draft and select photos', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    AppVoiceActionResult? selectionResult;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CreatePostPage(
+          userId: 'new-photo-draft-user',
+          userName: '小歌',
+          initialRecentPhotoCount: 3,
+          onInitialRecentPhotoResult: (result) => selectionResult = result,
+          recentPhotoPicker: (count) async => <XFile>[
+            for (var index = 0; index < count; index++)
+              XFile('/tmp/open-recent-$index.jpg'),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(selectionResult?.success, isTrue);
+    expect(AppVoiceScopeRegistry.instance.context.mediaCount, 3);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('profile voice patch fills only the supported draft fields', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ProfileEditPage(
+          userId: null,
+          userData: const <String, dynamic>{
+            'name': '原本暱稱',
+            'phone': '0911111111',
+            'age': 25,
+            'region': '台北市',
+            'userinfo': '',
+          },
+          initialVoicePatch: const <String, dynamic>{
+            'name': '海邊旅人',
+            'phone': '0922222222',
+            'age': 28,
+            'region': '台東縣',
+            'userinfo': '喜歡海風與籃球。',
+            'email': 'must-not-be-applied@example.com',
+          },
+          onProfileUpdated: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('海邊旅人'), findsOneWidget);
+    expect(find.text('0922222222'), findsOneWidget);
+    expect(find.text('28'), findsOneWidget);
+    expect(find.text('喜歡海風與籃球。'), findsOneWidget);
+    expect(find.text('must-not-be-applied@example.com'), findsNothing);
+    expect(AppVoiceScopeRegistry.instance.context.scope, 'profile');
+  });
+}

@@ -1,6 +1,7 @@
 import 'package:dating_app/theme/app_typography.dart';
 import '../widgets/cached_app_image.dart';
 import '../widgets/chat_image_picker_sheet.dart';
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -11,8 +12,13 @@ import '../models/post_model.dart';
 import '../services/appwrite_config.dart';
 import '../services/image_optimization_service.dart';
 import '../services/post_service.dart';
+import '../services/app_voice/app_voice_draft_store.dart';
+import '../services/app_voice/app_voice_models.dart';
+import '../services/app_voice/app_voice_scope.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
+
+typedef RecentPostPhotoPicker = Future<List<XFile>> Function(int count);
 
 class CreatePostPage extends StatefulWidget {
   final String userId;
@@ -20,6 +26,10 @@ class CreatePostPage extends StatefulWidget {
   final String? userPhotoId;
   final PostModel? editingPost;
   final PostService? postService;
+  final String? initialCaption;
+  final RecentPostPhotoPicker? recentPhotoPicker;
+  final int? initialRecentPhotoCount;
+  final ValueChanged<AppVoiceActionResult>? onInitialRecentPhotoResult;
 
   const CreatePostPage({
     super.key,
@@ -28,6 +38,10 @@ class CreatePostPage extends StatefulWidget {
     this.userPhotoId,
     this.editingPost,
     this.postService,
+    this.initialCaption,
+    this.recentPhotoPicker,
+    this.initialRecentPhotoCount,
+    this.onInitialRecentPhotoResult,
   });
 
   @override
@@ -35,7 +49,8 @@ class CreatePostPage extends StatefulWidget {
 }
 
 class _CreatePostPageState extends State<CreatePostPage>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver
+    implements AppVoicePageScope {
   late final PostService _postService;
   final TextEditingController _captionController = TextEditingController();
 
@@ -46,9 +61,21 @@ class _CreatePostPageState extends State<CreatePostPage>
   int _total = 0;
   Object? _uploadError;
   List<String> _uploadedIds = [];
+  Timer? _draftSaveDebounce;
+  Future<void> _draftSaveQueue = Future<void>.value();
+  int _voiceRevision = 0;
+  bool _applyingVoiceDraft = false;
 
   static const int _maxImages = 5;
   bool get _isEditing => widget.editingPost != null;
+
+  @override
+  AppVoicePageContext get voiceContext => AppVoicePageContext(
+    scope: 'post',
+    revision: _voiceRevision,
+    mediaCount: _media.length,
+    canPublish: _media.isNotEmpty && !_isUploading,
+  );
 
   @override
   void initState() {
@@ -58,6 +85,18 @@ class _CreatePostPageState extends State<CreatePostPage>
     if (editingPost != null) {
       _captionController.text = editingPost.caption ?? '';
       _media.addAll(editingPost.imageIds.map(PostMediaDraft.existing));
+    } else if (widget.initialCaption?.trim().isNotEmpty == true) {
+      _captionController.text = widget.initialCaption!.trim();
+    }
+    _captionController.addListener(_onDraftChanged);
+    AppVoiceScopeRegistry.instance.register(this);
+    if (!_isEditing && widget.initialCaption?.trim().isNotEmpty != true) {
+      unawaited(_restoreDraft().whenComplete(_selectInitialRecentPhotos));
+    } else if (!_isEditing) {
+      _scheduleDraftSave();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_selectInitialRecentPhotos());
+      });
     }
     WidgetsBinding.instance.addObserver(this);
   }
@@ -65,8 +104,151 @@ class _CreatePostPageState extends State<CreatePostPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    AppVoiceScopeRegistry.instance.unregister(this);
+    _draftSaveDebounce?.cancel();
+    _captionController.removeListener(_onDraftChanged);
     _captionController.dispose();
     super.dispose();
+  }
+
+  void _onDraftChanged() {
+    if (_applyingVoiceDraft) return;
+    _voiceRevision++;
+    AppVoiceScopeRegistry.instance.changed(this);
+    _scheduleDraftSave();
+  }
+
+  void _markDraftChanged() {
+    _voiceRevision++;
+    AppVoiceScopeRegistry.instance.changed(this);
+    _scheduleDraftSave();
+  }
+
+  Future<void> _restoreDraft() async {
+    final draft = await AppVoicePostDraftStore.load(widget.userId);
+    if (!mounted || draft == null) return;
+    _applyingVoiceDraft = true;
+    setState(() {
+      _captionController.text = draft.caption;
+      _media.addAll(draft.images.map(PostMediaDraft.picked));
+      _voiceRevision++;
+    });
+    _applyingVoiceDraft = false;
+    AppVoiceScopeRegistry.instance.changed(this);
+  }
+
+  void _scheduleDraftSave() {
+    if (_isEditing) return;
+    _draftSaveDebounce?.cancel();
+    _draftSaveDebounce = Timer(const Duration(milliseconds: 500), () {
+      final files = _media
+          .map((item) => item.newFile)
+          .whereType<XFile>()
+          .toList(growable: false);
+      final caption = _captionController.text;
+      _draftSaveQueue = _draftSaveQueue
+          .then(
+            (_) => AppVoicePostDraftStore.save(
+              userId: widget.userId,
+              caption: caption,
+              images: files,
+            ).then((_) {}),
+          )
+          .catchError((Object _) {});
+    });
+  }
+
+  @override
+  Future<AppVoiceActionResult> executeVoiceAction(AppVoiceAction action) async {
+    if (action.baseRevision != _voiceRevision) {
+      return const AppVoiceActionResult.failure('貼文草稿剛剛有變更，請重新提出操作。');
+    }
+    if (action.intent == 'post.select_recent_photos') {
+      final requested = action.arguments['count'];
+      final parsedCount = requested is int
+          ? requested
+          : int.tryParse(requested?.toString() ?? '');
+      final count = (parsedCount ?? 3).clamp(1, _maxImages).toInt();
+      return _selectRecentPhotos(count);
+    }
+    if (action.intent == 'post.request_publish') {
+      if (_media.isEmpty) {
+        return const AppVoiceActionResult.failure('請先選擇一到五張圖片。');
+      }
+      if (_isUploading) {
+        return const AppVoiceActionResult.failure('貼文正在上傳，請稍候。');
+      }
+      final published = await _publish();
+      return published
+          ? const AppVoiceActionResult.success('發布完成了。')
+          : const AppVoiceActionResult.failure('發布沒有完成，草稿仍然保留。');
+    }
+    if ({
+      'post.open_draft',
+      'post.replace_caption',
+      'post.append_caption',
+    }.contains(action.intent)) {
+      final caption = action.arguments['caption']?.toString().trim() ?? '';
+      if (caption.isEmpty) {
+        return const AppVoiceActionResult.failure('貼文內容是空的。');
+      }
+      _applyingVoiceDraft = true;
+      setState(() {
+        _captionController.text = action.intent == 'post.append_caption'
+            ? '${_captionController.text.trim()}\n\n$caption'.trim()
+            : caption;
+        _captionController.selection = TextSelection.collapsed(
+          offset: _captionController.text.length,
+        );
+        _voiceRevision++;
+      });
+      _applyingVoiceDraft = false;
+      AppVoiceScopeRegistry.instance.changed(this);
+      _scheduleDraftSave();
+      return const AppVoiceActionResult.success('貼文草稿已更新。');
+    }
+    return const AppVoiceActionResult.failure('這個貼文操作目前不支援。');
+  }
+
+  Future<void> _selectInitialRecentPhotos() async {
+    final count = widget.initialRecentPhotoCount;
+    final callback = widget.onInitialRecentPhotoResult;
+    if (!mounted || count == null || callback == null) return;
+    callback(await _selectRecentPhotos(count.clamp(1, _maxImages).toInt()));
+  }
+
+  Future<AppVoiceActionResult> _selectRecentPhotos(int count) async {
+    if (kIsWeb) {
+      return const AppVoiceActionResult.failure('Web 版不能自動讀取最近照片，請手動選擇。');
+    }
+    final remaining = _maxImages - _media.length;
+    if (remaining <= 0) {
+      return const AppVoiceActionResult.failure('這篇貼文已經有五張圖片。');
+    }
+    try {
+      final before = _media.length;
+      final requestedCount = count.clamp(1, remaining).toInt();
+      final files = widget.recentPhotoPicker == null
+          ? await ChatImagePickerSheet.pickRecent(count: requestedCount)
+          : await widget.recentPhotoPicker!(requestedCount);
+      if (files.isEmpty) {
+        return const AppVoiceActionResult.failure('相簿裡沒有可讀取的最近照片。');
+      }
+      await _addPickedImages(files);
+      final added = _media.length - before;
+      if (added <= 0) {
+        return const AppVoiceActionResult.failure('最近的照片已經在這篇草稿裡。');
+      }
+      return AppVoiceActionResult.success(
+        '已從相簿選取最近的 $added 張照片。若要發布，仍需說「確認發布」。',
+      );
+    } catch (error) {
+      final value = error.toString();
+      if (value.contains('photo_permission_denied')) {
+        return const AppVoiceActionResult.failure('需要先在系統視窗允許相簿照片權限。');
+      }
+      return const AppVoiceActionResult.failure('目前無法讀取最近照片，請稍後再試。');
+    }
   }
 
   Future<void> _pickFromWeb() async {
@@ -94,6 +276,7 @@ class _CreatePostPageState extends State<CreatePostPage>
       _media.addAll(selected.map(PostMediaDraft.picked));
       _webPreviewBytes.addAll(previews);
     });
+    _markDraftChanged();
   }
 
   void _removeImage(int index) {
@@ -103,6 +286,7 @@ class _CreatePostPageState extends State<CreatePostPage>
       final path = removed.newFile?.path;
       if (path != null) _webPreviewBytes.remove(path);
     });
+    _markDraftChanged();
   }
 
   void _moveImage(int from, int to) {
@@ -112,10 +296,13 @@ class _CreatePostPageState extends State<CreatePostPage>
       final item = _media.removeAt(from);
       _media.insert(safeTarget, item);
     });
+    _markDraftChanged();
   }
 
-  Future<void> _publish({List<String>? resumeUploadedIds}) async {
-    if (_media.isEmpty) return;
+  Future<bool> _publish({List<String>? resumeUploadedIds}) async {
+    if (_media.isEmpty) return false;
+    _draftSaveDebounce?.cancel();
+    await _draftSaveQueue;
     final newImages = _media
         .map((item) => item.newFile)
         .whereType<XFile>()
@@ -142,9 +329,11 @@ class _CreatePostPageState extends State<CreatePostPage>
             });
           },
         );
-        if (!mounted) return;
+        if (!mounted) return true;
+        await AppVoicePostDraftStore.clear(widget.userId);
+        if (!mounted) return true;
         Navigator.pop(context, updated);
-        return;
+        return true;
       }
       await _postService.createPost(
         userId: widget.userId,
@@ -161,8 +350,11 @@ class _CreatePostPageState extends State<CreatePostPage>
           });
         },
       );
-      if (!mounted) return;
+      if (!mounted) return true;
+      await AppVoicePostDraftStore.clear(widget.userId);
+      if (!mounted) return true;
       Navigator.pop(context, true);
+      return true;
     } on PostUploadException catch (e) {
       debugPrint('Upload failed exception: $e');
       if (mounted) {
@@ -170,6 +362,7 @@ class _CreatePostPageState extends State<CreatePostPage>
           _uploadError = e;
           _uploadedIds = List.of(e.uploadedIds);
         });
+        _scheduleDraftSave();
       }
     } catch (e, stack) {
       debugPrint('Publish error: $e\n$stack');
@@ -177,8 +370,10 @@ class _CreatePostPageState extends State<CreatePostPage>
         setState(() {
           _uploadError = e;
         });
+        _scheduleDraftSave();
       }
     }
+    return false;
   }
 
   Future<void> _abandonUpload() async {

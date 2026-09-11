@@ -122,6 +122,30 @@ void main() {
     AppCache.instanceForTesting = null;
   });
 
+  testWidgets('rapid tab re-entry reuses the latest chat-list refresh', (
+    tester,
+  ) async {
+    var calls = 0;
+    await mount(
+      tester,
+      ListAuth((id, _) async => profile(id)),
+      api(() async {
+        calls++;
+        return response(contacts(1));
+      }),
+    );
+    expect(calls, 1);
+
+    tester
+        .state<ChatListPageState>(find.byType(ChatListPage))
+        .refreshFromParent();
+    await frames(tester);
+
+    expect(calls, 1);
+    expect(find.text('Profile 0'), findsWidgets);
+    await close(tester);
+  });
+
   testWidgets(
     'cold 50 contacts render before one slow profile and Drift rows stay lazy',
     (tester) async {

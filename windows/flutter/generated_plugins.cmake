@@ -3,6 +3,7 @@
 #
 
 list(APPEND FLUTTER_PLUGIN_LIST
+  audioplayers_windows
   desktop_webview_window
   file_selector_windows
   firebase_auth
@@ -10,6 +11,7 @@ list(APPEND FLUTTER_PLUGIN_LIST
   geolocator_windows
   record_windows
   screen_retriever_windows
+  speech_to_text_windows
   url_launcher_windows
   window_manager
   window_to_front

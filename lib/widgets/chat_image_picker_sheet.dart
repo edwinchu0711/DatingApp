@@ -108,6 +108,58 @@ class ChatImagePickerSheet extends StatefulWidget {
         [];
   }
 
+  /// Reads the newest visible images from the system photo library without
+  /// opening the gallery picker. This supports position-based voice requests
+  /// only; no image bytes or paths are sent to an AI service.
+  static Future<List<XFile>> pickRecent({int count = 3}) async {
+    if (kIsWeb) throw UnsupportedError('recent_photos_not_supported_on_web');
+    final safeCount = count.clamp(1, 5);
+    final permission = await PhotoManager.requestPermissionExtend();
+    if (!permission.hasAccess) throw StateError('photo_permission_denied');
+    final albums = await PhotoManager.getAssetPathList(
+      type: RequestType.image,
+      hasAll: true,
+      filterOption: FilterOptionGroup(
+        orders: const <OrderOption>[
+          OrderOption(type: OrderOptionType.createDate, asc: false),
+        ],
+      ),
+    );
+    if (albums.isEmpty) return const <XFile>[];
+    final album =
+        albums.where((item) => item.isAll).firstOrNull ?? albums.first;
+    final assets = await album.getAssetListPaged(page: 0, size: safeCount);
+    assets.sort((a, b) => b.createDateTime.compareTo(a.createDateTime));
+    final files = <XFile>[];
+    for (final asset in assets.take(safeCount)) {
+      final rawFile = await asset.file ?? await asset.originFile;
+      if (rawFile == null) continue;
+      final file = await _readableFormat(rawFile);
+      files.add(XFile(file.path, name: file.uri.pathSegments.last));
+    }
+    return files;
+  }
+
+  static Future<File> _readableFormat(File file) async {
+    final path = file.path.toLowerCase();
+    final isHeic = path.endsWith('.heic') || path.endsWith('.heif');
+    if (!isHeic) return file;
+    try {
+      final targetPath =
+          '${Directory.systemTemp.path}/img_${DateTime.now().microsecondsSinceEpoch}.jpg';
+      final converted = await FlutterImageCompress.compressAndGetFile(
+        file.path,
+        targetPath,
+        format: CompressFormat.jpeg,
+        quality: 90,
+      );
+      if (converted != null) return File(converted.path);
+    } catch (error) {
+      debugPrint('Recent photo HEIC conversion error: $error');
+    }
+    throw StateError('photo_format_unreadable');
+  }
+
   @override
   State<ChatImagePickerSheet> createState() => _ChatImagePickerSheetState();
 }
@@ -309,31 +361,6 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
     }
   }
 
-  Future<File> _ensureReadableFormat(File file) async {
-    final path = file.path.toLowerCase();
-    final isHeic = path.endsWith('.heic') || path.endsWith('.heif');
-    if (!isHeic) return file;
-    try {
-      final tempDir = Directory.systemTemp;
-      final targetPath =
-          '${tempDir.path}/img_${DateTime.now().millisecondsSinceEpoch}.jpg';
-      final XFile? compressedFile =
-          await FlutterImageCompress.compressAndGetFile(
-            file.path,
-            targetPath,
-            format: CompressFormat.jpeg,
-            quality: 90,
-          );
-      if (compressedFile != null) {
-        return File(compressedFile.path);
-      }
-    } catch (e) {
-      debugPrint('Chat image HEIC conversion error: $e');
-    }
-    if (isHeic) throw StateError('無法轉換此照片格式');
-    return file;
-  }
-
   Future<void> _pickAsset(AssetEntity entity) async {
     if (_picking) return;
     if (_selected.containsKey(entity.id)) {
@@ -350,7 +377,7 @@ class _ChatImagePickerSheetState extends State<ChatImagePickerSheet>
     try {
       final rawFile = await entity.file ?? await entity.originFile;
       if (rawFile == null) throw StateError('無法讀取照片，請先下載原始照片');
-      final file = await _ensureReadableFormat(rawFile);
+      final file = await ChatImagePickerSheet._readableFormat(rawFile);
       final picked = XFile(file.path, name: file.uri.pathSegments.last);
       if (!mounted) return;
       if (widget.onImagesPicked != null) {

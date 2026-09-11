@@ -6,6 +6,9 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/app_session.dart';
+import '../services/app_voice/app_voice_conversation_updates.dart';
+import '../services/app_voice/app_voice_models.dart';
+import '../services/app_voice/app_voice_scope.dart';
 import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/match_hub_cards.dart';
@@ -41,7 +44,8 @@ class MatchHubPage extends StatefulWidget {
 }
 
 class _MatchHubPageState extends State<MatchHubPage>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver
+    implements AppVoicePageScope {
   late final AyueV3ApiService _api = widget.api ?? AyueV3ApiService();
   final int _sessionEpoch = AppSession.instance.epoch;
   final Map<String, GlobalKey> _cardKeys = {};
@@ -72,6 +76,11 @@ class _MatchHubPageState extends State<MatchHubPage>
   DateTime? _historyRetryAfter;
   String? _focusError;
   final ScrollController _scroll = ScrollController();
+  StreamSubscription<AppVoiceConversationUpdate>? _voiceUpdateSubscription;
+
+  @override
+  AppVoicePageContext get voiceContext =>
+      const AppVoicePageContext(scope: 'match_hub');
 
   DateTime _now() => widget.now?.call() ?? DateTime.now();
 
@@ -82,6 +91,9 @@ class _MatchHubPageState extends State<MatchHubPage>
   @override
   void initState() {
     super.initState();
+    AppVoiceScopeRegistry.instance.register(this);
+    _voiceUpdateSubscription = AppVoiceConversationUpdates.instance.stream
+        .listen(_handleVoiceUpdate);
     WidgetsBinding.instance.addObserver(this);
     AppSession.instance.addListener(_sessionChanged);
     _poll = VisibleRefreshController(
@@ -89,6 +101,20 @@ class _MatchHubPageState extends State<MatchHubPage>
       onRefresh: _refresh,
     );
     unawaited(_load());
+  }
+
+  void _handleVoiceUpdate(AppVoiceConversationUpdate update) {
+    if (!mounted ||
+        update.surface != AppVoiceConversationSurface.matchHub ||
+        update.userId != _userId) {
+      return;
+    }
+    unawaited(_refresh(includeHistory: true));
+  }
+
+  @override
+  Future<AppVoiceActionResult> executeVoiceAction(AppVoiceAction action) async {
+    return const AppVoiceActionResult.failure('牽線操作會由語音助理的安全執行器處理。');
   }
 
   @override
@@ -907,6 +933,8 @@ class _MatchHubPageState extends State<MatchHubPage>
 
   @override
   void dispose() {
+    AppVoiceScopeRegistry.instance.unregister(this);
+    unawaited(_voiceUpdateSubscription?.cancel());
     _poll.dispose();
     _scroll.dispose();
     AppSession.instance.removeListener(_sessionChanged);

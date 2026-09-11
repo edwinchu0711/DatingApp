@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../services/main_tab_snapshot_cache.dart';
 import '../services/visible_refresh_controller.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
@@ -19,6 +20,30 @@ import '../widgets/decline_reason_dialog.dart';
 import 'chat_room_page.dart';
 import 'match_chat_page.dart';
 import 'match_hub_page.dart';
+
+class _MatchingPageSnapshot {
+  const _MatchingPageSnapshot({
+    required this.analysis,
+    required this.invitations,
+    required this.invitationDisplayNames,
+    required this.ayueUnreadCount,
+    required this.hubPendingCount,
+    required this.hubUnreadCount,
+    required this.hubSupported,
+    required this.pendingDates,
+    required this.pendingDatesLoaded,
+  });
+
+  final MatchingAnalysis analysis;
+  final List<MatchInvitation> invitations;
+  final Map<String, String> invitationDisplayNames;
+  final int ayueUnreadCount;
+  final int hubPendingCount;
+  final int hubUnreadCount;
+  final bool hubSupported;
+  final List<AyuePendingDate> pendingDates;
+  final bool pendingDatesLoaded;
+}
 
 class MatchingPage extends StatefulWidget {
   const MatchingPage({super.key});
@@ -175,7 +200,59 @@ class _MatchingPageState extends State<MatchingPage>
       interval: const Duration(seconds: 5),
       onRefresh: _refreshVisibleSections,
     );
+    _restoreSnapshot();
     unawaited(_loadAnalysis());
+  }
+
+  void _restoreSnapshot() {
+    final userId = AppSession.instance.userId;
+    if (userId == null) return;
+    final snapshot = MainTabSnapshotCache.instance.read<_MatchingPageSnapshot>(
+      userId: userId,
+      sessionEpoch: _sessionEpoch,
+      slot: 'matching',
+    );
+    if (snapshot == null) return;
+    _userId = userId;
+    _analysis = snapshot.analysis;
+    _invitations = List<MatchInvitation>.of(snapshot.invitations);
+    _invitationDisplayNames = Map<String, String>.from(
+      snapshot.invitationDisplayNames,
+    );
+    _ayueUnreadCount = snapshot.ayueUnreadCount;
+    _hubPendingCount = snapshot.hubPendingCount;
+    _hubUnreadCount = snapshot.hubUnreadCount;
+    _hubSupported = snapshot.hubSupported;
+    _pendingDates = List<AyuePendingDate>.of(snapshot.pendingDates);
+    _isLoadingAnalysis = false;
+    _isLoadingPendingDates = !snapshot.pendingDatesLoaded;
+  }
+
+  void _rememberSnapshot() {
+    final userId = _userId;
+    if (userId == null ||
+        _isLoadingAnalysis ||
+        AppSession.instance.epoch != _sessionEpoch) {
+      return;
+    }
+    MainTabSnapshotCache.instance.write<_MatchingPageSnapshot>(
+      userId: userId,
+      sessionEpoch: _sessionEpoch,
+      slot: 'matching',
+      value: _MatchingPageSnapshot(
+        analysis: _analysis,
+        invitations: List<MatchInvitation>.of(_invitations),
+        invitationDisplayNames: Map<String, String>.from(
+          _invitationDisplayNames,
+        ),
+        ayueUnreadCount: _ayueUnreadCount,
+        hubPendingCount: _hubPendingCount,
+        hubUnreadCount: _hubUnreadCount,
+        hubSupported: _hubSupported,
+        pendingDates: List<AyuePendingDate>.of(_pendingDates),
+        pendingDatesLoaded: !_isLoadingPendingDates,
+      ),
+    );
   }
 
   /// 切換雷達速度。長按開始時加速，放開時恢復常速。
@@ -277,6 +354,7 @@ class _MatchingPageState extends State<MatchingPage>
         _hubUnreadCount = hubUnreadCount;
         _isLoadingAnalysis = false;
       });
+      _rememberSnapshot();
     } catch (e) {
       if (!mounted) return;
       setState(() => _isLoadingAnalysis = false);
@@ -302,6 +380,7 @@ class _MatchingPageState extends State<MatchingPage>
         _hubSupported =
             status.matchHubV1Enabled ?? status.hubRoomId.trim().isNotEmpty;
       });
+      _rememberSnapshot();
     } catch (_) {
       // A transport failure must not reset an existing invitation count.
     } finally {
@@ -327,6 +406,7 @@ class _MatchingPageState extends State<MatchingPage>
           _pendingDates = dates;
           _isLoadingPendingDates = false;
         });
+        _rememberSnapshot();
       }
     } catch (e) {
       debugPrint('Failed to refresh pending dates: $e');
@@ -1496,6 +1576,7 @@ class _MatchingPageState extends State<MatchingPage>
             .where((item) => item.matchId != invitation.matchId)
             .toList();
       });
+      _rememberSnapshot();
       return response;
     } on AyueV3ApiException catch (error) {
       if (error.isStaleMatchDecision) {

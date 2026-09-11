@@ -155,6 +155,7 @@ class AyueChatChoice {
   final double expiresAt;
   final String confirmLabel;
   final String cancelLabel;
+  final bool hubOnly;
 
   const AyueChatChoice({
     required this.id,
@@ -163,6 +164,7 @@ class AyueChatChoice {
     required this.expiresAt,
     this.confirmLabel = '確認',
     this.cancelLabel = '取消',
+    this.hubOnly = false,
   });
 
   bool get isExpired =>
@@ -178,6 +180,7 @@ class AyueChatChoice {
     'expires_at': expiresAt,
     if (confirmLabel != '確認') 'confirm_label': confirmLabel,
     if (cancelLabel != '取消') 'cancel_label': cancelLabel,
+    if (hubOnly) 'hub_only': true,
   };
 
   static String _label(Object? value, String fallback) {
@@ -192,12 +195,16 @@ class AyueChatChoice {
     final id = json['id']?.toString().trim() ?? '';
     if (id.isEmpty) return null;
     final expires = json['expires_at'];
+    final confirmLabel = _label(json['confirm_label'], '確認');
     return AyueChatChoice(
       id: id,
       state: json['state']?.toString() ?? 'failed',
       selected: json['selected']?.toString(),
-      confirmLabel: _label(json['confirm_label'], '確認'),
+      confirmLabel: confirmLabel,
       cancelLabel: _label(json['cancel_label'], '取消'),
+      hubOnly:
+          json['hub_only'] == true ||
+          <String>['接受', '撤回', '放棄'].any(confirmLabel.contains),
       expiresAt: expires is num
           ? expires.toDouble()
           : double.tryParse(expires?.toString() ?? '') ?? 0,
@@ -1030,6 +1037,29 @@ class AyueV3ApiService {
     }).then((_) {});
   }
 
+  Future<AyueProfileMemory> addProfileMemory({
+    required String userId,
+    required String label,
+    required String stance,
+    required String requestId,
+  }) async {
+    final json = await _post('/api/profile/memories/add', <String, dynamic>{
+      'user_id': userId,
+      'label': label,
+      'stance': stance,
+      'request_id': requestId,
+    });
+    final raw = json['memory'];
+    if (raw is! Map) {
+      throw const AyueV3ApiException('Server 沒有回傳已新增的阿月記憶。');
+    }
+    final memory = AyueProfileMemory.fromJson(Map<String, dynamic>.from(raw));
+    if (memory.key.isEmpty || memory.label.isEmpty) {
+      throw const AyueV3ApiException('新增的阿月記憶格式不完整。');
+    }
+    return memory;
+  }
+
   Future<void> updateSettings({
     required String userId,
     bool? proactiveCareEnabled,
@@ -1287,6 +1317,22 @@ class AyueV3ApiService {
     final json = await _post(
       '/api/calendar/events/${Uri.encodeComponent(event.eventId)}/cancel',
       <String, dynamic>{'user_id': userId, 'expected_revision': event.revision},
+    );
+    return _eventFromEnvelope(json);
+  }
+
+  Future<AyueCalendarEvent> updateCalendarEvent({
+    required String userId,
+    required AyueCalendarEvent event,
+    required Map<String, dynamic> changes,
+  }) async {
+    final json = await _patch(
+      '/api/calendar/events/${Uri.encodeComponent(event.eventId)}',
+      <String, dynamic>{
+        'user_id': userId,
+        'expected_revision': event.revision,
+        ...changes,
+      },
     );
     return _eventFromEnvelope(json);
   }

@@ -37,6 +37,7 @@ class ChatListPageState extends State<ChatListPage> {
   String? _currentUserId;
   String? _loadError;
   bool _refreshing = false;
+  DateTime? _lastSuccessfulRefreshAt;
   int _loadGeneration = 0;
   final int _sessionEpoch = AppSession.instance.epoch;
   StreamSubscription<ProfileUpdate>? _profileSubscription;
@@ -49,7 +50,12 @@ class ChatListPageState extends State<ChatListPage> {
   /// recreating this page (which would re-show the loading spinner).
   void refreshFromParent() {
     if (_refreshing) return;
-    _refreshFromNetwork();
+    final lastRefresh = _lastSuccessfulRefreshAt;
+    if (lastRefresh != null &&
+        DateTime.now().difference(lastRefresh) < const Duration(seconds: 15)) {
+      return;
+    }
+    unawaited(_refreshFromNetwork());
   }
 
   @override
@@ -128,6 +134,7 @@ class ChatListPageState extends State<ChatListPage> {
         _isLoading = false;
         _loadError = null;
       });
+      _lastSuccessfulRefreshAt = DateTime.now();
       _queueCacheSave();
       // Display the authoritative contact list before waiting on optional profiles.
       unawaited(_enrichContacts(accepted, generation, forceProfiles));

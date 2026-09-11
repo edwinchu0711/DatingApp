@@ -1,0 +1,1234 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:appwrite/models.dart' as models;
+import 'package:dating_app/services/app_voice/app_voice_action_executor.dart';
+import 'package:dating_app/services/app_voice/app_voice_conversation_updates.dart';
+import 'package:dating_app/services/app_voice/app_voice_models.dart';
+import 'package:dating_app/services/app_voice/app_voice_navigation_observer.dart';
+import 'package:dating_app/services/app_voice/app_voice_preferences.dart';
+import 'package:dating_app/services/app_voice/app_voice_scope.dart';
+import 'package:dating_app/services/app_session.dart';
+import 'package:dating_app/services/auth_service.dart';
+import 'package:dating_app/services/ayue_v3_api_service.dart';
+import 'package:dating_app/services/chat_service.dart';
+import 'package:dating_app/services/matchmaking_api_service.dart';
+import 'package:dating_app/services/push_notification_service.dart';
+import 'package:dating_app/pages/main_page.dart';
+import 'package:dating_app/pages/match_chat_page.dart';
+import 'package:dating_app/pages/chat_room_page.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _ExecutorAuth implements AuthService {
+  final models.User owner = models.User.fromMap(<String, dynamic>{
+    r'$id': 'voice-owner',
+    'name': '測試使用者',
+    'status': true,
+    'emailVerification': false,
+    'phoneVerification': false,
+    'mfa': false,
+    'prefs': <String, dynamic>{},
+    'targets': <dynamic>[],
+  });
+
+  @override
+  Future<models.User?> getCurrentUser() async => owner;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw StateError('Unexpected auth call: ${invocation.memberName}');
+}
+
+class _FailingAuth implements AuthService {
+  @override
+  Future<models.User?> getCurrentUser() async =>
+      throw StateError('temporary_auth_unavailable');
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw StateError('Unexpected auth call: ${invocation.memberName}');
+}
+
+class _ProfileAwareAuth extends _ExecutorAuth {
+  @override
+  Future<models.Document> getUserProfile(
+    String userId, {
+    bool forceRefresh = false,
+  }) async {
+    if (userId != 'friend-a') throw StateError('profile unavailable');
+    return models.Document.fromMap(<String, dynamic>{
+      r'$id': userId,
+      'name': 'Sideup Sunny',
+    });
+  }
+}
+
+class _SelfAuth extends _ExecutorAuth {
+  @override
+  Future<models.Document> getUserProfile(
+    String userId, {
+    bool forceRefresh = false,
+  }) async => models.Document.fromMap(<String, dynamic>{
+    r'$id': userId,
+    'name': 'Sunny',
+    'age': 25,
+    'region': '台北市',
+    'userinfo': '喜歡散步和安靜的咖啡店',
+  });
+}
+
+class _BlockingProfileScope implements AppVoicePageScope {
+  final Completer<AppVoiceActionResult> completion =
+      Completer<AppVoiceActionResult>();
+
+  @override
+  AppVoicePageContext get voiceContext =>
+      const AppVoicePageContext(scope: 'profile');
+
+  @override
+  Future<AppVoiceActionResult> executeVoiceAction(AppVoiceAction action) =>
+      completion.future;
+}
+
+class _MainTabHarness extends StatefulWidget {
+  const _MainTabHarness();
+
+  @override
+  State<_MainTabHarness> createState() => _MainTabHarnessState();
+}
+
+class _MainTabHarnessState extends State<_MainTabHarness> {
+  @override
+  void initState() {
+    super.initState();
+    MainPageController.instance.addListener(_selected);
+  }
+
+  void _selected() {
+    final index = MainPageController.instance.takeRequestedIndex();
+    if (index != null) MainPageController.instance.completeSelection(index);
+  }
+
+  @override
+  void dispose() {
+    MainPageController.instance.removeListener(_selected);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => const Scaffold(body: Text('main'));
+}
+
+AppVoiceAction _action(String intent, [Map<String, dynamic>? arguments]) =>
+    AppVoiceAction(
+      actionId: 'action-$intent',
+      intent: intent,
+      arguments: arguments ?? const <String, dynamic>{},
+      confirmed: true,
+    );
+
+http.Response _finalAyueReply(
+  String reply, {
+  Map<String, dynamic>? choicePrompt,
+  Map<String, dynamic>? choiceResolution,
+  bool calendarStateChanged = false,
+}) => http.Response(
+  '${jsonEncode(<String, dynamic>{
+    'type': 'final',
+    'response': <String, dynamic>{'reply': reply, 'choice_prompt': ?choicePrompt, 'choice_resolution': ?choiceResolution, 'calendar_state_changed': calendarStateChanged},
+  })}\n',
+  200,
+  headers: const <String, String>{
+    'content-type': 'application/x-ndjson; charset=utf-8',
+  },
+);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues(<String, Object>{}));
+
+  test(
+    'leaving a voice page releases its pending action immediately',
+    () async {
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      await preferences.setPermission('profile', true);
+      final scope = _BlockingProfileScope();
+      AppVoiceScopeRegistry.instance.register(scope);
+      addTearDown(() {
+        AppVoiceScopeRegistry.instance.unregister(scope);
+        if (!scope.completion.isCompleted) {
+          scope.completion.complete(
+            const AppVoiceActionResult.failure('test finished'),
+          );
+        }
+      });
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _ExecutorAuth(),
+        preferences: preferences,
+      );
+
+      final pending = executor.execute(_action('profile.open'));
+      await Future<void>.delayed(Duration.zero);
+      AppVoiceScopeRegistry.instance.unregister(scope);
+      final result = await pending.timeout(const Duration(milliseconds: 200));
+
+      expect(result.success, isFalse);
+      expect(result.message, contains('畫面已關閉'));
+    },
+  );
+
+  testWidgets(
+    'matching Ayue voice route can open again after returning to main',
+    (tester) async {
+      final previousUser = AppSession.instance.user;
+      final previousMode = AppSession.instance.mode;
+      AppSession.instance.user = _ExecutorAuth().owner.toMap();
+      AppSession.instance.mode = SessionMode.offline;
+      addTearDown(() {
+        AppSession.instance.user = previousUser;
+        AppSession.instance.mode = previousMode;
+      });
+      final navigatorKey = GlobalKey<NavigatorState>();
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      await preferences.setPermission('navigation', true);
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navigatorKey,
+          navigatorObservers: <NavigatorObserver>[
+            AppVoiceNavigationObserver.instance,
+          ],
+          home: const _MainTabHarness(),
+        ),
+      );
+      final executor = AppVoiceActionExecutor(
+        navigatorKey,
+        auth: _ExecutorAuth(),
+        preferences: preferences,
+      );
+
+      final first = executor.execute(
+        _action('app.navigate', <String, dynamic>{
+          'destination': 'matching_ayue',
+        }),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+      expect((await first).success, isTrue);
+      expect(find.byType(MatchChatPage), findsOneWidget);
+
+      navigatorKey.currentState!.pop();
+      await tester.pumpAndSettle();
+      expect(find.text('main'), findsOneWidget);
+
+      final second = executor.execute(
+        const AppVoiceAction(
+          actionId: 'matching-ayue-second-open',
+          intent: 'app.navigate',
+          arguments: <String, dynamic>{'destination': 'matching_ayue'},
+          confirmed: true,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+      expect((await second).success, isTrue);
+      expect(find.byType(MatchChatPage), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  test(
+    'matching Ayue stays in the permanent headless room across follow-ups',
+    () async {
+      var streamCalls = 0;
+      final client = MockClient((request) async {
+        expect(request.url.path, '/api/direct_chat/stream');
+        final body = jsonDecode(request.body);
+        expect(body, isNot(contains('ai_room_id')));
+        streamCalls++;
+        return _finalAyueReply(streamCalls == 1 ? '配對還在進行中。' : '還沒有新的配對結果。');
+      });
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _ExecutorAuth(),
+        ayueV3: AyueV3ApiService(client: client),
+        preferences: preferences,
+      );
+      final updateFuture = AppVoiceConversationUpdates.instance.stream.first;
+
+      final result = await executor.execute(
+        _action('match.ayue_query', <String, dynamic>{
+          'question': '我適合什麼樣的對象？',
+        }),
+      );
+      final followUp = await executor.execute(
+        const AppVoiceAction(
+          actionId: 'matching-follow-up',
+          intent: 'match.ayue_query',
+          arguments: <String, dynamic>{'question': '還有什麼建議？'},
+          confirmed: true,
+        ),
+      );
+
+      expect(result.success, isTrue, reason: result.message);
+      expect(followUp.success, isTrue, reason: followUp.message);
+      expect(result.message, contains('還在進行中'));
+      expect(followUp.message, contains('沒有新的配對結果'));
+      expect(streamCalls, 2);
+      final update = await updateFuture;
+      expect(update.surface, AppVoiceConversationSurface.publicAyue);
+      expect(update.userId, 'voice-owner');
+    },
+  );
+
+  test(
+    'matching progress reads canonical status without asking Ayue',
+    () async {
+      var statusReads = 0;
+      final client = MockClient((request) async {
+        expect(request.url.path, '/api/match/status');
+        statusReads++;
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'search': <String, dynamic>{
+              'status': 'running',
+              'step': 'ranking_candidates',
+              'progress': 64,
+              'cancellable': true,
+            },
+            'pending_action_count': 1,
+            'waiting_other_count': 0,
+            'hub_cards': <dynamic>[],
+            'status_snapshot': <String, dynamic>{},
+          }),
+          200,
+          headers: const <String, String>{
+            'content-type': 'application/json; charset=utf-8',
+          },
+        );
+      });
+      final matchmaking = MatchmakingApiService(
+        baseUrl: 'https://service.misproject.us.ci',
+        client: MockClient((request) async {
+          expect(request.url.path, '/api/contacts');
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'contacts': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'id': 'friend-1',
+                  'name': '小美',
+                  'role': 'user',
+                  'context': '',
+                  'is_locked': false,
+                  'latest_message': '',
+                },
+              ],
+            }),
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }),
+      );
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      await preferences.setPermission('public_ayue', false);
+      await preferences.setPermission('match_ayue', false);
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _ExecutorAuth(),
+        matchmaking: matchmaking,
+        ayueV3: AyueV3ApiService(client: client),
+        preferences: preferences,
+      );
+
+      final result = await executor.execute(
+        _action('ayue.public_query', <String, dynamic>{
+          'domain': 'matching',
+          'question': '我配對到誰，是否有要確認？',
+        }),
+      );
+
+      expect(result.success, isTrue, reason: result.message);
+      expect(result.message, contains('64%'));
+      expect(result.message, contains('正在比較合適程度'));
+      expect(result.message, contains('1 則等你確認'));
+      expect(result.message, contains('小美'));
+      expect(statusReads, 1);
+    },
+  );
+
+  test(
+    'voice lists real accepted contacts and resolves a spoken recipient',
+    () async {
+      final matchmaking = MatchmakingApiService(
+        baseUrl: 'https://service.misproject.us.ci',
+        client: MockClient((request) async {
+          expect(request.url.path, '/api/contacts');
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'contacts': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'id': 'ai_assistant',
+                  'name': '阿月',
+                  'role': 'system',
+                  'context': '',
+                  'is_locked': false,
+                },
+                <String, dynamic>{
+                  'id': 'friend-a',
+                  'name': '對方',
+                  'role': 'user',
+                  'context': '',
+                  'is_locked': false,
+                  'unread_count': 2,
+                },
+                <String, dynamic>{
+                  'id': 'friend-b',
+                  'name': '小美',
+                  'role': 'user',
+                  'context': '',
+                  'is_locked': false,
+                },
+                <String, dynamic>{
+                  'id': 'locked',
+                  'name': '不能聊天的人',
+                  'role': 'user',
+                  'context': '',
+                  'is_locked': true,
+                },
+              ],
+            }),
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }),
+      );
+      Map<String, dynamic>? sentBody;
+      final chat = ChatService(
+        client: MockClient((request) async {
+          expect(request.url.path, '/api/direct_chat');
+          sentBody = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'risk_assessment': <String, dynamic>{
+                'level': 'safe',
+                'delivery': 'delivered',
+              },
+            }),
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }),
+      );
+      addTearDown(() {
+        matchmaking.dispose();
+        chat.dispose();
+      });
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      await preferences.setPermission('chat_list', true);
+      await preferences.setPermission('chat_send', true);
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _ProfileAwareAuth(),
+        matchmaking: matchmaking,
+        chat: chat,
+        preferences: preferences,
+      );
+
+      final contacts = await executor.execute(_action('contacts.query'));
+      final sent = await executor.execute(
+        _action('chat.request_send', <String, dynamic>{
+          'contact_name': 'Sideup Sunny',
+          'message': '明天有空嗎？',
+        }),
+      );
+
+      expect(contacts.success, isTrue, reason: contacts.message);
+      expect(contacts.message, contains('Sideup Sunny、小美'));
+      expect(contacts.message, contains('Sideup Sunny有2則未讀'));
+      expect(contacts.message, isNot(contains('阿月')));
+      expect(contacts.message, isNot(contains('不能聊天的人')));
+      expect(sent.success, isTrue, reason: sent.message);
+      expect(sent.message, contains('訊息已傳送給Sideup Sunny'));
+      expect(sent.message, contains('聊天室暫時無法開啟'));
+      expect(sentBody, containsPair('contact_id', 'friend-a'));
+      expect(sentBody, containsPair('message', '明天有空嗎？'));
+    },
+  );
+
+  test(
+    'voice reads self profile and can read or add Ayue memory directly',
+    () async {
+      final previousUser = AppSession.instance.user;
+      final previousMode = AppSession.instance.mode;
+      final auth = _SelfAuth();
+      AppSession.instance.user = auth.owner.toMap();
+      AppSession.instance.mode = SessionMode.online;
+      addTearDown(() {
+        AppSession.instance.user = previousUser;
+        AppSession.instance.mode = previousMode;
+      });
+      final matchmaking = MatchmakingApiService(
+        client: MockClient((request) async {
+          expect(request.url.path, '/api/init');
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'my_context': '最近想多認識喜歡戶外活動的人',
+              'my_bf_summary': '溫和而且重視傾聽',
+              'my_deep_summary': '',
+              'optimization_items': <dynamic>[],
+              'profile_memories': <dynamic>[],
+              'is_complete': true,
+            }),
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }),
+      );
+      Map<String, dynamic>? addedBody;
+      final ayue = AyueV3ApiService(
+        client: MockClient((request) async {
+          if (request.url.path == '/api/profile/memories') {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'memories': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'key': 'basketball',
+                    'label': '打籃球',
+                    'stance': 'like',
+                    'category': 'preference',
+                  },
+                ],
+              }),
+              200,
+              headers: const <String, String>{
+                'content-type': 'application/json; charset=utf-8',
+              },
+            );
+          }
+          expect(request.url.path, '/api/profile/memories/add');
+          addedBody = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'status': 'success',
+              'memory': <String, dynamic>{
+                'key': 'quiet_cafe',
+                'label': '安靜的咖啡店',
+                'stance': 'like',
+                'category': 'preference',
+              },
+            }),
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }),
+      );
+      addTearDown(() {
+        matchmaking.dispose();
+        ayue.dispose();
+      });
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      await preferences.setPermission('memory_read', true);
+      await preferences.setPermission('memory_write', true);
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: auth,
+        matchmaking: matchmaking,
+        ayueV3: ayue,
+        preferences: preferences,
+      );
+
+      final identity = await executor.execute(
+        _action('self.query', <String, dynamic>{'detail': 'name'}),
+      );
+      final summary = await executor.execute(
+        const AppVoiceAction(
+          actionId: 'self-summary',
+          intent: 'self.query',
+          arguments: <String, dynamic>{'detail': 'summary'},
+          confirmed: true,
+        ),
+      );
+      final memories = await executor.execute(
+        _action('memory.query', <String, dynamic>{'query': ''}),
+      );
+      final added = await executor.execute(
+        _action('memory.add', <String, dynamic>{
+          'label': '安靜的咖啡店',
+          'stance': 'like',
+        }),
+      );
+
+      expect(identity.message, '你是Sunny。');
+      expect(summary.message, contains('溫和而且重視傾聽'));
+      expect(summary.message, contains('最近想多認識'));
+      expect(memories.message, '阿月記得你喜歡打籃球。');
+      expect(added.success, isTrue, reason: added.message);
+      expect(added.message, '我記住了：你喜歡安靜的咖啡店。');
+      expect(addedBody, containsPair('user_id', auth.owner.$id));
+      expect(addedBody, containsPair('stance', 'like'));
+    },
+  );
+
+  testWidgets('confirmed voice message opens the resolved recipient chat', (
+    tester,
+  ) async {
+    final previousUser = AppSession.instance.user;
+    final previousMode = AppSession.instance.mode;
+    AppSession.instance.user = _ExecutorAuth().owner.toMap();
+    AppSession.instance.mode = SessionMode.offline;
+    addTearDown(() {
+      AppSession.instance.user = previousUser;
+      AppSession.instance.mode = previousMode;
+    });
+    final navigatorKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigatorKey,
+        navigatorObservers: <NavigatorObserver>[
+          AppVoiceNavigationObserver.instance,
+        ],
+        home: const _MainTabHarness(),
+      ),
+    );
+    final matchmaking = MatchmakingApiService(
+      client: MockClient(
+        (request) async => http.Response(
+          jsonEncode(<String, dynamic>{
+            'contacts': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'id': 'friend-a',
+                'name': '對方',
+                'role': 'user',
+                'context': '',
+                'is_locked': false,
+              },
+            ],
+          }),
+          200,
+          headers: const <String, String>{
+            'content-type': 'application/json; charset=utf-8',
+          },
+        ),
+      ),
+    );
+    final chat = ChatService(
+      client: MockClient(
+        (request) async => http.Response(
+          jsonEncode(<String, dynamic>{
+            'risk_assessment': <String, dynamic>{
+              'level': 'safe',
+              'delivery': 'delivered',
+            },
+          }),
+          200,
+          headers: const <String, String>{
+            'content-type': 'application/json; charset=utf-8',
+          },
+        ),
+      ),
+    );
+    addTearDown(() {
+      matchmaking.dispose();
+      chat.dispose();
+    });
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    await preferences.setPermission('chat_send', true);
+    final executor = AppVoiceActionExecutor(
+      navigatorKey,
+      auth: _ProfileAwareAuth(),
+      matchmaking: matchmaking,
+      chat: chat,
+      preferences: preferences,
+    );
+
+    final pending = executor.execute(
+      _action('chat.request_send', <String, dynamic>{
+        'contact_name': 'Sideup Sunny',
+        'message': '明天有空嗎？',
+      }),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    final result = await pending;
+
+    expect(result.success, isTrue, reason: result.message);
+    expect(result.message, contains('聊天室已開啟'));
+    expect(find.byType(ChatRoomPage), findsOneWidget);
+    expect(find.text('Sideup Sunny'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    PushNotificationService.instance.didChangeAppLifecycleState(
+      AppLifecycleState.paused,
+    );
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  test(
+    'spoken matching confirmation consumes the existing choice card',
+    () async {
+      final sent = <Map<String, dynamic>>[];
+      final client = MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        sent.add(body);
+        if (sent.length == 1) {
+          return _finalAyueReply(
+            '要開始找喜歡籃球的人嗎？',
+            choicePrompt: <String, dynamic>{
+              'id': 'matching-choice-1',
+              'state': 'pending',
+              'expires_at': 0,
+              'confirm_label': '確認開始',
+              'cancel_label': '取消',
+            },
+          );
+        }
+        return _finalAyueReply(
+          '已開始幫你尋找。',
+          choiceResolution: <String, dynamic>{
+            'id': 'matching-choice-1',
+            'state': 'confirmed',
+            'selected': 'confirm',
+            'expires_at': 0,
+          },
+        );
+      });
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      await preferences.setPermission('match_actions', true);
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _ExecutorAuth(),
+        ayueV3: AyueV3ApiService(client: client),
+        preferences: preferences,
+      );
+
+      final preview = await executor.execute(
+        _action('match.ayue_query', <String, dynamic>{'question': '幫我找喜歡籃球的人'}),
+      );
+      final confirmed = await executor.execute(
+        const AppVoiceAction(
+          actionId: 'matching-confirm',
+          intent: 'match.ayue_query',
+          arguments: <String, dynamic>{'question': '確認'},
+          confirmed: true,
+        ),
+      );
+
+      expect(preview.success, isTrue, reason: preview.message);
+      expect(confirmed.success, isTrue, reason: confirmed.message);
+      expect(sent.last['message'], '');
+      expect(sent.last['choice_id'], 'matching-choice-1');
+      expect(sent.last['choice_action'], 'confirm');
+    },
+  );
+
+  test(
+    'match hub reads cards and accepts only after oral confirmation',
+    () async {
+      final requests = <http.Request>[];
+      final card = <String, dynamic>{
+        'match_id': 'match-1',
+        'canonical_status': 'draft',
+        'stage': 'incoming_decision',
+        'proposal_revision': 3,
+        'proposal_namespace': 'relationship_match',
+        'counterparty_nickname': '小美',
+        'viewer_reason': '你們都喜歡打籃球，也習慣週末運動。',
+      };
+      final client = MockClient((request) async {
+        requests.add(request);
+        if (request.url.path == '/api/match/status') {
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'search': <String, dynamic>{'status': 'idle'},
+              'hub_room_id': '',
+              'pending_action_count': 1,
+              'waiting_other_count': 0,
+              'hub_cards': <Map<String, dynamic>>[card],
+              'status_snapshot': <String, dynamic>{},
+            }),
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }
+        expect(request.url.path, '/api/match/decision');
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        expect(body['match_id'], 'match-1');
+        expect(body['action'], 'accept');
+        expect(body['expected_status'], 'draft');
+        expect(body['expected_revision'], 3);
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'status': 'success',
+            'new_status': 'pending',
+            'proposal_revision': 4,
+            'proposal_namespace': 'relationship_match',
+          }),
+          200,
+          headers: const <String, String>{
+            'content-type': 'application/json; charset=utf-8',
+          },
+        );
+      });
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      await preferences.setPermission('match_actions', true);
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _ExecutorAuth(),
+        ayueV3: AyueV3ApiService(client: client),
+        preferences: preferences,
+      );
+
+      final read = await executor.execute(
+        _action('ayue.public_query', <String, dynamic>{
+          'domain': 'matching',
+          'question': '阿月牽線裡面有什麼？',
+        }),
+      );
+      final preview = await executor.execute(
+        _action('ayue.public_query', <String, dynamic>{
+          'domain': 'matching',
+          'question': '接受第一個牽線邀請',
+        }),
+      );
+      final confirmed = await executor.execute(
+        _action('ayue.public_query', <String, dynamic>{
+          'domain': 'matching',
+          'question': '確認',
+        }),
+      );
+
+      expect(read.success, isTrue, reason: read.message);
+      expect(read.message, contains('小美'));
+      expect(read.message, contains('喜歡打籃球'));
+      expect(preview.success, isTrue, reason: preview.message);
+      expect(preview.message, contains('請說「確認」'));
+      expect(confirmed.success, isTrue, reason: confirmed.message);
+      expect(confirmed.message, contains('等待對方'));
+      expect(
+        requests.where((request) => request.url.path == '/api/match/decision'),
+        hasLength(1),
+      );
+    },
+  );
+
+  test('personality exploration uses the same permanent public room', () async {
+    final sentMessages = <String>[];
+    final client = MockClient((request) async {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      expect(body, isNot(contains('ai_room_id')));
+      sentMessages.add(body['message']?.toString() ?? '');
+      return _finalAyueReply('在人多的場合，你通常先觀察還是先開口？');
+    });
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    final executor = AppVoiceActionExecutor(
+      GlobalKey<NavigatorState>(),
+      auth: _ExecutorAuth(),
+      ayueV3: AyueV3ApiService(client: client),
+      preferences: preferences,
+    );
+
+    final result = await executor.execute(
+      _action('personality.explore', <String, dynamic>{'message': '開始個性探索'}),
+    );
+
+    expect(result.success, isTrue, reason: result.message);
+    expect(result.message, contains('先觀察還是先開口'));
+    expect(sentMessages, <String>['開始個性探索']);
+  });
+
+  test('named date request enters the existing private Ayue room', () async {
+    Map<String, dynamic>? privateRequest;
+    final matchmaking = MatchmakingApiService(
+      baseUrl: 'https://service.misproject.us.ci',
+      client: MockClient((request) async {
+        expect(request.url.path, '/api/contacts');
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'contacts': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'id': 'friend-1',
+                'name': '小美',
+                'role': 'user',
+                'context': '',
+                'is_locked': false,
+                'latest_message': '',
+              },
+            ],
+          }),
+          200,
+          headers: const <String, String>{
+            'content-type': 'application/json; charset=utf-8',
+          },
+        );
+      }),
+    );
+    final ayue = AyueV3ApiService(
+      client: MockClient((request) async {
+        expect(request.url.path, '/api/mediator/private/stream');
+        privateRequest = jsonDecode(request.body) as Map<String, dynamic>;
+        return _finalAyueReply('好，我先幫你問小美想不想安排約會。');
+      }),
+    );
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    await preferences.setPermission('private_ayue', true);
+    await preferences.setPermission('chat_content', true);
+    await preferences.setPermission('match_actions', true);
+    final executor = AppVoiceActionExecutor(
+      GlobalKey<NavigatorState>(),
+      auth: _ExecutorAuth(),
+      matchmaking: matchmaking,
+      ayueV3: ayue,
+      preferences: preferences,
+    );
+    final updateFuture = AppVoiceConversationUpdates.instance.stream.firstWhere(
+      (update) => update.surface == AppVoiceConversationSurface.privateAyue,
+    );
+
+    final result = await executor.execute(
+      _action('ayue.private_query', <String, dynamic>{
+        'contact_name': '小美',
+        'question': '我想要和小美安排約會',
+      }),
+    );
+    final update = await updateFuture;
+
+    expect(result.success, isTrue, reason: result.message);
+    expect(update.userId, 'voice-owner');
+    expect(update.otherUserId, 'friend-1');
+    expect(privateRequest?['other_id'], 'friend-1');
+    expect(privateRequest?['message'], '我想要和小美安排約會');
+  });
+
+  test(
+    'calendar query reads events directly without Public Ayue navigation',
+    () async {
+      final previousUser = AppSession.instance.user;
+      AppSession.instance.user = <String, dynamic>{r'$id': 'voice-owner'};
+      addTearDown(() => AppSession.instance.user = previousUser);
+      final client = MockClient((request) async {
+        expect(request.url.path, '/api/calendar/events');
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'events': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'event_id': 'event-1',
+                'source_type': 'personal',
+                'status': 'confirmed',
+                'title': '籃球練習',
+                'start_at': '2026-09-12T10:00:00+08:00',
+                'end_at': '2026-09-12T12:00:00+08:00',
+                'timezone': 'Asia/Taipei',
+                'location': '高雄市立體育館',
+                'notes': '',
+                'revision': 1,
+              },
+            ],
+          }),
+          200,
+          headers: const <String, String>{
+            'content-type': 'application/json; charset=utf-8',
+          },
+        );
+      });
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _FailingAuth(),
+        ayueV3: AyueV3ApiService(client: client),
+        preferences: preferences,
+        now: () => DateTime(2026, 9, 11, 9),
+      );
+
+      final result = await executor.execute(
+        _action('calendar.query', <String, dynamic>{'range': 'weekend'}),
+      );
+
+      expect(result.success, isTrue, reason: result.message);
+      expect(result.message, contains('籃球練習'));
+      expect(result.message, contains('高雄市立體育館'));
+    },
+  );
+
+  test(
+    'calendar create update and cancel call direct canonical APIs',
+    () async {
+      final requests = <http.Request>[];
+      Map<String, dynamic> event({int revision = 1}) => <String, dynamic>{
+        'event_id': 'event-direct-1',
+        'source_type': 'personal',
+        'status': 'confirmed',
+        'title': '籃球練習',
+        'start_at': '2026-09-12T10:00:00+08:00',
+        'end_at': '2026-09-12T11:00:00+08:00',
+        'timezone': 'Asia/Taipei',
+        'location': '體育館',
+        'notes': '',
+        'revision': revision,
+      };
+      final client = MockClient((request) async {
+        requests.add(request);
+        if (request.method == 'GET') {
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'events': <dynamic>[event()],
+            }),
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }
+        final responseEvent = event(revision: requests.length);
+        return http.Response(
+          jsonEncode(<String, dynamic>{'event': responseEvent}),
+          200,
+          headers: const <String, String>{
+            'content-type': 'application/json; charset=utf-8',
+          },
+        );
+      });
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      await preferences.setPermission('calendar_write', true);
+      await preferences.setPermission('public_ayue', false);
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _ExecutorAuth(),
+        ayueV3: AyueV3ApiService(client: client),
+        preferences: preferences,
+        now: () => DateTime(2026, 9, 11, 9),
+      );
+
+      final created = await executor.execute(
+        _action('calendar.create', <String, dynamic>{
+          'title': '籃球練習',
+          'date': '2026-09-12',
+          'start_time': '10:00',
+          'end_time': '11:00',
+          'location': '體育館',
+        }),
+      );
+      final updated = await executor.execute(
+        _action('calendar.update', <String, dynamic>{
+          'target': '籃球練習',
+          'start_time': '11:00',
+        }),
+      );
+      final cancelled = await executor.execute(
+        _action('calendar.cancel', <String, dynamic>{'target': '籃球練習'}),
+      );
+
+      expect(created.success, isTrue, reason: created.message);
+      expect(updated.success, isTrue, reason: updated.message);
+      expect(cancelled.success, isTrue, reason: cancelled.message);
+      expect(
+        requests.map((request) => '${request.method} ${request.url.path}'),
+        <String>[
+          'POST /api/calendar/events',
+          'GET /api/calendar/events',
+          'PATCH /api/calendar/events/event-direct-1',
+          'GET /api/calendar/events',
+          'POST /api/calendar/events/event-direct-1/cancel',
+        ],
+      );
+      final updateBody = jsonDecode(requests[2].body) as Map<String, dynamic>;
+      expect(updateBody['expected_revision'], 1);
+      expect(updateBody['start_time'], '11:00');
+      expect(updateBody['end_time'], '12:00');
+    },
+  );
+
+  test(
+    'spoken calendar confirmation returns to the existing agent room',
+    () async {
+      final sent = <Map<String, dynamic>>[];
+      final client = MockClient((request) async {
+        expect(request.url.path, '/api/direct_chat/stream');
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        sent.add(body);
+        if (sent.length == 1) {
+          return _finalAyueReply(
+            '要新增籃球行程嗎？',
+            choicePrompt: <String, dynamic>{
+              'id': 'calendar-choice-1',
+              'state': 'pending',
+              'expires_at': 0,
+              'confirm_label': '確認新增',
+              'cancel_label': '取消',
+            },
+          );
+        }
+        return _finalAyueReply(
+          '籃球行程已新增。',
+          calendarStateChanged: true,
+          choiceResolution: <String, dynamic>{
+            'id': 'calendar-choice-1',
+            'state': 'confirmed',
+            'selected': 'confirm',
+            'expires_at': 0,
+          },
+        );
+      });
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      await preferences.setPermission('calendar_write', true);
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _ExecutorAuth(),
+        ayueV3: AyueV3ApiService(client: client),
+        preferences: preferences,
+      );
+
+      final preview = await executor.execute(
+        _action('ayue.public_query', <String, dynamic>{
+          'domain': 'calendar',
+          'question': '新增明天上午十點的籃球行程',
+        }),
+      );
+      final result = await executor.execute(
+        _action('ayue.public_query', <String, dynamic>{
+          'domain': 'calendar',
+          'question': '確認',
+        }),
+      );
+
+      expect(preview.success, isTrue, reason: preview.message);
+      expect(result.success, isTrue, reason: result.message);
+      expect(result.message, contains('已新增'));
+      expect(sent, hasLength(2));
+      expect(sent.first['message'], contains('新增'));
+      expect(sent.last['message'], '');
+      expect(sent.last['choice_id'], 'calendar-choice-1');
+      expect(sent.last['choice_action'], 'confirm');
+    },
+  );
+
+  test(
+    'calendar confirmation is not reported as success without canonical state change',
+    () async {
+      var callCount = 0;
+      final client = MockClient((request) async {
+        callCount++;
+        if (callCount == 1) {
+          return _finalAyueReply(
+            '要新增籃球行程嗎？',
+            choicePrompt: <String, dynamic>{
+              'id': 'calendar-choice-failed',
+              'state': 'pending',
+              'expires_at': 0,
+              'confirm_label': '確認新增',
+              'cancel_label': '取消',
+            },
+          );
+        }
+        return _finalAyueReply(
+          '行程已新增。',
+          choiceResolution: <String, dynamic>{
+            'id': 'calendar-choice-failed',
+            'state': 'confirmed',
+            'selected': 'confirm',
+            'expires_at': 0,
+          },
+        );
+      });
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      await preferences.setPermission('calendar_write', true);
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _ExecutorAuth(),
+        ayueV3: AyueV3ApiService(client: client),
+        preferences: preferences,
+      );
+
+      await executor.execute(
+        _action('ayue.public_query', <String, dynamic>{
+          'domain': 'calendar',
+          'question': '新增明天上午十點的籃球行程',
+        }),
+      );
+      final result = await executor.execute(
+        _action('ayue.public_query', <String, dynamic>{
+          'domain': 'calendar',
+          'question': '確認',
+        }),
+      );
+
+      expect(result.success, isFalse);
+      expect(result.message, contains('尚未真的變更'));
+    },
+  );
+
+  test(
+    'place query without any location explains the profile recovery path',
+    () async {
+      var streamCalls = 0;
+      final client = MockClient((request) async {
+        if (request.url.path == '/api/init') {
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'user_location': <String, dynamic>{
+                'city': '',
+                'district': '',
+                'display_name': '',
+              },
+            }),
+            200,
+          );
+        }
+        streamCalls++;
+        return _finalAyueReply('不應該呼叫。');
+      });
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _ExecutorAuth(),
+        ayueV3: AyueV3ApiService(client: client),
+        preferences: preferences,
+      );
+
+      final result = await executor.execute(
+        _action('ayue.public_query', <String, dynamic>{
+          'domain': 'places',
+          'question': '幫我找附近的咖啡廳',
+        }),
+      );
+
+      expect(result.success, isFalse);
+      expect(result.message, contains('編輯個人資料'));
+      expect(result.message, contains('台中市西區'));
+      expect(streamCalls, 0);
+    },
+  );
+}
