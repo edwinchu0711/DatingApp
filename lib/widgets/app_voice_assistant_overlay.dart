@@ -7,6 +7,7 @@ import '../services/app_voice/app_voice_coordinator.dart';
 import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_preferences.dart';
 import '../services/app_voice/app_voice_platform.dart';
+import '../theme/app_typography.dart';
 
 class AppVoiceAssistantOverlay extends StatefulWidget {
   final Widget child;
@@ -331,6 +332,8 @@ class _VoiceConversationSheet extends StatefulWidget {
 }
 
 class _VoiceConversationSheetState extends State<_VoiceConversationSheet> {
+  static const double _fullScreenStatusFontSize = 13;
+
   final ScrollController _scroll = ScrollController();
   String _lastContent = '';
 
@@ -431,7 +434,7 @@ class _VoiceConversationSheetState extends State<_VoiceConversationSheet> {
                               key: const Key('app_voice_fullscreen_status'),
                               textAlign: TextAlign.center,
                               style: TextStyle(
-                                fontSize: 13,
+                                fontSize: _fullScreenStatusFontSize,
                                 height: 1.5,
                                 fontWeight: FontWeight.w400,
                                 color: colors.onSurfaceVariant,
@@ -551,7 +554,7 @@ class _VoiceConversationSheetState extends State<_VoiceConversationSheet> {
                               style: Theme.of(context).textTheme.bodySmall
                                   ?.copyWith(
                                     color: colors.onSurfaceVariant,
-                                    fontSize: 12,
+                                    fontSize: AppFontSize.small,
                                     decoration: TextDecoration.none,
                                   ),
                             ),
