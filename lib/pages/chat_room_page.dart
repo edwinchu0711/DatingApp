@@ -695,6 +695,15 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       }
       final changed = _isLoading || !_sameMessages(_messages, reconciled);
       if (!changed) return;
+      final previousById = {for (final message in _messages) message.id: message};
+      final dateChanged = !firstLiveHistory && reconciled.any((message) {
+        if (message.messageType != 'mediator_card' ||
+            message.metadata['coordination_id'] == null) {
+          return false;
+        }
+        final previous = previousById[message.id];
+        return previous == null || !_sameMessages([previous], [message]);
+      });
       unawaited(_prefetchRemoteImages(reconciled));
       setState(() {
         _messages = reconciled;
@@ -720,8 +729,20 @@ class _ChatRoomPageState extends State<ChatRoomPage>
           );
         }
       }
-      restoreScroll();
-      _scrollToBottomIfNear();
+      if (dateChanged) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_scrollController.hasClients) return;
+          _userScrolledAway = false;
+          _scrollController.animateTo(
+            0,
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeOut,
+          );
+        });
+      } else {
+        restoreScroll();
+        _scrollToBottomIfNear();
+      }
     } catch (e) {
       debugPrint('Error loading messages: $e');
       if (mounted) setState(() => _isLoading = false);
@@ -1657,6 +1678,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       final a = left[i];
       final b = right[i];
       if (a.id != b.id ||
+          a.timestamp != b.timestamp ||
           a.content != b.content ||
           a.isPending != b.isPending ||
           a.isFailed != b.isFailed ||

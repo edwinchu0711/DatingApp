@@ -507,6 +507,7 @@ class _MatchingPageState extends State<MatchingPage>
                 _buildEntranceCard(
                   icon: Icons.favorite_rounded,
                   title: '阿月牽線',
+                  compact: true,
                   subtitle: _hubPendingCount > 0
                       ? '待你回覆 $_hubPendingCount 張牽線'
                       : '近期、指定主題與活動牽線邀請都在這裡',
@@ -825,6 +826,7 @@ class _MatchingPageState extends State<MatchingPage>
           _buildEntranceCard(
             icon: Icons.auto_awesome,
             title: '阿月牽線',
+            compact: true,
             subtitle: _hubPendingCount > 0
                 ? '待你回覆 $_hubPendingCount 張牽線'
                 : '近期、指定主題與活動牽線邀請都在這裡',
@@ -1296,19 +1298,23 @@ class _MatchingPageState extends State<MatchingPage>
     required VoidCallback onTap,
     int badgeCount = 0,
     bool showUnreadDot = false,
+    bool compact = false,
   }) {
     return GlassCard(
-      radius: 28,
-      padding: const EdgeInsets.all(18),
+      radius: compact ? 24 : 28,
+      padding: EdgeInsets.symmetric(
+        horizontal: 18,
+        vertical: compact ? 12 : 18,
+      ),
       onTap: onTap,
       child: Row(
         children: [
           GlowAvatar(
-            size: 58,
+            size: compact ? 46 : 58,
             fallbackIcon: icon,
             glowColor: DreamyColors.primary,
           ),
-          const SizedBox(width: 16),
+          SizedBox(width: compact ? 12 : 16),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
