@@ -10,6 +10,11 @@ abstract interface class AppVoicePageScope {
   Future<AppVoiceActionResult> executeVoiceAction(AppVoiceAction action);
 }
 
+abstract interface class AppVoiceTargetScope implements AppVoicePageScope {
+  bool get isCurrent;
+  AppVoiceTarget? resolveTarget(String ref);
+}
+
 class AppVoiceScopeRegistry extends ChangeNotifier {
   AppVoiceScopeRegistry._();
 
@@ -19,7 +24,11 @@ class AppVoiceScopeRegistry extends ChangeNotifier {
   final Map<AppVoicePageScope, List<Completer<void>>> _exitWaiters =
       <AppVoicePageScope, List<Completer<void>>>{};
 
-  AppVoicePageScope? get current => _stack.isEmpty ? null : _stack.last;
+  AppVoicePageScope? get current {
+    if (_stack.isEmpty) return null;
+    final scope = _stack.last;
+    return scope is AppVoiceTargetScope && !scope.isCurrent ? null : scope;
+  }
 
   AppVoicePageContext get context =>
       current?.voiceContext ?? const AppVoicePageContext();
@@ -44,6 +53,8 @@ class AppVoiceScopeRegistry extends ChangeNotifier {
   void changed(AppVoicePageScope scope) {
     if (identical(current, scope)) notifyListeners();
   }
+
+  void navigationChanged() => notifyListeners();
 
   void unregister(AppVoicePageScope scope) {
     final wasCurrent = identical(current, scope);

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'app_voice_scope.dart';
 
 /// Tracks the root navigator so voice navigation can wait for the real route
 /// lifecycle instead of guessing that a pop animation has finished.
@@ -12,6 +13,12 @@ class AppVoiceNavigationObserver extends NavigatorObserver {
 
   final List<Route<dynamic>> _routes = <Route<dynamic>>[];
 
+  void _notifyVoiceRoute() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      AppVoiceScopeRegistry.instance.navigationChanged();
+    });
+  }
+
   Route<dynamic>? currentRouteFor(NavigatorState navigator) {
     if (!identical(this.navigator, navigator) || _routes.isEmpty) return null;
     return _routes.last;
@@ -22,18 +29,21 @@ class AppVoiceNavigationObserver extends NavigatorObserver {
     _routes.remove(route);
     _routes.add(route);
     super.didPush(route, previousRoute);
+    _notifyVoiceRoute();
   }
 
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
     _routes.remove(route);
     super.didPop(route, previousRoute);
+    _notifyVoiceRoute();
   }
 
   @override
   void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
     _routes.remove(route);
     super.didRemove(route, previousRoute);
+    _notifyVoiceRoute();
   }
 
   @override
@@ -49,6 +59,7 @@ class AppVoiceNavigationObserver extends NavigatorObserver {
       }
     }
     super.didReplace(newRoute: newRoute, oldRoute: oldRoute);
+    _notifyVoiceRoute();
   }
 
   Future<void> waitForRemoval(Route<dynamic>? route) async {

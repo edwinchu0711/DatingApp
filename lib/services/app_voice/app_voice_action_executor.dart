@@ -25,6 +25,7 @@ import '../device_location_service.dart';
 import '../matchmaking_api_service.dart';
 import '../push_notification_service.dart';
 import 'app_voice_models.dart';
+import 'app_voice_capabilities.dart';
 import 'app_voice_dates.dart';
 import 'app_voice_navigation_observer.dart';
 import 'app_voice_conversation_updates.dart';
@@ -89,14 +90,107 @@ class AppVoiceActionExecutor {
         ? 'match_read'
         : _permissionForIntent(action.intent);
     if (permission != null && !_preferences.allows(permission)) {
-      return const AppVoiceActionResult.failure('這項功能沒有授權，請到「阿月語音助理」設定開啟。');
+      return const AppVoiceActionResult.failure(
+        '這項功能沒有授權，請到「阿月語音助理」設定開啟。',
+        errorCode: 'permission_denied',
+      );
     }
     for (final domainPermission in _domainPermissions(action)) {
       if (!_preferences.allows(domainPermission)) {
-        return const AppVoiceActionResult.failure('這項資料權限尚未開啟，請到「阿月語音助理」設定調整。');
+        return const AppVoiceActionResult.failure(
+          '這項資料權限尚未開啟，請到「阿月語音助理」設定調整。',
+          errorCode: 'permission_denied',
+        );
       }
     }
     final pageScope = AppVoiceScopeRegistry.instance.current;
+    final ref = action.arguments['target_ref']?.toString() ?? '';
+    AppVoiceTarget? boundTarget;
+    if (ref.isNotEmpty) {
+      if (pageScope is! AppVoiceTargetScope ||
+          action.scope != pageScope.voiceContext.scope ||
+          action.baseRevision != pageScope.voiceContext.revision) {
+        return const AppVoiceActionResult.failure(
+          '畫面項目已更新，請重新選擇。',
+          errorCode: 'stale_target',
+        );
+      }
+      boundTarget = pageScope.resolveTarget(ref);
+      if (boundTarget == null) {
+        return const AppVoiceActionResult.failure(
+          '項目已失效，請重新讀取目前畫面。',
+          errorCode: 'stale_target',
+        );
+      }
+      if (!_preferences.allows('screen_read') ||
+          !_preferences.allows(boundTarget.permission) ||
+          !(appVoiceTargetKinds[action.intent]?.contains(boundTarget.kind) ??
+              false) ||
+          !boundTarget.actions.contains(action.intent)) {
+        return const AppVoiceActionResult.failure(
+          '目前項目沒有開放這項操作。',
+          errorCode: 'permission_denied',
+        );
+      }
+    }
+    if (action.intent == 'ui.target.select') {
+      if (boundTarget == null || pageScope == null) {
+        return const AppVoiceActionResult.failure(
+          '請先指定目前畫面的項目。',
+          errorCode: 'ambiguous_target',
+        );
+      }
+      return pageScope.executeVoiceAction(action);
+    }
+    if (boundTarget?.kind == 'match_invitation') {
+      if (action.intent == 'ayue.public_query' &&
+          action.arguments['domain'] != 'matching') {
+        return const AppVoiceActionResult.failure(
+          '這個項目只支援牽線操作。',
+          errorCode: 'unsupported',
+        );
+      }
+      final choice = _delegatedChoiceAction(
+        '${action.arguments['question'] ?? ''}',
+      );
+      if (choice != null &&
+          _pendingMatchHubDecision != null &&
+          _preferences.allows('match_actions')) {
+        final owner = await _currentUserId();
+        if (owner == null) {
+          return const AppVoiceActionResult.failure(
+            '請先登入。',
+            errorCode: 'unauthenticated',
+          );
+        }
+        return (await _tryDirectMatchingOperation(
+          owner,
+          '${action.arguments['question']}',
+        ))!;
+      }
+      final decision = _hubDecisionAction(
+        '${action.arguments['question'] ?? ''}',
+      );
+      if (decision == null || !_preferences.allows('match_actions')) {
+        return const AppVoiceActionResult.failure(
+          '請指定接受、婉拒或撤回，並開啟牽線操作權限。',
+          errorCode: 'permission_denied',
+        );
+      }
+      final owner = await _currentUserId();
+      if (owner == null) {
+        return const AppVoiceActionResult.failure(
+          '請先登入。',
+          errorCode: 'unauthenticated',
+        );
+      }
+      return _prepareMatchHubDecision(
+        owner,
+        '${action.arguments['question'] ?? ''}',
+        decision,
+        boundTarget: boundTarget,
+      );
+    }
     if (pageScope != null && _scopeHandles(pageScope, action)) {
       final exited = AppVoiceScopeRegistry.instance.waitUntilUnregistered(
         pageScope,
@@ -121,10 +215,8 @@ class AppVoiceActionExecutor {
     }
     try {
       return switch (action.intent) {
-        'date.query' ||
-        'date.respond' ||
-        'date.update' ||
-        'date.confirm' => await _sharedDateAction(action),
+        'date.query' || 'date.respond' || 'date.update' || 'date.confirm' =>
+          await _sharedDateAction(action, boundTarget: boundTarget),
         'app.navigate' => await _navigate(
           action.arguments['destination']?.toString() ?? '',
         ),
@@ -153,8 +245,14 @@ class AppVoiceActionExecutor {
           action.arguments['range']?.toString() ?? 'upcoming',
         ),
         'calendar.create' => await _createCalendarEvent(action.arguments),
-        'calendar.update' => await _updateCalendarEvent(action.arguments),
-        'calendar.cancel' => await _cancelCalendarEvent(action.arguments),
+        'calendar.update' => await _updateCalendarEvent(
+          action.arguments,
+          boundTarget: boundTarget,
+        ),
+        'calendar.cancel' => await _cancelCalendarEvent(
+          action.arguments,
+          boundTarget: boundTarget,
+        ),
         'personality.explore' => await _askPublicAyue(
           action.arguments['message']?.toString() ?? '',
           'profile',
@@ -172,6 +270,7 @@ class AppVoiceActionExecutor {
         'ayue.private_query' => await _askPrivateAyue(
           action.arguments['contact_name']?.toString() ?? '',
           action.arguments['question']?.toString() ?? '',
+          boundTarget: boundTarget,
         ),
         'contacts.query' => await _listContacts(),
         'self.query' => await _readSelfProfile(
@@ -183,10 +282,12 @@ class AppVoiceActionExecutor {
         'memory.add' => await _addMemory(action.arguments),
         'chat.open' => await _openChat(
           action.arguments['contact_name']?.toString() ?? '',
+          boundTarget: boundTarget,
         ),
         'chat.request_send' => await _sendChatMessage(
           action.arguments['contact_name']?.toString() ?? '',
           action.arguments['message']?.toString() ?? '',
+          boundTarget: boundTarget,
         ),
         _ => const AppVoiceActionResult.failure('這項語音操作目前不支援。'),
       };
@@ -195,44 +296,36 @@ class AppVoiceActionExecutor {
         debugPrint('App voice action failed: $error\n$stackTrace');
         return true;
       }());
-      return const AppVoiceActionResult.failure('操作沒有完成，請稍後再試。');
+      return AppVoiceActionResult.failure(
+        '操作沒有完成，請稍後再試。',
+        errorCode: _voiceErrorCode(error),
+      );
     }
   }
 
-  String? _permissionForIntent(String intent) {
-    if (intent == 'date.query') return 'calendar_read';
-    if (intent.startsWith('date.')) return 'calendar_write';
-    if (intent == 'app.navigate') return 'navigation';
-    if (intent == 'contacts.query' || intent == 'chat.open') {
-      return 'chat_list';
-    }
-    if (intent == 'chat.request_send') return 'chat_send';
-    if (intent == 'self.query' || intent == 'memory.query') {
-      return 'memory_read';
-    }
-    if (intent == 'memory.add') return 'memory_write';
-    if (intent == 'match.query') return 'match_read';
-    if (intent == 'ayue.public_query') return 'public_ayue';
-    if (intent == 'calendar.query') return 'calendar_read';
-    if (const <String>{
-      'calendar.create',
-      'calendar.update',
-      'calendar.cancel',
-    }.contains(intent)) {
-      return 'calendar_write';
-    }
-    if (intent == 'personality.explore') return 'public_ayue';
-    if (intent == 'ayue.private_query') return 'private_ayue';
-    if (intent.startsWith('profile.')) return 'profile';
-    if (intent == 'settings.open' || intent == 'settings.set') {
-      return 'settings';
-    }
-    if (intent == 'post.request_publish') return 'post_publish';
-    if (intent == 'post.select_recent_photos') return 'gallery';
-    if (intent.startsWith('post.')) return 'post_draft';
-    if (intent == 'match.ayue_query') return 'match_ayue';
-    return null;
+  bool _targetStillCurrent(AppVoiceTarget target) {
+    final scope = AppVoiceScopeRegistry.instance.current;
+    return scope is AppVoiceTargetScope &&
+        scope.resolveTarget(target.ref) != null;
   }
+
+  String _voiceErrorCode(Object error) {
+    if (error is TimeoutException) return 'network_error';
+    if (error is AyueV3ApiException) {
+      return switch (error.statusCode) {
+        401 => 'unauthenticated',
+        403 => 'permission_denied',
+        404 => 'not_found',
+        409 => 'stale_target',
+        400 || 422 => 'validation_failed',
+        _ => 'network_error',
+      };
+    }
+    return 'operation_failed';
+  }
+
+  String? _permissionForIntent(String intent) =>
+      appVoiceActionPermissions[intent];
 
   List<String> _domainPermissions(AppVoiceAction action) {
     if (action.intent.startsWith('date.')) return const ['calendar_read'];
@@ -766,7 +859,10 @@ class AppVoiceActionExecutor {
         '${invitationText.isEmpty ? '' : ' $invitationText'}',
       );
     } on AyueV3ApiException catch (error) {
-      return AppVoiceActionResult.failure(error.toString());
+      return AppVoiceActionResult.failure(
+        error.toString(),
+        errorCode: _voiceErrorCode(error),
+      );
     }
   }
 
@@ -823,7 +919,10 @@ class AppVoiceActionExecutor {
         '${readable.historyUnavailable ? '；部分歷史邀請暫時無法讀取' : ''}',
       );
     } on AyueV3ApiException catch (error) {
-      return AppVoiceActionResult.failure(error.toString());
+      return AppVoiceActionResult.failure(
+        error.toString(),
+        errorCode: _voiceErrorCode(error),
+      );
     }
   }
 
@@ -874,8 +973,9 @@ class AppVoiceActionExecutor {
   Future<AppVoiceActionResult> _prepareMatchHubDecision(
     String userId,
     String question,
-    String action,
-  ) async {
+    String action, {
+    AppVoiceTarget? boundTarget,
+  }) async {
     try {
       final status = await _ayueV3.getMatchStatus(userId);
       final eligible = status.hubCards
@@ -887,7 +987,32 @@ class AppVoiceActionExecutor {
             return canReplyToHubInvitation(card);
           })
           .toList(growable: false);
-      final resolved = _resolveHubCard(eligible, question);
+      if (boundTarget != null && !_targetStillCurrent(boundTarget)) {
+        return const AppVoiceActionResult.failure(
+          '畫面項目已更新，請重新選擇。',
+          errorCode: 'stale_target',
+        );
+      }
+      final matches = boundTarget == null
+          ? <Map<String, dynamic>>[]
+          : eligible
+                .where(
+                  (card) =>
+                      hubMatchId(card) == boundTarget.localId &&
+                      hubRevision(card) == boundTarget.revision &&
+                      AyueMatchProposalProjection.namespaceOf(card) ==
+                          boundTarget.namespace,
+                )
+                .toList();
+      if (boundTarget != null && matches.length != 1) {
+        return const AppVoiceActionResult.failure(
+          '邀請狀態已改變，請重新讀取並確認。',
+          errorCode: 'stale_target',
+        );
+      }
+      final resolved = boundTarget == null
+          ? _resolveHubCard(eligible, question)
+          : matches.single;
       if (resolved == null) {
         await _ensureMatchHubPage(userId);
         return AppVoiceActionResult.failure(
@@ -904,9 +1029,18 @@ class AppVoiceActionExecutor {
       await _ensureMatchHubPage(userId);
       return AppVoiceActionResult.success(
         '要${_hubActionLabel(action)}「${_hubCardSubject(resolved)}」嗎？請說「確認」。',
+        status: 'awaiting_confirmation',
       );
     } on AyueV3ApiException catch (error) {
-      return AppVoiceActionResult.failure(error.toString());
+      return AppVoiceActionResult.failure(
+        error.toString(),
+        errorCode: _voiceErrorCode(error),
+      );
+    } catch (error) {
+      return AppVoiceActionResult.failure(
+        '目前無法讀取牽線邀請，請稍後再試。',
+        errorCode: _voiceErrorCode(error),
+      );
     }
   }
 
@@ -1013,7 +1147,10 @@ class AppVoiceActionExecutor {
       return AppVoiceActionResult.success(reply);
     } on AyueV3ApiException catch (error) {
       AppVoiceConversationUpdates.instance.publishMatchHub(userId);
-      return AppVoiceActionResult.failure(error.toString());
+      return AppVoiceActionResult.failure(
+        error.toString(),
+        errorCode: _voiceErrorCode(error),
+      );
     }
   }
 
@@ -1095,18 +1232,29 @@ class AppVoiceActionExecutor {
     return '共 ${cards.length} 則，包含目前與歷史紀錄。${groups.entries.map((group) => '${group.key} ${group.value.length} 則：${group.value.map(_describeHubCard).join('；')}').join('。')}';
   }
 
-  Future<AppVoiceActionResult> _sharedDateAction(AppVoiceAction action) async {
+  Future<AppVoiceActionResult> _sharedDateAction(
+    AppVoiceAction action, {
+    AppVoiceTarget? boundTarget,
+  }) async {
     final userId = await _currentUserId();
     if (userId == null) {
       return const AppVoiceActionResult.failure('需要先登入才能查看共同約會。');
     }
     final target = '${action.arguments['contact_name'] ?? ''}'.trim();
-    if (action.intent == 'date.query' && target.isEmpty) {
+    if (action.intent == 'date.query' &&
+        target.isEmpty &&
+        boundTarget == null) {
       return _dates.list(userId);
     }
-    final resolved = await _resolveContact(userId, target);
+    final resolved = await _resolveContact(
+      userId,
+      target,
+      boundTarget: boundTarget,
+    );
     final contact = resolved.$1;
-    if (contact == null) return AppVoiceActionResult.failure(resolved.$2);
+    if (contact == null) {
+      return AppVoiceActionResult.failure(resolved.$2, errorCode: resolved.$3);
+    }
     if (action.intent == 'date.query') {
       return _dates.read(userId, contact.id, contact.name);
     }
@@ -1248,7 +1396,10 @@ class AppVoiceActionExecutor {
           ? const AppVoiceActionResult.failure('配對阿月這次沒有文字回覆。')
           : AppVoiceActionResult.success(result);
     } on AyueV3ApiException catch (error) {
-      return AppVoiceActionResult.failure(error.toString());
+      return AppVoiceActionResult.failure(
+        error.toString(),
+        errorCode: _voiceErrorCode(error),
+      );
     }
   }
 
@@ -1354,6 +1505,18 @@ class AppVoiceActionExecutor {
       return AppVoiceActionResult.success(
         '$rangeLabel有 ${visible.length} 個行程：${descriptions.join('；')}'
         '${remaining > 0 ? '；還有 $remaining 個，可以打開行事曆查看' : ''}。',
+        data: {
+          'count': visible.length,
+          'events': [
+            for (final e in visible.take(5))
+              {
+                'title': e.title,
+                'date': _calendarDate(e.startAt!.toLocal()),
+                'start_time': _calendarClock(e.startAt!.toLocal()),
+                'status': e.status,
+              },
+          ],
+        },
       );
     } on AyueV3ApiException catch (error) {
       return AppVoiceActionResult.failure('行事曆目前無法讀取：$error');
@@ -1395,21 +1558,31 @@ class AppVoiceActionExecutor {
         '已新增$title，時間是 $date $startTime 到 $endTime。',
       );
     } on AyueV3ApiException catch (error) {
-      return AppVoiceActionResult.failure(error.toString());
+      return AppVoiceActionResult.failure(
+        error.toString(),
+        errorCode: _voiceErrorCode(error),
+      );
     }
   }
 
   Future<AppVoiceActionResult> _updateCalendarEvent(
-    Map<String, dynamic> arguments,
-  ) async {
+    Map<String, dynamic> arguments, {
+    AppVoiceTarget? boundTarget,
+  }) async {
     final userId = await _currentUserId();
     if (userId == null) {
       return const AppVoiceActionResult.failure('需要先登入才能修改行程。');
     }
     final target = arguments['target']?.toString().trim() ?? '';
-    final resolved = await _resolveCalendarEvent(userId, target);
+    final resolved = await _resolveCalendarEvent(
+      userId,
+      target,
+      boundTarget: boundTarget,
+    );
     final event = resolved.$1;
-    if (event == null) return AppVoiceActionResult.failure(resolved.$2);
+    if (event == null) {
+      return AppVoiceActionResult.failure(resolved.$2, errorCode: resolved.$3);
+    }
     if (event.allDay || event.startAt == null || event.endAt == null) {
       return const AppVoiceActionResult.failure('全天行程目前仍需在行事曆頁面手動修改。');
     }
@@ -1482,36 +1655,52 @@ class AppVoiceActionExecutor {
             : '已修改${event.title}，並開啟行事曆。',
       );
     } on AyueV3ApiException catch (error) {
-      return AppVoiceActionResult.failure(error.toString());
+      return AppVoiceActionResult.failure(
+        error.toString(),
+        errorCode: _voiceErrorCode(error),
+      );
     }
   }
 
   Future<AppVoiceActionResult> _cancelCalendarEvent(
-    Map<String, dynamic> arguments,
-  ) async {
+    Map<String, dynamic> arguments, {
+    AppVoiceTarget? boundTarget,
+  }) async {
     final userId = await _currentUserId();
     if (userId == null) {
       return const AppVoiceActionResult.failure('需要先登入才能取消行程。');
     }
     final target = arguments['target']?.toString().trim() ?? '';
-    final resolved = await _resolveCalendarEvent(userId, target);
+    final resolved = await _resolveCalendarEvent(
+      userId,
+      target,
+      boundTarget: boundTarget,
+    );
     final event = resolved.$1;
-    if (event == null) return AppVoiceActionResult.failure(resolved.$2);
+    if (event == null) {
+      return AppVoiceActionResult.failure(resolved.$2, errorCode: resolved.$3);
+    }
     try {
       await _ayueV3.cancelCalendarEvent(userId: userId, event: event);
       AppSession.instance.calendarRevision.value++;
       await _openCalendarAfterChange(userId);
       return AppVoiceActionResult.success('已取消${event.title}，並開啟行事曆。');
     } on AyueV3ApiException catch (error) {
-      return AppVoiceActionResult.failure(error.toString());
+      return AppVoiceActionResult.failure(
+        error.toString(),
+        errorCode: _voiceErrorCode(error),
+      );
     }
   }
 
-  Future<(AyueCalendarEvent?, String)> _resolveCalendarEvent(
+  Future<(AyueCalendarEvent?, String, String)> _resolveCalendarEvent(
     String userId,
-    String target,
-  ) async {
-    if (target.isEmpty) return (null, '請說出要處理的行程名稱。');
+    String target, {
+    AppVoiceTarget? boundTarget,
+  }) async {
+    if (target.isEmpty && boundTarget == null) {
+      return (null, '請說出要處理的行程名稱。', 'ambiguous_target');
+    }
     final today = _now().toLocal();
     try {
       final events = await _ayueV3.getCalendarEvents(
@@ -1519,6 +1708,20 @@ class AppVoiceActionExecutor {
         from: today.subtract(const Duration(days: 30)),
         to: today.add(const Duration(days: 366)),
       );
+      if (boundTarget != null) {
+        if (!_targetStillCurrent(boundTarget)) {
+          return (null, '畫面項目已更新，請重新選擇。', 'stale_target');
+        }
+        final matches = events
+            .where((e) => e.eventId == boundTarget.localId)
+            .toList();
+        if (matches.length != 1 ||
+            matches.single.revision != boundTarget.revision ||
+            matches.single.status == 'cancelled') {
+          return (null, '行程已更新或取消，請重新讀取並確認。', 'stale_target');
+        }
+        return (matches.single, '', '');
+      }
       final normalizedTarget = _normalizedCalendarLabel(target);
       final available = events
           .where((event) => event.status != 'cancelled')
@@ -1538,11 +1741,13 @@ class AppVoiceActionExecutor {
                       normalizedTarget.contains(title);
                 })
                 .toList(growable: false);
-      if (candidates.length == 1) return (candidates.single, '');
-      if (candidates.isEmpty) return (null, '找不到名稱符合「$target」的行程。');
-      return (null, '找到多個名稱符合「$target」的行程，請說得更完整一點。');
+      if (candidates.length == 1) return (candidates.single, '', '');
+      if (candidates.isEmpty) {
+        return (null, '找不到名稱符合「$target」的行程。', 'not_found');
+      }
+      return (null, '找到多個名稱符合「$target」的行程，請說得更完整一點。', 'ambiguous_target');
     } on AyueV3ApiException catch (error) {
-      return (null, error.toString());
+      return (null, error.toString(), _voiceErrorCode(error));
     }
   }
 
@@ -1702,8 +1907,9 @@ class AppVoiceActionExecutor {
 
   Future<AppVoiceActionResult> _askPrivateAyue(
     String contactName,
-    String question,
-  ) async {
+    String question, {
+    AppVoiceTarget? boundTarget,
+  }) async {
     final prompt = question.trim();
     if (prompt.isEmpty) {
       return const AppVoiceActionResult.failure('悄悄話問題是空的。');
@@ -1712,10 +1918,14 @@ class AppVoiceActionExecutor {
     if (userId == null) {
       return const AppVoiceActionResult.failure('需要先登入才能使用阿月悄悄話。');
     }
-    final resolved = await _resolveContact(userId, contactName);
+    final resolved = await _resolveContact(
+      userId,
+      contactName,
+      boundTarget: boundTarget,
+    );
     final contact = resolved.$1;
     if (contact == null) {
-      return AppVoiceActionResult.failure(resolved.$2);
+      return AppVoiceActionResult.failure(resolved.$2, errorCode: resolved.$3);
     }
     final canNavigate =
         navigatorKey.currentState != null ||
@@ -1788,7 +1998,10 @@ class AppVoiceActionExecutor {
           ? const AppVoiceActionResult.failure('悄悄話這次沒有文字回覆。')
           : AppVoiceActionResult.success(result);
     } on AyueV3ApiException catch (error) {
-      return AppVoiceActionResult.failure(error.toString());
+      return AppVoiceActionResult.failure(
+        error.toString(),
+        errorCode: _voiceErrorCode(error),
+      );
     }
   }
 
@@ -1838,14 +2051,23 @@ class AppVoiceActionExecutor {
     );
   }
 
-  Future<AppVoiceActionResult> _openChat(String contactName) async {
+  Future<AppVoiceActionResult> _openChat(
+    String contactName, {
+    AppVoiceTarget? boundTarget,
+  }) async {
     final userId = await _currentUserId();
     if (userId == null) {
       return const AppVoiceActionResult.failure('需要先登入才能開啟聊天室。');
     }
-    final resolved = await _resolveContact(userId, contactName);
+    final resolved = await _resolveContact(
+      userId,
+      contactName,
+      boundTarget: boundTarget,
+    );
     final contact = resolved.$1;
-    if (contact == null) return AppVoiceActionResult.failure(resolved.$2);
+    if (contact == null) {
+      return AppVoiceActionResult.failure(resolved.$2, errorCode: resolved.$3);
+    }
     final tab = await _openMainTab(0, '');
     if (!tab.success) return tab;
     return _pushAnimated(
@@ -1884,9 +2106,19 @@ class AppVoiceActionExecutor {
       return AppVoiceActionResult.success(
         '目前可以聊天的配對對象有：$listed$remaining。'
         '${unread.isEmpty ? '' : '其中$unread。'}',
+        data: {
+          'count': contacts.length,
+          'items': [
+            for (final e in contacts.take(8))
+              {'kind': 'contact', 'label': e.name},
+          ],
+        },
       );
     } on MatchmakingApiException catch (error) {
-      return AppVoiceActionResult.failure(error.toString());
+      return AppVoiceActionResult.failure(
+        error.toString(),
+        errorCode: _voiceErrorCode(error),
+      );
     }
   }
 
@@ -1997,7 +2229,10 @@ class AppVoiceActionExecutor {
           .join('、');
       return AppVoiceActionResult.success('阿月記得你$summary。');
     } on AyueV3ApiException catch (error) {
-      return AppVoiceActionResult.failure(error.toString());
+      return AppVoiceActionResult.failure(
+        error.toString(),
+        errorCode: _voiceErrorCode(error),
+      );
     }
   }
 
@@ -2040,7 +2275,10 @@ class AppVoiceActionExecutor {
       };
       return AppVoiceActionResult.success('我記住了：你$verb${memory.label}。');
     } on AyueV3ApiException catch (error) {
-      return AppVoiceActionResult.failure(error.toString());
+      return AppVoiceActionResult.failure(
+        error.toString(),
+        errorCode: _voiceErrorCode(error),
+      );
     }
   }
 
@@ -2090,8 +2328,9 @@ class AppVoiceActionExecutor {
 
   Future<AppVoiceActionResult> _sendChatMessage(
     String contactName,
-    String message,
-  ) async {
+    String message, {
+    AppVoiceTarget? boundTarget,
+  }) async {
     final content = message.trim();
     if (content.isEmpty) {
       return const AppVoiceActionResult.failure('要傳送的訊息是空的。');
@@ -2100,9 +2339,15 @@ class AppVoiceActionExecutor {
     if (userId == null) {
       return const AppVoiceActionResult.failure('需要先登入才能傳送訊息。');
     }
-    final resolved = await _resolveContact(userId, contactName);
+    final resolved = await _resolveContact(
+      userId,
+      contactName,
+      boundTarget: boundTarget,
+    );
     final contact = resolved.$1;
-    if (contact == null) return AppVoiceActionResult.failure(resolved.$2);
+    if (contact == null) {
+      return AppVoiceActionResult.failure(resolved.$2, errorCode: resolved.$3);
+    }
     final sent = await _chat.sendMessage(
       senderId: userId,
       receiverId: contact.id,
@@ -2144,20 +2389,35 @@ class AppVoiceActionExecutor {
     return false;
   }
 
-  Future<(MatchContact?, String)> _resolveContact(
+  Future<(MatchContact?, String, String)> _resolveContact(
     String userId,
-    String requestedName,
-  ) async {
+    String requestedName, {
+    AppVoiceTarget? boundTarget,
+  }) async {
     final contacts = await _loadVoiceContacts(userId);
-    if (contacts.isEmpty) return (null, '目前沒有已接受的配對對象。');
+    if (boundTarget != null) {
+      if (!_targetStillCurrent(boundTarget)) {
+        return (null, '畫面項目已更新，請重新選擇。', 'stale_target');
+      }
+      final matches = contacts
+          .where((e) => e.id == boundTarget.localId)
+          .toList();
+      if (matches.length != 1) {
+        return (null, '這位對象目前無法聊天，請重新讀取名單。', 'not_found');
+      }
+      return (matches.single, '', '');
+    }
+    if (contacts.isEmpty) return (null, '目前沒有已接受的配對對象。', 'not_found');
     String normalized(String value) =>
         value.toLowerCase().replaceAll(RegExp(r'[\s，,。.!！?？]'), '');
     final target = normalized(requestedName);
-    if (target.isEmpty && contacts.length == 1) return (contacts.single, '');
+    if (target.isEmpty && contacts.length == 1) {
+      return (contacts.single, '', '');
+    }
     final exact = contacts
         .where((contact) => normalized(contact.name) == target)
         .toList(growable: false);
-    if (exact.length == 1) return (exact.single, '');
+    if (exact.length == 1) return (exact.single, '', '');
     final partial = contacts
         .where((contact) {
           final name = normalized(contact.name);
@@ -2165,12 +2425,12 @@ class AppVoiceActionExecutor {
               (name.contains(target) || target.contains(name));
         })
         .toList(growable: false);
-    if (partial.length == 1) return (partial.single, '');
+    if (partial.length == 1) return (partial.single, '', '');
     final candidates = (partial.isNotEmpty ? partial : contacts)
         .take(3)
         .map((contact) => contact.name)
         .join('、');
-    return (null, '請說明是哪一位：$candidates。');
+    return (null, '請說明是哪一位：$candidates。', 'ambiguous_target');
   }
 
   Future<AppVoiceActionResult> _openPostWithRecentPhotos(int count) async {

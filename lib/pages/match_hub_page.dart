@@ -1,3 +1,4 @@
+import '../services/app_voice/app_voice_surface.dart';
 import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -622,19 +623,22 @@ class _MatchHubPageState extends State<MatchHubPage>
     return Padding(
       key: _cardKeys.putIfAbsent(id, GlobalKey.new),
       padding: const EdgeInsets.only(bottom: 16),
-      child: MatchHubInvitationCard(
-        card: card,
-        compact: compact,
-        busy: _busy.contains(id),
-        refreshing: _unverifiedIds.contains(id),
-        readOnly: _offline || AppSession.instance.readOnly,
-        focused: id == widget.initialFocusMatchId,
-        onDecision: (action) => _decide(card, action),
-        onOpenChat: () => _openAcceptedChat(card),
-        onOpenSource: source.isEmpty || source == _hubRoomId
-            ? null
-            : () => _openSourceRoom(card),
-        onExpand: () => setState(() => _expandedCurrentCards.add(id)),
+      child: AppVoiceTargetMarker(
+        targetKey: id,
+        child: MatchHubInvitationCard(
+          card: card,
+          compact: compact,
+          busy: _busy.contains(id),
+          refreshing: _unverifiedIds.contains(id),
+          readOnly: _offline || AppSession.instance.readOnly,
+          focused: id == widget.initialFocusMatchId,
+          onDecision: (action) => _decide(card, action),
+          onOpenChat: () => _openAcceptedChat(card),
+          onOpenSource: source.isEmpty || source == _hubRoomId
+              ? null
+              : () => _openSourceRoom(card),
+          onExpand: () => setState(() => _expandedCurrentCards.add(id)),
+        ),
       ),
     );
   }
@@ -697,226 +701,264 @@ class _MatchHubPageState extends State<MatchHubPage>
     }.contains(_searchStatus);
     final retryHistory =
         _historyRetryAfter == null || !_now().isBefore(_historyRetryAfter!);
-    return Scaffold(
-      extendBodyBehindAppBar: true,
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      appBar: AppBar(
-        title: const Text('阿月牽線'),
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        actions: [
-          IconButton(
-            tooltip: '重新整理邀請',
-            onPressed: _loading ? null : () => _refresh(includeHistory: true),
-            icon: const Icon(Icons.refresh_rounded),
+    return AppVoiceSurface(
+      ownerId: _userId ?? '',
+      scope: 'match_hub',
+      ready: !_loading && !_offline && !AppSession.instance.readOnly,
+      actions: const ['match.query', 'ayue.public_query', 'ui.target.select'],
+      targets: [
+        for (final card in [
+          ?primary,
+          if (_otherInvitationsExpanded) ...other,
+          ...unknown,
+          if (_historyExpanded) ...history,
+        ])
+          AppVoiceTarget(
+            key: hubMatchId(card),
+            localId: hubMatchId(card),
+            namespace: AyueMatchProposalProjection.namespaceOf(card) ?? '',
+            revision: hubRevision(card),
+            kind: 'match_invitation',
+            label: AyueMatchProposalProjection.nicknameOf(card).isEmpty
+                ? '牽線邀請'
+                : AyueMatchProposalProjection.nicknameOf(card),
+            attributes: {'status': hubStatus(card)},
+            actions: [
+              'ui.target.select',
+              if (!_busy.contains(hubMatchId(card)) &&
+                  !_unverifiedIds.contains(hubMatchId(card)) &&
+                  isCurrentHubInvitation(card))
+                'ayue.public_query',
+            ],
           ),
-        ],
-      ),
-      body: SizedBox.expand(
-        key: const ValueKey('match-hub-background'),
-        child: DreamyBackground(
-          child: SafeArea(
-            child: _loading && _cards.isEmpty
-                ? const Center(
-                    child: CircularProgressIndicator(semanticsLabel: '正在整理邀請'),
-                  )
-                : LayoutBuilder(
-                    builder: (context, constraints) => RefreshIndicator(
-                      onRefresh: () => _refresh(includeHistory: true),
-                      child: SingleChildScrollView(
-                        controller: _scroll,
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        child: ConstrainedBox(
-                          constraints: BoxConstraints(
-                            minHeight: constraints.maxHeight,
-                          ),
-                          child: Align(
-                            alignment: Alignment.topCenter,
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 680),
-                              child: Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  16,
-                                  20,
-                                  16,
-                                  32,
+      ],
+      child: Scaffold(
+        extendBodyBehindAppBar: true,
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+        appBar: AppBar(
+          title: const Text('阿月牽線'),
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          scrolledUnderElevation: 0,
+          actions: [
+            IconButton(
+              tooltip: '重新整理邀請',
+              onPressed: _loading ? null : () => _refresh(includeHistory: true),
+              icon: const Icon(Icons.refresh_rounded),
+            ),
+          ],
+        ),
+        body: SizedBox.expand(
+          key: const ValueKey('match-hub-background'),
+          child: DreamyBackground(
+            child: SafeArea(
+              child: _loading && _cards.isEmpty
+                  ? const Center(
+                      child: CircularProgressIndicator(
+                        semanticsLabel: '正在整理邀請',
+                      ),
+                    )
+                  : LayoutBuilder(
+                      builder: (context, constraints) => RefreshIndicator(
+                        onRefresh: () => _refresh(includeHistory: true),
+                        child: SingleChildScrollView(
+                          controller: _scroll,
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minHeight: constraints.maxHeight,
+                            ),
+                            child: Align(
+                              alignment: Alignment.topCenter,
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 680,
                                 ),
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    Text(
-                                      '認識新朋友，或找個活動伴',
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.titleMedium,
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Text(
-                                      '待你回覆 $pending · 等待對方 $waiting',
-                                      style: TextStyle(
-                                        color: DreamyColors.textSubColor(
-                                          context,
-                                        ),
-                                      ),
-                                    ),
-                                    if (activeRemaining != null) ...[
-                                      const SizedBox(height: 4),
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    16,
+                                    20,
+                                    16,
+                                    32,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
                                       Text(
-                                        '今天還能主動找 $activeRemaining 位，收到邀請不會佔用次數',
-                                        style: TextStyle(
-                                          color: DreamyColors.textSubColor(
-                                            context,
-                                          ),
-                                          fontSize: AppFontSize.small,
-                                        ),
-                                      ),
-                                    ],
-                                    const SizedBox(height: 20),
-                                    if (_offline)
-                                      _notice(context, '離線瀏覽，連線後才能回覆'),
-                                    if (_error != null)
-                                      _notice(
-                                        context,
-                                        _error!,
-                                        onRetry: _refresh,
-                                      ),
-                                    if (isSearching)
-                                      _notice(context, '阿月正在找合適的人，找到後會顯示在這裡'),
-                                    if (_searchStatus == 'quota_exceeded')
-                                      _notice(
-                                        context,
-                                        '今天的主動牽線次數已用完（最多 3 次），明天會恢復。',
-                                      ),
-                                    if (focus.isNotEmpty && focusedCard == null)
-                                      _notice(
-                                        context,
-                                        _focusError ?? '正在讀取剛剛對話提到的邀請…',
-                                        onRetry: _focusError == null
-                                            ? null
-                                            : _refresh,
-                                      ),
-                                    if (primary != null) ...[
-                                      Text(
-                                        focus.isNotEmpty ? '這張邀請' : '目前邀請',
+                                        '認識新朋友，或找個活動伴',
                                         style: Theme.of(
                                           context,
                                         ).textTheme.titleMedium,
                                       ),
-                                      const SizedBox(height: 12),
-                                      _buildCard(context, primary),
-                                    ],
-                                    if (other.isNotEmpty) ...[
-                                      TextButton(
-                                        onPressed: () => setState(
-                                          () => _otherInvitationsExpanded =
-                                              !_otherInvitationsExpanded,
-                                        ),
-                                        child: Row(
-                                          children: [
-                                            Expanded(
-                                              child: Text(
-                                                '其他邀請（${other.length}）',
-                                              ),
-                                            ),
-                                            Icon(
-                                              _otherInvitationsExpanded
-                                                  ? Icons.expand_less
-                                                  : Icons.expand_more,
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      if (_otherInvitationsExpanded)
-                                        ...other.map(
-                                          (card) => _buildCard(
+                                      const SizedBox(height: 8),
+                                      Text(
+                                        '待你回覆 $pending · 等待對方 $waiting',
+                                        style: TextStyle(
+                                          color: DreamyColors.textSubColor(
                                             context,
-                                            card,
-                                            compact: !_expandedCurrentCards
-                                                .contains(hubMatchId(card)),
                                           ),
                                         ),
+                                      ),
+                                      if (activeRemaining != null) ...[
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          '今天還能主動找 $activeRemaining 位，收到邀請不會佔用次數',
+                                          style: TextStyle(
+                                            color: DreamyColors.textSubColor(
+                                              context,
+                                            ),
+                                            fontSize: AppFontSize.small,
+                                          ),
+                                        ),
+                                      ],
+                                      const SizedBox(height: 20),
+                                      if (_offline)
+                                        _notice(context, '離線瀏覽，連線後才能回覆'),
+                                      if (_error != null)
+                                        _notice(
+                                          context,
+                                          _error!,
+                                          onRetry: _refresh,
+                                        ),
+                                      if (isSearching)
+                                        _notice(context, '阿月正在找合適的人，找到後會顯示在這裡'),
+                                      if (_searchStatus == 'quota_exceeded')
+                                        _notice(
+                                          context,
+                                          '今天的主動牽線次數已用完（最多 3 次），明天會恢復。',
+                                        ),
+                                      if (focus.isNotEmpty &&
+                                          focusedCard == null)
+                                        _notice(
+                                          context,
+                                          _focusError ?? '正在讀取剛剛對話提到的邀請…',
+                                          onRetry: _focusError == null
+                                              ? null
+                                              : _refresh,
+                                        ),
+                                      if (primary != null) ...[
+                                        Text(
+                                          focus.isNotEmpty ? '這張邀請' : '目前邀請',
+                                          style: Theme.of(
+                                            context,
+                                          ).textTheme.titleMedium,
+                                        ),
+                                        const SizedBox(height: 12),
+                                        _buildCard(context, primary),
+                                      ],
+                                      if (other.isNotEmpty) ...[
+                                        TextButton(
+                                          onPressed: () => setState(
+                                            () => _otherInvitationsExpanded =
+                                                !_otherInvitationsExpanded,
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Expanded(
+                                                child: Text(
+                                                  '其他邀請（${other.length}）',
+                                                ),
+                                              ),
+                                              Icon(
+                                                _otherInvitationsExpanded
+                                                    ? Icons.expand_less
+                                                    : Icons.expand_more,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        if (_otherInvitationsExpanded)
+                                          ...other.map(
+                                            (card) => _buildCard(
+                                              context,
+                                              card,
+                                              compact: !_expandedCurrentCards
+                                                  .contains(hubMatchId(card)),
+                                            ),
+                                          ),
+                                      ],
+                                      if (current.isEmpty &&
+                                          focus.isEmpty &&
+                                          !isSearching &&
+                                          _error == null)
+                                        Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            vertical: 40,
+                                          ),
+                                          child: Column(
+                                            children: [
+                                              Icon(
+                                                Icons.mark_email_read_outlined,
+                                                size: 44,
+                                                color: DreamyColors.brand(
+                                                  context,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 16),
+                                              Text(
+                                                '目前沒有待回覆的邀請',
+                                                style: Theme.of(
+                                                  context,
+                                                ).textTheme.titleMedium,
+                                              ),
+                                              const SizedBox(height: 8),
+                                              Text(
+                                                '有適合的人選或活動邀請時，阿月會整理在這裡。',
+                                                textAlign: TextAlign.center,
+                                                style: TextStyle(
+                                                  color:
+                                                      DreamyColors.textSubColor(
+                                                        context,
+                                                      ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ...unknown.map(
+                                        (card) => _buildCard(context, card),
+                                      ),
+                                      if (_historyError != null)
+                                        _notice(
+                                          context,
+                                          _historyError!,
+                                          onRetry: retryHistory
+                                              ? () => _refresh(
+                                                  includeHistory: true,
+                                                )
+                                              : null,
+                                        ),
+                                      if (history.isNotEmpty) ...[
+                                        const SizedBox(height: 12),
+                                        const Divider(),
+                                        TextButton(
+                                          onPressed: () => setState(
+                                            () => _historyExpanded =
+                                                !_historyExpanded,
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Expanded(
+                                                child: Text(
+                                                  '歷史邀請（${history.length}）',
+                                                ),
+                                              ),
+                                              Icon(
+                                                _historyExpanded
+                                                    ? Icons.expand_less
+                                                    : Icons.expand_more,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        if (_historyExpanded)
+                                          ...history.map(
+                                            (card) => _buildCard(context, card),
+                                          ),
+                                      ],
                                     ],
-                                    if (current.isEmpty &&
-                                        focus.isEmpty &&
-                                        !isSearching &&
-                                        _error == null)
-                                      Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          vertical: 40,
-                                        ),
-                                        child: Column(
-                                          children: [
-                                            Icon(
-                                              Icons.mark_email_read_outlined,
-                                              size: 44,
-                                              color: DreamyColors.brand(
-                                                context,
-                                              ),
-                                            ),
-                                            const SizedBox(height: 16),
-                                            Text(
-                                              '目前沒有待回覆的邀請',
-                                              style: Theme.of(
-                                                context,
-                                              ).textTheme.titleMedium,
-                                            ),
-                                            const SizedBox(height: 8),
-                                            Text(
-                                              '有適合的人選或活動邀請時，阿月會整理在這裡。',
-                                              textAlign: TextAlign.center,
-                                              style: TextStyle(
-                                                color:
-                                                    DreamyColors.textSubColor(
-                                                      context,
-                                                    ),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ...unknown.map(
-                                      (card) => _buildCard(context, card),
-                                    ),
-                                    if (_historyError != null)
-                                      _notice(
-                                        context,
-                                        _historyError!,
-                                        onRetry: retryHistory
-                                            ? () =>
-                                                  _refresh(includeHistory: true)
-                                            : null,
-                                      ),
-                                    if (history.isNotEmpty) ...[
-                                      const SizedBox(height: 12),
-                                      const Divider(),
-                                      TextButton(
-                                        onPressed: () => setState(
-                                          () => _historyExpanded =
-                                              !_historyExpanded,
-                                        ),
-                                        child: Row(
-                                          children: [
-                                            Expanded(
-                                              child: Text(
-                                                '歷史邀請（${history.length}）',
-                                              ),
-                                            ),
-                                            Icon(
-                                              _historyExpanded
-                                                  ? Icons.expand_less
-                                                  : Icons.expand_more,
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      if (_historyExpanded)
-                                        ...history.map(
-                                          (card) => _buildCard(context, card),
-                                        ),
-                                    ],
-                                  ],
+                                  ),
                                 ),
                               ),
                             ),
@@ -924,7 +966,7 @@ class _MatchHubPageState extends State<MatchHubPage>
                         ),
                       ),
                     ),
-                  ),
+            ),
           ),
         ),
       ),

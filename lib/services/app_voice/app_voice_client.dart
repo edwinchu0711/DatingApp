@@ -282,8 +282,7 @@ class AppVoiceSocketClient implements AppVoiceClient {
     _send(<String, dynamic>{
       'type': 'action_result',
       'action_id': actionId,
-      'success': result.success,
-      'message': result.message,
+      ...result.toJson(),
     });
   }
 

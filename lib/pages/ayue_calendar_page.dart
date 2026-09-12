@@ -1,3 +1,4 @@
+import '../services/app_voice/app_voice_surface.dart';
 import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 import '../services/app_session.dart';
@@ -13,8 +14,9 @@ import '../widgets/google_place_search_field.dart';
 
 class AyueCalendarPage extends StatefulWidget {
   final String userId;
+  final AyueV3ApiService? api;
 
-  const AyueCalendarPage({super.key, required this.userId});
+  const AyueCalendarPage({super.key, required this.userId, this.api});
 
   @override
   State<AyueCalendarPage> createState() => _AyueCalendarPageState();
@@ -22,7 +24,7 @@ class AyueCalendarPage extends StatefulWidget {
 
 class _AyueCalendarPageState extends State<AyueCalendarPage>
     implements AppVoicePageScope {
-  final AyueV3ApiService _service = AyueV3ApiService();
+  late final AyueV3ApiService _service = widget.api ?? AyueV3ApiService();
   List<AyueCalendarEvent> _events = const [];
   bool _loading = true;
   bool _saving = false;
@@ -65,7 +67,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     AppVoiceScopeRegistry.instance.unregister(this);
     AppSession.instance.removeListener(_sessionChanged);
     AppSession.instance.calendarRevision.removeListener(_calendarChanged);
-    _service.dispose();
+    if (widget.api == null) _service.dispose();
     super.dispose();
   }
 
@@ -277,117 +279,168 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('阿月行事曆'),
-        actions: [
-          IconButton(
-            onPressed: _loading ? null : _load,
-            icon: const Icon(Icons.refresh),
+    return AppVoiceSurface(
+      ownerId: widget.userId,
+      scope: 'calendar',
+      ready: _canEdit,
+      actions: const [
+        'calendar.query',
+        'calendar.create',
+        'calendar.update',
+        'calendar.cancel',
+        'ui.target.select',
+      ],
+      targets: [
+        for (final event in _events)
+          AppVoiceTarget(
+            key: event.eventId,
+            kind: 'calendar_event',
+            label: event.title,
+            localId: event.eventId,
+            revision: event.revision,
+            attributes: {
+              'date':
+                  event.startAt?.toLocal().toIso8601String().split('T').first ??
+                  '',
+              'start_time':
+                  event.startAt?.toLocal().toIso8601String().substring(
+                    11,
+                    16,
+                  ) ??
+                  '',
+              'end_time':
+                  event.endAt?.toLocal().toIso8601String().substring(11, 16) ??
+                  '',
+              'status': event.status,
+            },
+            actions: [
+              'ui.target.select',
+              if (event.status != 'cancelled') ...[
+                'calendar.update',
+                'calendar.cancel',
+              ],
+            ],
           ),
-        ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _canEdit ? _createEvent : null,
-        icon: const Icon(Icons.add, size: 18),
-        label: const Text(
-          '新增行程',
-          style: TextStyle(fontSize: AppFontSize.medium),
-        ),
-      ),
-      body: ListView(
-        physics: const ClampingScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-        children: [
-          GlassCard(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-            radius: 14,
-            child: SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              visualDensity: VisualDensity.compact,
-              title: Text(
-                '允許阿月查看行事曆',
-                style: TextStyle(
-                  fontSize: AppFontSize.medium,
-                  fontWeight: FontWeight.w600,
-                  color: DreamyColors.textPrimaryColor(context),
-                ),
-              ),
-              subtitle: Text(
-                '只由後端依權限提供必要的忙碌狀態。',
-                style: TextStyle(
-                  fontSize: AppFontSize.small,
-                  color: DreamyColors.textSubColor(context),
-                ),
-              ),
-              value: _mediatorAccess,
-              onChanged: _canEdit ? _toggleMediatorAccess : null,
+      ],
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('阿月行事曆'),
+          actions: [
+            IconButton(
+              onPressed: _loading ? null : _load,
+              icon: const Icon(Icons.refresh),
             ),
+          ],
+        ),
+        floatingActionButton: FloatingActionButton.extended(
+          onPressed: _canEdit ? _createEvent : null,
+          icon: const Icon(Icons.add, size: 18),
+          label: const Text(
+            '新增行程',
+            style: TextStyle(fontSize: AppFontSize.medium),
           ),
-          const SizedBox(height: 12),
-          if (_loading)
-            const Padding(
-              padding: EdgeInsets.all(32),
-              child: Center(child: CircularProgressIndicator()),
-            )
-          else if (_events.isEmpty)
+        ),
+        body: ListView(
+          physics: const ClampingScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          children: [
             GlassCard(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
               radius: 14,
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.event_note_outlined,
-                      size: 28,
-                      color: DreamyColors.textSubColor(context),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      '接下來 90 天還沒有行程。',
-                      style: TextStyle(
-                        fontSize: AppFontSize.small,
+              child: SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                visualDensity: VisualDensity.compact,
+                title: Text(
+                  '允許阿月查看行事曆',
+                  style: TextStyle(
+                    fontSize: AppFontSize.medium,
+                    fontWeight: FontWeight.w600,
+                    color: DreamyColors.textPrimaryColor(context),
+                  ),
+                ),
+                subtitle: Text(
+                  '只由後端依權限提供必要的忙碌狀態。',
+                  style: TextStyle(
+                    fontSize: AppFontSize.small,
+                    color: DreamyColors.textSubColor(context),
+                  ),
+                ),
+                value: _mediatorAccess,
+                onChanged: _canEdit ? _toggleMediatorAccess : null,
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (_loading)
+              const Padding(
+                padding: EdgeInsets.all(32),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_events.isEmpty)
+              GlassCard(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 24,
+                ),
+                radius: 14,
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.event_note_outlined,
+                        size: 28,
                         color: DreamyColors.textSubColor(context),
                       ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '接下來 90 天還沒有行程。',
+                        style: TextStyle(
+                          fontSize: AppFontSize.small,
+                          color: DreamyColors.textSubColor(context),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              ..._events.map(
+                (event) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: AppVoiceTargetMarker(
+                    targetKey: event.eventId,
+                    child: _CalendarEventCard(
+                      event: event,
+                      showReschedule:
+                          event.sourceType == 'date' &&
+                          event.status == 'confirmed',
+                      onReschedule:
+                          _canEdit &&
+                              event.sourceType == 'date' &&
+                              event.status == 'confirmed'
+                          ? () => _rescheduleEvent(event)
+                          : null,
+                      showWithdraw:
+                          event.sourceType == 'date' &&
+                          event.status == 'pending_reconfirmation',
+                      onWithdraw:
+                          _canEdit &&
+                              event.sourceType == 'date' &&
+                              event.status == 'pending_reconfirmation'
+                          ? () => _withdrawReschedule(event)
+                          : null,
+                      showCancel: event.status != 'cancelled',
+                      onCancel: !_canEdit || event.status == 'cancelled'
+                          ? null
+                          : () => _cancelEvent(event),
                     ),
-                  ],
+                  ),
                 ),
               ),
-            )
-          else
-            ..._events.map(
-              (event) => Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: _CalendarEventCard(
-                  event: event,
-                  showReschedule:
-                      event.sourceType == 'date' && event.status == 'confirmed',
-                  onReschedule:
-                      _canEdit &&
-                          event.sourceType == 'date' &&
-                          event.status == 'confirmed'
-                      ? () => _rescheduleEvent(event)
-                      : null,
-                  showWithdraw:
-                      event.sourceType == 'date' &&
-                      event.status == 'pending_reconfirmation',
-                  onWithdraw:
-                      _canEdit &&
-                          event.sourceType == 'date' &&
-                          event.status == 'pending_reconfirmation'
-                      ? () => _withdrawReschedule(event)
-                      : null,
-                  showCancel: event.status != 'cancelled',
-                  onCancel: !_canEdit || event.status == 'cancelled'
-                      ? null
-                      : () => _cancelEvent(event),
-                ),
-              ),
-            ),
-          const SizedBox(height: 80),
-        ],
+            const SizedBox(height: 80),
+          ],
+        ),
       ),
     );
   }

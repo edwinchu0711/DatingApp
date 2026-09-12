@@ -1,3 +1,5 @@
+import '../services/app_voice/app_voice_models.dart';
+import '../services/app_voice/app_voice_surface.dart';
 import 'package:dating_app/theme/app_typography.dart';
 import '../navigation/app_page_route.dart';
 import '../services/chat_image_prefetcher.dart';
@@ -695,15 +697,19 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       }
       final changed = _isLoading || !_sameMessages(_messages, reconciled);
       if (!changed) return;
-      final previousById = {for (final message in _messages) message.id: message};
-      final dateChanged = !firstLiveHistory && reconciled.any((message) {
-        if (message.messageType != 'mediator_card' ||
-            message.metadata['coordination_id'] == null) {
-          return false;
-        }
-        final previous = previousById[message.id];
-        return previous == null || !_sameMessages([previous], [message]);
-      });
+      final previousById = {
+        for (final message in _messages) message.id: message,
+      };
+      final dateChanged =
+          !firstLiveHistory &&
+          reconciled.any((message) {
+            if (message.messageType != 'mediator_card' ||
+                message.metadata['coordination_id'] == null) {
+              return false;
+            }
+            final previous = previousById[message.id];
+            return previous == null || !_sameMessages([previous], [message]);
+          });
       unawaited(_prefetchRemoteImages(reconciled));
       setState(() {
         _messages = reconciled;
@@ -1203,113 +1209,148 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       ),
     );
 
-    return Scaffold(
-      backgroundColor: isDrift
-          ? Colors.transparent
-          : Theme.of(context).scaffoldBackgroundColor,
-      extendBodyBehindAppBar: true,
-      appBar: PreferredSize(
-        preferredSize: Size.fromHeight(totalHeaderHeight),
-        child: kIsWeb
-            ? headerContent
-            : ClipRRect(
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                  child: headerContent,
+    return AppVoiceSurface(
+      ownerId: widget.currentUserId,
+      scope: 'chat',
+      ready: _currentSession && !AppSession.instance.readOnly,
+      autoSelectSingle: true,
+      actions: const [
+        'chat.open',
+        'chat.request_send',
+        'ayue.private_query',
+        'date.query',
+        'date.respond',
+        'date.update',
+        'date.confirm',
+        'ui.target.select',
+      ],
+      targets: [
+        AppVoiceTarget(
+          key: widget.otherUserId,
+          kind: 'contact',
+          label: widget.otherUserName,
+          localId: widget.otherUserId,
+          actions: const [
+            'chat.open',
+            'chat.request_send',
+            'ayue.private_query',
+            'date.query',
+            'date.respond',
+            'date.update',
+            'date.confirm',
+            'ui.target.select',
+          ],
+        ),
+      ],
+      child: Scaffold(
+        backgroundColor: isDrift
+            ? Colors.transparent
+            : Theme.of(context).scaffoldBackgroundColor,
+        extendBodyBehindAppBar: true,
+        appBar: PreferredSize(
+          preferredSize: Size.fromHeight(totalHeaderHeight),
+          child: kIsWeb
+              ? headerContent
+              : ClipRRect(
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                    child: headerContent,
+                  ),
                 ),
-              ),
-      ),
-      body: DreamyBackground(
-        imageAsset: kOtterBackground2Asset,
-        imageOpacity: 0.12,
-        child: Column(
-          children: [
-            SizedBox(height: totalHeaderHeight),
-            if (_receiverCardTarget?.receiverDirective != null)
-              TransientReceiverSafetyCard(
-                key: ValueKey<String>(
-                  'receiver-safety-${_receiverCardTarget!.triggeredByMsgId}',
+        ),
+        body: DreamyBackground(
+          imageAsset: kOtterBackground2Asset,
+          imageOpacity: 0.12,
+          child: Column(
+            children: [
+              SizedBox(height: totalHeaderHeight),
+              if (_receiverCardTarget?.receiverDirective != null)
+                TransientReceiverSafetyCard(
+                  key: ValueKey<String>(
+                    'receiver-safety-${_receiverCardTarget!.triggeredByMsgId}',
+                  ),
+                  interventionId: _receiverCardTarget!.triggeredByMsgId,
+                  directive: _receiverCardTarget!.receiverDirective!,
+                  onDismiss: _dismissReceiverCard,
+                  onSubmitFeedback: _submitReceiverFeedback,
+                  onSubmitReport: _submitReceiverReport,
+                  onAction: _handleReceiverAction,
                 ),
-                interventionId: _receiverCardTarget!.triggeredByMsgId,
-                directive: _receiverCardTarget!.receiverDirective!,
-                onDismiss: _dismissReceiverCard,
-                onSubmitFeedback: _submitReceiverFeedback,
-                onSubmitReport: _submitReceiverReport,
-                onAction: _handleReceiverAction,
-              ),
-            if (_receiverCardTarget == null) _buildAmbientSlot(),
-            Expanded(
-              child: _isLoading
-                  ? const Center(child: TypingIndicator(label: '正在打開聊天室'))
-                  : _messages.isEmpty && !_history.hasMore
-                  ? const Center(
-                      child: Padding(
-                        padding: EdgeInsets.all(16),
-                        child: DreamyEmptyState(
-                          icon: Icons.favorite_border,
-                          title: '你們剛剛對上頻率',
-                          message: '不用想完美開場，說一句此刻真實的感覺就好。',
-                        ),
-                      ),
-                    )
-                  : NotificationListener<ScrollNotification>(
-                      onNotification: _onScrollNotification,
-                      child: ListView.builder(
-                        controller: _scrollController,
-                        reverse: true,
-                        padding: EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: isDrift ? 10 : 20,
-                        ),
-                        itemCount:
-                            _messages.length + (_history.hasMore ? 1 : 0),
-                        itemBuilder: (context, index) {
-                          if (index == _messages.length) {
-                            return _buildOlderHistoryControl();
-                          }
-                          final msg = _messages[index];
-                          final isMe = msg.senderId == widget.currentUserId;
-                          final bool? isNextSameSender = index > 0
-                              ? (_messages[index - 1].senderId == msg.senderId)
-                              : null;
-                          return _buildChatBubble(
-                            msg,
-                            isMe,
-                            isNextSameSender: isNextSameSender,
-                            key: ValueKey(msg.id),
-                          );
-                        },
-                      ),
-                    ),
-            ),
-            if (_noticeMessage != null) _buildInlineNotice(),
-            _buildBottomInputArea(),
-            AnimatedSize(
-              duration: const Duration(milliseconds: 250),
-              curve: Curves.easeInOut,
-              child: _showImagePicker
-                  ? Container(
-                      decoration: BoxDecoration(
-                        color: DreamyColors.chatInputBackground(context),
-                        border: Border(
-                          top: BorderSide(
-                            color: DreamyColors.chatBarBorder(context),
-                            width: 0.5,
+              if (_receiverCardTarget == null) _buildAmbientSlot(),
+              Expanded(
+                child: _isLoading
+                    ? const Center(child: TypingIndicator(label: '正在打開聊天室'))
+                    : _messages.isEmpty && !_history.hasMore
+                    ? const Center(
+                        child: Padding(
+                          padding: EdgeInsets.all(16),
+                          child: DreamyEmptyState(
+                            icon: Icons.favorite_border,
+                            title: '你們剛剛對上頻率',
+                            message: '不用想完美開場，說一句此刻真實的感覺就好。',
                           ),
                         ),
+                      )
+                    : NotificationListener<ScrollNotification>(
+                        onNotification: _onScrollNotification,
+                        child: ListView.builder(
+                          controller: _scrollController,
+                          reverse: true,
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: isDrift ? 10 : 20,
+                          ),
+                          itemCount:
+                              _messages.length + (_history.hasMore ? 1 : 0),
+                          itemBuilder: (context, index) {
+                            if (index == _messages.length) {
+                              return _buildOlderHistoryControl();
+                            }
+                            final msg = _messages[index];
+                            final isMe = msg.senderId == widget.currentUserId;
+                            final bool? isNextSameSender = index > 0
+                                ? (_messages[index - 1].senderId ==
+                                      msg.senderId)
+                                : null;
+                            return _buildChatBubble(
+                              msg,
+                              isMe,
+                              isNextSameSender: isNextSameSender,
+                              key: ValueKey(msg.id),
+                            );
+                          },
+                        ),
                       ),
-                      child: ChatImagePickerSheet(
-                        onImagePicked: _onImagePickedFromInline,
-                        onClose: () {
-                          setState(() {
-                            _showImagePicker = false;
-                          });
-                        },
-                      ),
-                    )
-                  : const SizedBox.shrink(),
-            ),
-          ],
+              ),
+              if (_noticeMessage != null) _buildInlineNotice(),
+              _buildBottomInputArea(),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 250),
+                curve: Curves.easeInOut,
+                child: _showImagePicker
+                    ? Container(
+                        decoration: BoxDecoration(
+                          color: DreamyColors.chatInputBackground(context),
+                          border: Border(
+                            top: BorderSide(
+                              color: DreamyColors.chatBarBorder(context),
+                              width: 0.5,
+                            ),
+                          ),
+                        ),
+                        child: ChatImagePickerSheet(
+                          onImagePicked: _onImagePickedFromInline,
+                          onClose: () {
+                            setState(() {
+                              _showImagePicker = false;
+                            });
+                          },
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1327,12 +1368,11 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     await Navigator.push<void>(
       context,
       AppPageRoute<void>(
-        builder: (context) =>
-            MediatorPrivateChatPage(
-              currentUserId: widget.currentUserId,
-              otherUserId: widget.otherUserId,
-              otherUserName: widget.otherUserName,
-            ),
+        builder: (context) => MediatorPrivateChatPage(
+          currentUserId: widget.currentUserId,
+          otherUserId: widget.otherUserId,
+          otherUserName: widget.otherUserName,
+        ),
       ),
     );
     if (mounted) await _activatePairChat();

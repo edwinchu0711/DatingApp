@@ -1252,6 +1252,9 @@ void main() {
       AppSession.instance.mode = previousMode;
     });
 
+    final scope = _Scope('calendar');
+    AppVoiceScopeRegistry.instance.register(scope);
+    addTearDown(() => AppVoiceScopeRegistry.instance.unregister(scope));
     final client = _FakeClient()..structuredConfirmation = true;
     final speech = _FakeSpeech();
     final coordinator = AppVoiceCoordinator(
@@ -1286,6 +1289,8 @@ void main() {
     );
     await Future<void>.delayed(const Duration(milliseconds: 360));
 
+    // A selection/metadata refresh must not discard an unchanged confirmation.
+    AppVoiceScopeRegistry.instance.navigationChanged();
     speech.finish('確認');
     await Future<void>.delayed(const Duration(milliseconds: 10));
 

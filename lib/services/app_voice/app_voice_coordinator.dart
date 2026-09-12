@@ -211,6 +211,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   String? _pendingResponseId;
   String? _pendingConfirmationPhrase;
   String? _pendingConfirmationId;
+  String? _lastScopeIdentity;
   String _pendingAssistantText = '';
   Future<void> _liveAudioQueue = Future<void>.value();
   bool _bargeInActive = false;
@@ -245,6 +246,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
        speech = speech ?? AppVoiceSpeech(),
        preferences = preferences ?? AppVoicePreferences.instance,
        _executor = executor {
+    _lastScopeIdentity = _scopeIdentity(AppVoiceScopeRegistry.instance.context);
     _events = this.client.events.listen(_handleEvent);
     AppVoiceScopeRegistry.instance.addListener(_scopeChanged);
     AppVoiceVisibleChoiceRegistry.instance.addListener(_visibleChoiceChanged);
@@ -274,10 +276,18 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   bool get wakeWordListening => _wakeWordListening;
 
   void _scopeChanged() {
-    _pendingConfirmationPhrase = null;
-    _pendingConfirmationId = null;
-    client.updateContext(_serverContext());
+    final context = _serverContext();
+    final identity = _scopeIdentity(context);
+    if (identity != _lastScopeIdentity) {
+      _pendingConfirmationPhrase = null;
+      _pendingConfirmationId = null;
+    }
+    _lastScopeIdentity = identity;
+    client.updateContext(context);
   }
+
+  String _scopeIdentity(AppVoicePageContext context) =>
+      '${context.scope}:${context.revision}:${context.screen['surface_id'] ?? ''}';
 
   void _visibleChoiceChanged() {
     if (_disposed || !client.connected) return;
