@@ -918,6 +918,16 @@ class AyueV3ApiService {
     return AyueProfileLocation.fromJson(Map<String, dynamic>.from(location));
   }
 
+  Future<void> syncProfileToMongo({
+    required String userId,
+    required Map<String, dynamic> data,
+  }) async {
+    await _patch('/api/profile', <String, dynamic>{
+      'user_id': userId,
+      ...data,
+    });
+  }
+
   Future<List<Map<String, dynamic>>> getContacts(String userId) async {
     final json = await _get('/api/contacts', <String, String>{
       'user_id': userId,

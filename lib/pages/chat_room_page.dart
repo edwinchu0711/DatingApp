@@ -1312,11 +1312,24 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                                 ? (_messages[index - 1].senderId ==
                                       msg.senderId)
                                 : null;
-                            return _buildChatBubble(
-                              msg,
-                              isMe,
-                              isNextSameSender: isNextSameSender,
-                              key: ValueKey(msg.id),
+                            final showDateDivider =
+                                index == _messages.length - 1 ||
+                                !DateUtils.isSameDay(
+                                  msg.timestamp,
+                                  _messages[index + 1].timestamp,
+                                );
+                            return Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (showDateDivider)
+                                  _buildDateDivider(msg.timestamp),
+                                _buildChatBubble(
+                                  msg,
+                                  isMe,
+                                  isNextSameSender: isNextSameSender,
+                                  key: ValueKey(msg.id),
+                                ),
+                              ],
                             );
                           },
                         ),
@@ -1711,6 +1724,39 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     final minute = dt.minute.toString().padLeft(2, '0');
     return '$hour:$minute';
   }
+
+  Widget _buildDateDivider(DateTime timestamp) {
+    final dividerColor = DreamyColors.textSubColor(
+      context,
+    ).withValues(alpha: 0.24);
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 12),
+      child: Row(
+        children: [
+          Expanded(child: Divider(color: dividerColor, height: 1)),
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: DreamyColors.surface2(context).withValues(alpha: 0.72),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              _formatMessageDate(timestamp),
+              style: TextStyle(
+                color: DreamyColors.textSubColor(context),
+                fontSize: AppFontSize.small,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          Expanded(child: Divider(color: dividerColor, height: 1)),
+        ],
+      ),
+    );
+  }
+
+  String _formatMessageDate(DateTime dt) => '${dt.year}年${dt.month}月${dt.day}日';
 
   bool _sameMessages(List<ChatMessage> left, List<ChatMessage> right) {
     if (left.length != right.length) return false;

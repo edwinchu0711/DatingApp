@@ -155,9 +155,9 @@ void main() {
         calls++;
         final body = jsonDecode(request.body) as Map;
         expect(body['initial_interest'], '爬山');
-        expect(body['message'], contains('我平常的興趣與休閒活動是「爬山」'));
-        expect(body['message'], contains('只問一個'));
-        expect(body['message'], isNot(contains('最近在意')));
+        expect(body['message'], '');
+        expect(body['initialize'], true);
+        expect(body.containsKey('client_message_id'), false);
         return response.future;
       });
       await mountProfile(tester, ProfileAuth('first-question'), api);
@@ -240,12 +240,15 @@ void main() {
   });
 
   testWidgets(
-    'no saved interest asks only for interests instead of fabricating personalization',
+    'no saved interest initializes one server-owned question without fabricated interests',
     (tester) async {
       var calls = 0;
-      final api = profileApi((_) async {
+      final api = profileApi((request) async {
         calls++;
-        return reply({});
+        final body = jsonDecode(request.body) as Map;
+        expect(body['initialize'], true);
+        expect(body.containsKey('initial_interest'), false);
+        return reply({'reply': '平常有空的時候，你最喜歡做什麼？', 'is_complete': false});
       });
       await mountProfile(
         tester,
@@ -254,7 +257,7 @@ void main() {
       );
       await finishTyping(tester);
       expect(find.text('平常有空的時候，你最喜歡做什麼？'), findsOneWidget);
-      expect(calls, 0);
+      expect(calls, 1);
       await closeProfile(tester);
     },
   );
@@ -278,6 +281,63 @@ void main() {
       expect(calls, 2);
       expect(find.text(customQuestion), findsOneWidget);
       expect(find.text('重新取得第一個問題'), findsNothing);
+      await closeProfile(tester);
+    },
+  );
+
+  testWidgets(
+    'provider failure keeps the answer editable and retries the same ID without an error bubble',
+    (tester) async {
+      var answers = 0;
+      final ids = <String>[];
+      const answer = '我會先查路線再出門';
+      const failure = '阿月的回覆服務暫時無法完成，請稍後重試。';
+      final api = profileApi((request) async {
+        final body = jsonDecode(request.body) as Map;
+        if (body['initialize'] == true) {
+          return reply({'reply': customQuestion, 'is_complete': false});
+        }
+        answers++;
+        ids.add(body['client_message_id'] as String);
+        expect(body['message'], answer);
+        return answers == 1
+            ? reply({
+                'status': 'error',
+                'error_code': 'rate_limited',
+                'retryable': true,
+                'reply': failure,
+                'is_complete': false,
+              })
+            : reply({
+                'status': 'success',
+                'reply': '遇到臨時下雨，你會怎麼調整？',
+                'is_complete': false,
+              });
+      });
+      const owner = 'provider-retry';
+      await mountProfile(tester, ProfileAuth(owner), api);
+      await finishTyping(tester);
+      await tester.enterText(find.byType(TextField), answer);
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await finishTyping(tester);
+      expect(find.byKey(const Key('assessment_request_error')), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        answer,
+      );
+      final cached = await MessageCache().load(
+        owner,
+        'personality-state:big_five',
+      );
+      expect(jsonEncode(cached), isNot(contains(failure)));
+      expect(jsonEncode(cached), isNot(contains(answer)));
+      await tester.tap(find.byKey(const Key('assessment_retry')));
+      await finishTyping(tester);
+      expect(ids, hasLength(2));
+      expect(ids[0], ids[1]);
+      expect(find.text(answer), findsOneWidget);
+      expect(find.text('遇到臨時下雨，你會怎麼調整？'), findsOneWidget);
+      expect(find.byKey(const Key('assessment_request_error')), findsNothing);
       await closeProfile(tester);
     },
   );

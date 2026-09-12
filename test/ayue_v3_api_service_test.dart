@@ -351,6 +351,42 @@ void main() {
     },
   );
 
+  test('profile edits are mirrored to the Mongo profile endpoint', () async {
+    late http.Request captured;
+    final client = MockClient((request) async {
+      captured = request;
+      return http.Response.bytes(utf8.encode('{"status":"success"}'), 200);
+    });
+    final service = AyueV3ApiService(
+      baseUrl: 'http://example.test',
+      client: client,
+    );
+
+    await service.syncProfileToMongo(
+      userId: 'user-1',
+      data: {
+        'name': '新名字',
+        'phone': '0912345678',
+        'age': 28,
+        'region': '高雄市',
+        'photo_id': 'photo-1',
+        'userinfo': '喜歡散步',
+      },
+    );
+
+    expect(captured.method, 'PATCH');
+    expect(captured.url.path, '/api/profile');
+    expect(jsonDecode(captured.body), {
+      'user_id': 'user-1',
+      'name': '新名字',
+      'phone': '0912345678',
+      'age': 28,
+      'region': '高雄市',
+      'photo_id': 'photo-1',
+      'userinfo': '喜歡散步',
+    });
+  });
+
   test('place autocomplete stays on the server-owned endpoint', () async {
     late http.Request sent;
     final service = AyueV3ApiService(

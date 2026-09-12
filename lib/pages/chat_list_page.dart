@@ -160,9 +160,9 @@ class ChatListPageState extends State<ChatListPage> {
     name:
         previous?.name ?? (contact.name.isNotEmpty ? contact.name : contact.id),
     photoId: previous?.photoId,
-    latestMessage: contact.latestMessage.isNotEmpty
+    latestMessage: contact.latestMessage.trim().isNotEmpty
         ? contact.latestMessage
-        : (contact.context.isNotEmpty ? contact.context : '你們已經對上頻率，開場不用太完美。'),
+        : '目前沒有訊息',
     unread: contact.unread,
     mediatorUnreadCount: contact.mediatorUnreadCount,
   );

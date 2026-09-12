@@ -467,10 +467,20 @@ class _MatchingPageState extends State<MatchingPage>
     }
   }
 
+  bool _openingMatchHub = false;
   Future<void> _openMatchHub() async {
+    if (_openingMatchHub) return;
     final userId = AppSession.instance.userId ?? _userId;
-    if (userId == null || userId.isEmpty) return;
-    await _openPage(MatchHubPage(userId: userId));
+    if (userId == null || userId.isEmpty) {
+      _showError('登入狀態尚未恢復，請稍後再試。');
+      return;
+    }
+    _openingMatchHub = true;
+    try {
+      await _openPage(MatchHubPage(userId: userId));
+    } finally {
+      _openingMatchHub = false;
+    }
   }
 
   Route<T> _dreamRoute<T>(Widget page) {
@@ -503,18 +513,19 @@ class _MatchingPageState extends State<MatchingPage>
                 onTap: _openAiChat,
               ),
               const SizedBox(height: 12),
-              if (_hubSupported)
-                _buildEntranceCard(
-                  icon: Icons.favorite_rounded,
-                  title: '阿月牽線',
-                  compact: true,
-                  subtitle: _hubPendingCount > 0
-                      ? '待你回覆 $_hubPendingCount 張牽線'
-                      : '近期、指定主題與活動牽線邀請都在這裡',
-                  badgeCount: _hubPendingCount,
-                  showUnreadDot: _hubUnreadCount > 0,
-                  onTap: _openMatchHub,
-                ),
+              _buildEntranceCard(
+                icon: Icons.favorite_rounded,
+                title: '阿月牽線',
+                compact: true,
+                subtitle: !_hubSupported
+                    ? '邀請專區暫時離線，點此重新連線'
+                    : _hubPendingCount > 0
+                    ? '待你回覆 $_hubPendingCount 張牽線'
+                    : '近期、指定主題與活動牽線邀請都在這裡',
+                badgeCount: _hubPendingCount,
+                showUnreadDot: _hubUnreadCount > 0,
+                onTap: _openMatchHub,
+              ),
               if (!_isLoadingAnalysis && _invitations.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 _buildInvitationSection(),
@@ -822,18 +833,19 @@ class _MatchingPageState extends State<MatchingPage>
     return Column(
       key: const ValueKey('matching-entry-buttons'),
       children: [
-        if (_hubSupported)
-          _buildEntranceCard(
-            icon: Icons.auto_awesome,
-            title: '阿月牽線',
-            compact: true,
-            subtitle: _hubPendingCount > 0
-                ? '待你回覆 $_hubPendingCount 張牽線'
-                : '近期、指定主題與活動牽線邀請都在這裡',
-            badgeCount: _hubPendingCount,
-            showUnreadDot: _hubUnreadCount > 0,
-            onTap: _openMatchHub,
-          ),
+        _buildEntranceCard(
+          icon: Icons.auto_awesome,
+          title: '阿月牽線',
+          compact: true,
+          subtitle: !_hubSupported
+              ? '邀請專區暫時離線，點此重新連線'
+              : _hubPendingCount > 0
+              ? '待你回覆 $_hubPendingCount 張牽線'
+              : '近期、指定主題與活動牽線邀請都在這裡',
+          badgeCount: _hubPendingCount,
+          showUnreadDot: _hubUnreadCount > 0,
+          onTap: _openMatchHub,
+        ),
       ],
     );
   }

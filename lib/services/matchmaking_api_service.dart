@@ -422,11 +422,19 @@ class PersonalityChatResponse {
   final String reply;
   final bool isComplete;
   final List<String> answerTemplates;
+  final String status;
+  final String? errorCode;
+  final bool retryable;
+
+  bool get hasProviderError => status == 'error' || errorCode != null;
 
   const PersonalityChatResponse({
     required this.reply,
     required this.isComplete,
     this.answerTemplates = const [],
+    this.status = 'success',
+    this.errorCode,
+    this.retryable = false,
   });
 
   factory PersonalityChatResponse.fromJson(Map<String, dynamic> json) {
@@ -434,6 +442,9 @@ class PersonalityChatResponse {
     return PersonalityChatResponse(
       reply: json['reply']?.toString() ?? '',
       isComplete: json['is_complete'] == true,
+      status: json['status']?.toString() ?? 'success',
+      errorCode: json['error_code']?.toString(),
+      retryable: json['retryable'] == true,
       answerTemplates: templates is List
           ? templates
                 .map((template) => template.toString().trim())
@@ -849,14 +860,18 @@ class MatchmakingApiService {
     required String message,
     String? initialInterest,
     String state = 'big_five',
+    bool initialize = false,
+    String? clientMessageId,
   }) async {
     final json = await _post('/api/chat', {
       'user_id': userId,
       'message': message,
       'state': state,
+      if (initialize) 'initialize': true,
+      'client_message_id': ?clientMessageId,
       if (initialInterest != null && initialInterest.trim().isNotEmpty)
         'initial_interest': initialInterest.trim(),
-    });
+    }, timeout: const Duration(seconds: 65));
     return PersonalityChatResponse.fromJson(json);
   }
 

@@ -50,6 +50,9 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
   String? _interest;
   String _chatState = 'big_five';
   List<String> _answerTemplates = const [];
+  String? _retryText;
+  String? _retryMessageId;
+  String? _requestError;
 
   @override
   void initState() {
@@ -158,16 +161,11 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
           ),
         );
         _discardUnusedLegacyOpening();
-        if (_messages.isEmpty &&
-            !(_chatState == 'big_five' && interest?.isNotEmpty == true)) {
-          _messages.add(_PersonalityMessage(text: _openingLine, isMe: false));
-        }
         _isLoading = false;
       });
       _scrollToEnd();
       await _startFromInterestIfNeeded(user.$id);
       await _startDeepProfileIfNeeded(user.$id);
-      await _addDeepProfileFollowUpIfNeeded(user.$id);
     } catch (e) {
       if (!mounted) return;
       setState(() => _isLoading = false);
@@ -291,14 +289,13 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
   Future<void> _startFromInterestIfNeeded(String userId) async {
     if (_chatState != 'big_five') return;
     final interest = _interest?.trim();
-    if (interest == null || interest.isEmpty) return;
     if (_messages.isNotEmpty || _isSending) return;
 
     await _sendPersonalityMessage(
-      overrideText:
-          '我平常的興趣與休閒活動是「$interest」。請從這個興趣出發，像朋友聊天一樣，只問一個具體、好回答的 Big Five 情境問題。',
+      overrideText: '',
       initialInterest: interest,
       showUserMessage: false,
+      initialize: true,
     );
   }
 
@@ -307,33 +304,15 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
     bool force = false,
   }) async {
     if (_chatState != 'deep_profile') return;
-    final hasMessages = _messages.any((message) => message.isMe);
+    final hasMessages = _messages.isNotEmpty;
     if ((!force && hasMessages) || _isSending) return;
 
     await _sendPersonalityMessage(
-      overrideText:
-          '我們用更像朋友的方式聊聊深層偏好。請主動問我一個具體、好回答的問題，幫我更新 deep profile，回覆最後一定要用問句收尾。',
+      overrideText: '',
       showUserMessage: false,
+      initialize: true,
+      initialInterest: _interest,
     );
-  }
-
-  Future<void> _addDeepProfileFollowUpIfNeeded(String userId) async {
-    if (_chatState != 'deep_profile' || _isSending || _messages.isEmpty) {
-      return;
-    }
-    final last = _messages.last;
-    if (last.isMe || !_looksLikeQuestion(last.text)) {
-      setState(() {
-        _messages.add(
-          const _PersonalityMessage(
-            text: '我想再多懂你一點。最近有沒有哪個瞬間，讓你覺得「這就是我想要的相處方式」？',
-            isMe: false,
-          ),
-        );
-      });
-      await _saveLocalMessages(userId, _chatState, _messages);
-      _scrollToEnd();
-    }
   }
 
   Future<void> _sendCurrentMessage() async {
@@ -344,16 +323,23 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
     String? overrideText,
     String? initialInterest,
     bool showUserMessage = true,
+    bool initialize = false,
   }) async {
     final userId = _userId;
     if (!roomActionsEnabled) return;
     final text = overrideText ?? _controller.text.trim();
-    if (userId == null || text.isEmpty || _isSending) return;
+    if (userId == null || (!initialize && text.isEmpty) || _isSending) return;
+    final messageId =
+        !initialize && text == _retryText && _retryMessageId != null
+        ? _retryMessageId!
+        : 'assessment:${DateTime.now().microsecondsSinceEpoch}:${identityHashCode(this)}';
+    final userMessage = showUserMessage
+        ? _PersonalityMessage(text: text, isMe: true)
+        : null;
     if (overrideText == null) _controller.clear();
     setState(() {
-      if (showUserMessage) {
-        _messages.add(_PersonalityMessage(text: text, isMe: true));
-      }
+      if (userMessage != null) _messages.add(userMessage);
+      _requestError = null;
       _isSending = true;
     });
     _scrollToEnd();
@@ -363,12 +349,18 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
         message: text,
         initialInterest: initialInterest,
         state: _chatState,
+        initialize: initialize,
+        clientMessageId: initialize ? null : messageId,
       );
       if (!mounted) return;
-      await _appendAiReplyTyping(_softenAiCopy(response.reply));
-      if (_chatState == 'deep_profile' && !_looksLikeQuestion(response.reply)) {
-        await _appendAiReplyTyping('我想接著問一個比較具體的：在一段關係裡，什麼樣的小事會讓你覺得很被理解？');
+      if (response.hasProviderError || response.reply.trim().isEmpty) {
+        throw MatchmakingApiException(
+          response.hasProviderError ? response.reply : '阿月暫時未能產生回覆，請稍後重試。',
+        );
       }
+      _retryText = null;
+      _retryMessageId = null;
+      await _appendAiReplyTyping(_softenAiCopy(response.reply));
       if (!mounted) return;
       setState(() {
         _isComplete = response.isComplete;
@@ -390,7 +382,21 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
       }
       _scrollToEnd();
     } catch (e) {
-      if (mounted) _showError(e.toString());
+      if (!mounted) return;
+      setState(() {
+        if (userMessage != null) _messages.remove(userMessage);
+        if (!initialize) {
+          _retryText = text;
+          _retryMessageId = messageId;
+          _controller.text = text;
+        }
+        _requestError = e is MatchmakingApiException
+            ? e.message
+            : '暫時無法取得阿月的回覆，請稍後重試。';
+      });
+      // A service error is UI state, never an assistant chat bubble or a
+      // locally cached conversation turn. Reuse the ID after a lost response.
+      await _saveLocalMessages(userId, _chatState, _messages);
     } finally {
       if (mounted) setState(() => _isSending = false);
     }
@@ -407,7 +413,10 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
         return AlertDialog(
           title: const Text(
             '你的第一版個性分析完成了',
-            style: TextStyle(fontSize: AppFontSize.medium, fontWeight: FontWeight.bold),
+            style: TextStyle(
+              fontSize: AppFontSize.medium,
+              fontWeight: FontWeight.bold,
+            ),
           ),
           content: const Text(
             'AI 已經抓到你的基本偏好。你可以繼續聊深一點，或先回到配對頁看看。',
@@ -473,13 +482,6 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
     }
   }
 
-  String get _openingLine {
-    if (_chatState == 'deep_profile') {
-      return '我想更懂你一點。那種讓你突然覺得「欸，生活其實還蠻值得」的瞬間，通常會是什麼？';
-    }
-    return '平常有空的時候，你最喜歡做什麼？';
-  }
-
   String _softenAiCopy(String text) {
     if (text.contains('感覺你是一位很懂得品味生活細節的人')) {
       return '我感覺你不是那種隨便被打動的人。那種讓你突然覺得「欸，生活其實還蠻值得」的瞬間，通常會是什麼？';
@@ -488,16 +490,6 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
         .replaceAll('問卷', '聊天')
         .replaceAll('推薦理由', 'AI 覺得你們很適合聊聊')
         .trim();
-  }
-
-  bool _looksLikeQuestion(String text) {
-    final trimmed = text.trim();
-    return trimmed.endsWith('?') ||
-        trimmed.endsWith('？') ||
-        trimmed.contains('嗎') ||
-        trimmed.contains('什麼') ||
-        trimmed.contains('哪') ||
-        trimmed.contains('怎麼');
   }
 
   @override
@@ -698,6 +690,22 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (_requestError != null) ...[
+                  Text(
+                    _requestError!,
+                    key: const Key('assessment_request_error'),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  if (_retryText != null)
+                    TextButton.icon(
+                      key: const Key('assessment_retry'),
+                      onPressed: _isSending || !roomActionsEnabled
+                          ? null
+                          : _sendCurrentMessage,
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('重試這個回答'),
+                    ),
+                ],
                 if (_chatState == 'big_five' &&
                     !_isComplete &&
                     _answerTemplates.isNotEmpty) ...[

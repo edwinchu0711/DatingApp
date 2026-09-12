@@ -146,6 +146,51 @@ void main() {
     await close(tester);
   });
 
+  testWidgets('chat list renders the API latest-message summary faithfully', (
+    tester,
+  ) async {
+    await mount(
+      tester,
+      ListAuth((id, _) async => profile(id)),
+      api(
+        () async => response([
+          {
+            'id': 'image',
+            'name': 'Image contact',
+            'role': 'user',
+            'context': '這段情境不能取代圖片摘要',
+            'is_locked': false,
+            'latest_message': '傳送了一張圖片',
+          },
+          {
+            'id': 'empty',
+            'name': 'Empty contact',
+            'role': 'user',
+            'context': '這段情境不能取代空訊息摘要',
+            'is_locked': false,
+            'latest_message': '',
+          },
+          {
+            'id': 'text',
+            'name': 'Text contact',
+            'role': 'user',
+            'context': '這段情境不能取代一般文字',
+            'is_locked': false,
+            'latest_message': '晚安，明天見',
+          },
+        ]),
+      ),
+    );
+
+    expect(find.text('傳送了一張圖片'), findsOneWidget);
+    expect(find.text('目前沒有訊息'), findsOneWidget);
+    expect(find.text('晚安，明天見'), findsOneWidget);
+    expect(find.textContaining('不能取代'), findsNothing);
+    expect(find.text('你們已經對上頻率，開場不用太完美。'), findsNothing);
+
+    await close(tester);
+  });
+
   testWidgets(
     'cold 50 contacts render before one slow profile and Drift rows stay lazy',
     (tester) async {

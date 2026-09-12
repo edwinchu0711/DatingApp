@@ -1550,16 +1550,21 @@ class _ProfileEditPageState extends State<ProfileEditPage>
         photoId = file.$id;
       }
 
+      final profileData = <String, dynamic>{
+        'name': _nameController.text.trim(),
+        'phone': _phoneController.text.trim(),
+        'age': int.tryParse(_ageController.text) ?? widget.userData?['age'],
+        'region': _selectedRegion ?? widget.userData?['region'],
+        'photo_id': photoId,
+        'userinfo': _userinfoController.text.trim(),
+      };
       await _authService.updateUserProfile(
         userId: widget.userId!,
-        data: {
-          'name': _nameController.text.trim(),
-          'phone': _phoneController.text.trim(),
-          'age': int.tryParse(_ageController.text) ?? widget.userData?['age'],
-          'region': _selectedRegion ?? widget.userData?['region'],
-          'photo_id': photoId,
-          'userinfo': _userinfoController.text.trim(),
-        },
+        data: profileData,
+      );
+      await _ayueV3Service.syncProfileToMongo(
+        userId: widget.userId!,
+        data: profileData,
       );
 
       if (mounted) {

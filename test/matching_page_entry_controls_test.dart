@@ -82,6 +82,74 @@ void main() {
     );
   });
 
+  testWidgets(
+    'match hub entry stays available during a stale unsupported read',
+    (tester) async {
+      final session = AppSession.instance;
+      final previousUser = session.user;
+      final previousMode = session.mode;
+      session.user = models.User.fromMap({
+        r'$id': 'owner',
+        'name': '測試使用者',
+        'status': true,
+        'emailVerification': false,
+        'phoneVerification': false,
+        'mfa': false,
+        'prefs': <String, dynamic>{},
+        'targets': <dynamic>[],
+      }).toMap();
+      session.mode = SessionMode.online;
+      expect(session.userId, 'owner');
+      addTearDown(() {
+        session.user = previousUser;
+        session.mode = previousMode;
+      });
+
+      await http.runWithClient(
+        () async {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: AppTheme.getThemeData(ThemeType.etherealDrift),
+              home: const MediaQuery(
+                data: MediaQueryData(disableAnimations: true),
+                child: MatchingPage(),
+              ),
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 500));
+          expect(find.text('阿月牽線'), findsOneWidget);
+          expect(find.textContaining('重新連線'), findsOneWidget);
+
+          final hubCard = find.ancestor(
+            of: find.text('阿月牽線'),
+            matching: find.byType(GlassCard),
+          );
+          expect(hubCard, findsOneWidget);
+          final cardWidget = tester.widget<GlassCard>(hubCard);
+          expect(cardWidget.onTap, isNotNull);
+          cardWidget.onTap!();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          expect(find.byType(MatchHubPage), findsOneWidget);
+          expect(find.text('目前服務尚未提供邀請專區，請稍後再試。'), findsOneWidget);
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+        () => MockClient(
+          (request) async => _response({
+            'feature_flags': {'match_hub_v1': false},
+            'hub_room_id': '',
+            'hub_cards': [],
+            'pending_action_count': 0,
+            'rooms': [],
+            'notifications': [],
+            'dates': [],
+            'messages': [],
+          }),
+        ),
+      );
+    },
+  );
+
   testWidgets('radar keeps a full-size stable tap target', (tester) async {
     final session = AppSession.instance;
     final previousUser = session.user;
