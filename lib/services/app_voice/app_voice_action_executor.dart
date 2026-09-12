@@ -25,6 +25,7 @@ import '../device_location_service.dart';
 import '../matchmaking_api_service.dart';
 import '../push_notification_service.dart';
 import 'app_voice_models.dart';
+import 'app_voice_dates.dart';
 import 'app_voice_navigation_observer.dart';
 import 'app_voice_conversation_updates.dart';
 import 'app_voice_preferences.dart';
@@ -51,6 +52,7 @@ class AppVoiceActionExecutor {
   final AyueV3ApiService _ayueV3;
   final AppVoicePreferences _preferences;
   final DateTime Function() _now;
+  late final AppVoiceDates _dates = AppVoiceDates(_ayueV3, now: _now);
   AyueChatChoice? _pendingPublicChoice;
   _PendingMatchHubDecision? _pendingMatchHubDecision;
   final Map<String, AyueChatChoice> _pendingPrivateChoices =
@@ -72,6 +74,7 @@ class AppVoiceActionExecutor {
        _now = now ?? DateTime.now;
 
   void clearVoiceSessionState() {
+    _dates.clear();
     _pendingPublicChoice = null;
     _pendingMatchHubDecision = null;
     _pendingPrivateChoices.clear();
@@ -118,6 +121,10 @@ class AppVoiceActionExecutor {
     }
     try {
       return switch (action.intent) {
+        'date.query' ||
+        'date.respond' ||
+        'date.update' ||
+        'date.confirm' => await _sharedDateAction(action),
         'app.navigate' => await _navigate(
           action.arguments['destination']?.toString() ?? '',
         ),
@@ -151,6 +158,9 @@ class AppVoiceActionExecutor {
         'personality.explore' => await _askPublicAyue(
           action.arguments['message']?.toString() ?? '',
           'profile',
+        ),
+        'match.query' => await _readDirectMatch(
+          action.arguments['view']?.toString() ?? 'status',
         ),
         'match.ayue_query' => await _askMatchingAyue(
           action.arguments['question']?.toString() ?? '',
@@ -190,6 +200,8 @@ class AppVoiceActionExecutor {
   }
 
   String? _permissionForIntent(String intent) {
+    if (intent == 'date.query') return 'calendar_read';
+    if (intent.startsWith('date.')) return 'calendar_write';
     if (intent == 'app.navigate') return 'navigation';
     if (intent == 'contacts.query' || intent == 'chat.open') {
       return 'chat_list';
@@ -199,6 +211,7 @@ class AppVoiceActionExecutor {
       return 'memory_read';
     }
     if (intent == 'memory.add') return 'memory_write';
+    if (intent == 'match.query') return 'match_read';
     if (intent == 'ayue.public_query') return 'public_ayue';
     if (intent == 'calendar.query') return 'calendar_read';
     if (const <String>{
@@ -222,6 +235,7 @@ class AppVoiceActionExecutor {
   }
 
   List<String> _domainPermissions(AppVoiceAction action) {
+    if (action.intent.startsWith('date.')) return const ['calendar_read'];
     final question = action.arguments['question']?.toString() ?? '';
     if (action.intent == 'calendar.update' ||
         action.intent == 'calendar.cancel') {
@@ -431,9 +445,7 @@ class AppVoiceActionExecutor {
       case 'calendar':
         return _pushAnimated(AyueCalendarPage(userId: userId), '阿月行事曆已開啟。');
       case 'match_hub':
-        final tab = await _openMainTab(1, '');
-        if (!tab.success) return tab;
-        return _pushAnimated(MatchHubPage(userId: userId), '阿月牽線已開啟。');
+        return _ensureMatchHubPage(userId);
       case 'memory':
         final tab = await _openMainTab(2, '');
         if (!tab.success) return tab;
@@ -540,7 +552,24 @@ class AppVoiceActionExecutor {
     return _askPublicAyue(question, 'matching');
   }
 
+  Future<AppVoiceActionResult> _readDirectMatch(String view) async {
+    final userId = await _currentUserId();
+    if (userId == null) {
+      return const AppVoiceActionResult.failure('需要先登入才能查看配對狀態。');
+    }
+    return switch (view) {
+      'status' => _readMatchProgress(
+        userId,
+        '配對進度、結果與待確認邀請',
+        navigateToRelevantPage: false,
+      ),
+      'hub' => _readMatchHub(userId),
+      _ => const AppVoiceActionResult.failure('不支援這種配對資料查詢。'),
+    };
+  }
+
   bool _isDirectMatchingCommand(AppVoiceAction action) {
+    if (action.intent == 'match.query') return true;
     if (action.intent != 'match.ayue_query' &&
         action.intent != 'ayue.public_query') {
       return false;
@@ -605,6 +634,8 @@ class AppVoiceActionExecutor {
       '配對狀態',
       '媒合狀態',
       '配對結果',
+      '配對好了嗎',
+      '媒合好了嗎',
       '配到誰',
       '配對到誰',
       '找到人了嗎',
@@ -665,8 +696,9 @@ class AppVoiceActionExecutor {
 
   Future<AppVoiceActionResult> _readMatchProgress(
     String userId,
-    String question,
-  ) async {
+    String question, {
+    bool navigateToRelevantPage = true,
+  }) async {
     try {
       final status = await _ayueV3.getMatchStatus(userId);
       List<MatchContact> contacts = const <MatchContact>[];
@@ -686,14 +718,15 @@ class AppVoiceActionExecutor {
           navigatorKey.currentState != null ||
           (AppSession.instance.userId != null &&
               await _waitForNavigator() != null);
-      if (canNavigate) {
+      AppVoiceActionResult? navigation;
+      if (navigateToRelevantPage && canNavigate) {
         if (pendingCount > 0) {
-          await _ensureMatchHubPage(userId);
+          navigation = await _ensureMatchHubPage(userId);
         } else if (_asksWhoMatched(question) && contacts.isNotEmpty) {
-          await _openMainTab(0, '');
+          navigation = await _openMainTab(0, '');
         } else if (AppVoiceScopeRegistry.instance.context.scope !=
             'match_hub') {
-          await _openMainTab(1, '');
+          navigation = await _openMainTab(1, '');
         }
       }
       final search = status.search;
@@ -721,7 +754,8 @@ class AppVoiceActionExecutor {
           .join('、');
       final invitationText = pendingCount > 0
           ? '阿月牽線裡有 $pendingCount 則等你確認'
-                '${pendingNames.isEmpty ? '' : '，包含 $pendingNames'}；我已開啟牽線頁。'
+                '${pendingNames.isEmpty ? '' : '，包含 $pendingNames'}；'
+                '${navigation?.success == true ? '我已開啟牽線頁。' : '可以說「打開阿月牽線」查看。'}'
           : status.waitingOtherCount > 0
           ? '另有 ${status.waitingOtherCount} 則正在等對方回覆。'
           : status.hubCards.isNotEmpty
@@ -764,33 +798,49 @@ class AppVoiceActionExecutor {
   Future<AppVoiceActionResult> _readMatchHub(String userId) async {
     try {
       final status = await _ayueV3.getMatchStatus(userId);
-      final cards = await _loadReadableHubCards(userId, status);
-      await _ensureMatchHubPage(userId);
-      if (cards.isEmpty) {
-        return const AppVoiceActionResult.success('阿月牽線已開啟，目前沒有可查看的邀請。');
+      final navigation = await _ensureMatchHubPage(userId);
+      if (!navigation.success) {
+        final liveCards = status.hubCards;
+        return AppVoiceActionResult.failure(
+          liveCards.isEmpty
+              ? navigation.message
+              : '${_describeHubCards(liveCards)}；但${navigation.message}',
+        );
       }
-      final descriptions = <String>[];
-      for (var index = 0; index < cards.length; index++) {
-        descriptions.add('${index + 1}，${_describeHubCard(cards[index])}');
+      // Let the visible page begin its own canonical refresh before optional
+      // history hydration, which can require multiple state reads.
+      final readable = await _loadReadableHubCards(userId, status);
+      final cards = readable.cards;
+      if (cards.isEmpty) {
+        return AppVoiceActionResult.success(
+          readable.historyUnavailable
+              ? '阿月牽線已開啟；目前邀請歷史暫時無法讀取，請按頁面上的重新載入。'
+              : '阿月牽線已開啟，目前沒有可查看的邀請。',
+        );
       }
       return AppVoiceActionResult.success(
-        '阿月牽線已開啟，共 ${cards.length} 則。${descriptions.join('；')}',
+        '阿月牽線已開啟，${_describeHubCards(cards)}'
+        '${readable.historyUnavailable ? '；部分歷史邀請暫時無法讀取' : ''}',
       );
     } on AyueV3ApiException catch (error) {
       return AppVoiceActionResult.failure(error.toString());
     }
   }
 
-  Future<List<Map<String, dynamic>>> _loadReadableHubCards(
-    String userId,
-    AyueMatchStatus status,
-  ) async {
+  Future<({List<Map<String, dynamic>> cards, bool historyUnavailable})>
+  _loadReadableHubCards(String userId, AyueMatchStatus status) async {
     var cards = mergeHubCards(status.hubCards, <Map<String, dynamic>>[
       if (status.activeProposalCard != null) status.activeProposalCard!,
       if (status.relationshipProposal != null) status.relationshipProposal!,
       if (status.eventInvitation != null) status.eventInvitation!,
     ]);
-    if (status.hubRoomId.trim().isEmpty) return cards;
+    if (status.hubRoomId.trim().isEmpty) {
+      return (
+        cards: cards,
+        historyUnavailable: status.matchHubV1Enabled == true,
+      );
+    }
+    var historyUnavailable = false;
     try {
       final history = await _ayueV3.getAiRoomMessages(
         userId: userId,
@@ -816,8 +866,9 @@ class AppVoiceActionExecutor {
       cards = mergeHubCards(cards, canonical.where((card) => card.isNotEmpty));
     } catch (_) {
       // Live cards remain authoritative when optional history cannot load.
+      historyUnavailable = true;
     }
-    return cards;
+    return (cards: cards, historyUnavailable: historyUnavailable);
   }
 
   Future<AppVoiceActionResult> _prepareMatchHubDecision(
@@ -966,19 +1017,33 @@ class AppVoiceActionExecutor {
     }
   }
 
-  Future<void> _ensureMatchHubPage(String userId) async {
+  Future<AppVoiceActionResult> _ensureMatchHubPage(String userId) async {
     if (navigatorKey.currentState == null &&
         AppSession.instance.userId == null) {
-      return;
+      return const AppVoiceActionResult.failure('目前無法開啟阿月牽線頁。');
     }
-    if (await _waitForNavigator() == null) return;
+    if (await _waitForNavigator() == null) {
+      return const AppVoiceActionResult.failure('目前無法開啟阿月牽線頁。');
+    }
     if (AppVoiceScopeRegistry.instance.context.scope == 'match_hub') {
       AppVoiceConversationUpdates.instance.publishMatchHub(userId);
-      return;
+      return const AppVoiceActionResult.success('阿月牽線已開啟。');
     }
     final tab = await _openMainTab(1, '');
-    if (!tab.success) return;
-    await _pushAnimated(MatchHubPage(userId: userId), '');
+    if (!tab.success) return tab;
+    final opened = await _pushAnimated(
+      MatchHubPage(userId: userId),
+      '阿月牽線已開啟。',
+    );
+    if (!opened.success) return opened;
+    for (var attempt = 0; attempt < 20; attempt++) {
+      if (AppVoiceScopeRegistry.instance.context.scope == 'match_hub') {
+        AppVoiceConversationUpdates.instance.publishMatchHub(userId);
+        return opened;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+    return const AppVoiceActionResult.failure('阿月牽線頁沒有完成載入，請再試一次。');
   }
 
   String _hubActionLabel(String action) => switch (action) {
@@ -1010,6 +1075,55 @@ class AppVoiceActionExecutor {
     return shortened.isEmpty
         ? '$subject，$status'
         : '$subject，$status，$shortened';
+  }
+
+  String _describeHubCards(List<Map<String, dynamic>> cards) {
+    final groups = <String, List<Map<String, dynamic>>>{};
+    for (final card in cards) {
+      final group = switch (hubStatus(card)) {
+        'draft' ||
+        'pending' => canReplyToHubInvitation(card) ? '目前待你回覆' : '目前等待對方回覆',
+        'accepted' => '歷史已接受',
+        'declined' => card['decision_action'] == 'cancel' ? '歷史已撤回' : '歷史已拒絕',
+        'cancelled' => '歷史已撤回',
+        'expired' => '歷史已過期',
+        'unavailable' => '歷史已失效',
+        _ => '狀態不明，不能視為待確認',
+      };
+      (groups[group] ??= []).add(card);
+    }
+    return '共 ${cards.length} 則，包含目前與歷史紀錄。${groups.entries.map((group) => '${group.key} ${group.value.length} 則：${group.value.map(_describeHubCard).join('；')}').join('。')}';
+  }
+
+  Future<AppVoiceActionResult> _sharedDateAction(AppVoiceAction action) async {
+    final userId = await _currentUserId();
+    if (userId == null) {
+      return const AppVoiceActionResult.failure('需要先登入才能查看共同約會。');
+    }
+    final target = '${action.arguments['contact_name'] ?? ''}'.trim();
+    if (action.intent == 'date.query' && target.isEmpty) {
+      return _dates.list(userId);
+    }
+    final resolved = await _resolveContact(userId, target);
+    final contact = resolved.$1;
+    if (contact == null) return AppVoiceActionResult.failure(resolved.$2);
+    if (action.intent == 'date.query') {
+      return _dates.read(userId, contact.id, contact.name);
+    }
+    final result = await _dates.mutate(
+      userId,
+      contact.id,
+      action.intent,
+      action.arguments,
+    );
+    if (result.success) {
+      AppSession.instance.calendarRevision.value++;
+      if (navigatorKey.currentState != null) {
+        // Shared form mutations are rendered by the original human chat card.
+        await _openSentMessageChat(userId, contact);
+      }
+    }
+    return result;
   }
 
   Future<AppVoiceActionResult> _askPublicAyue(
@@ -1836,8 +1950,18 @@ class AppVoiceActionExecutor {
       return const AppVoiceActionResult.failure('需要先登入才能讀取阿月記憶。');
     }
     try {
-      var memories = await _ayueV3.getProfileMemories(userId);
-      final normalizedQuery = query.trim().toLowerCase();
+      final allMemories = await _ayueV3.getProfileMemories(userId);
+      var memories = allMemories;
+      final compact = query.toLowerCase().replaceAll(
+        RegExp(r'[\s，,。.!！?？]'),
+        '',
+      );
+      final generic =
+          compact.isEmpty ||
+          RegExp(
+            r'記憶|記住|記得|偏好|memory|memories|remember|preferences',
+          ).hasMatch(compact);
+      final normalizedQuery = generic ? '' : query.trim().toLowerCase();
       if (normalizedQuery.isNotEmpty) {
         memories = memories
             .where(
@@ -1848,6 +1972,11 @@ class AppVoiceActionExecutor {
             .toList(growable: false);
       }
       if (memories.isEmpty) {
+        if (allMemories.isNotEmpty) {
+          return AppVoiceActionResult.success(
+            '已讀取 ${allMemories.length} 則記憶，沒有與「${_shortVoiceText(query, 30)}」字面吻合的項目。現有主題包含：${allMemories.take(8).map((e) => e.label).join('、')}。請根據這些真實資料回答，不要說完全沒有記憶。',
+          );
+        }
         return AppVoiceActionResult.success(
           normalizedQuery.isEmpty
               ? '阿月目前還沒有記住你的長期偏好。'

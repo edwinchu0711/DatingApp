@@ -480,6 +480,7 @@ void main() {
       '/api/calendar/events/date-event-1/reschedule',
     );
     expect(proposalBody['activity'], '吃晚餐');
+    expect(proposalBody['expected_revision'], 3);
     expect(proposalBody['budget'], '每人 500');
     expect(proposalBody['date'], '2026-08-30');
     expect(proposed.status, 'pending_reconfirmation');

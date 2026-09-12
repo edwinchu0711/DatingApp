@@ -16,6 +16,7 @@ import 'package:dating_app/services/matchmaking_api_service.dart';
 import 'package:dating_app/services/push_notification_service.dart';
 import 'package:dating_app/pages/main_page.dart';
 import 'package:dating_app/pages/match_chat_page.dart';
+import 'package:dating_app/pages/match_hub_page.dart';
 import 'package:dating_app/pages/chat_room_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -353,10 +354,7 @@ void main() {
       );
 
       final result = await executor.execute(
-        _action('ayue.public_query', <String, dynamic>{
-          'domain': 'matching',
-          'question': '我配對到誰，是否有要確認？',
-        }),
+        _action('match.query', <String, dynamic>{'view': 'status'}),
       );
 
       expect(result.success, isTrue, reason: result.message);
@@ -584,6 +582,15 @@ void main() {
       expect(summary.message, contains('溫和而且重視傾聽'));
       expect(summary.message, contains('最近想多認識'));
       expect(memories.message, '阿月記得你喜歡打籃球。');
+      final general = await executor.execute(
+        _action('memory.query', {'query': '你記得我什麼？'}),
+      );
+      expect(general.message, contains('打籃球'));
+      final unmatched = await executor.execute(
+        _action('memory.query', {'query': '游泳'}),
+      );
+      expect(unmatched.message, contains('已讀取 1 則記憶'));
+      expect(unmatched.message, contains('打籃球'));
       expect(added.success, isTrue, reason: added.message);
       expect(added.message, '我記住了：你喜歡安靜的咖啡店。');
       expect(addedBody, containsPair('user_id', auth.owner.$id));
@@ -745,9 +752,28 @@ void main() {
     },
   );
 
-  test(
+  testWidgets(
     'match hub reads cards and accepts only after oral confirmation',
-    () async {
+    (tester) async {
+      final previousUser = AppSession.instance.user;
+      final previousMode = AppSession.instance.mode;
+      final auth = _ExecutorAuth();
+      AppSession.instance.user = auth.owner.toMap();
+      AppSession.instance.mode = SessionMode.online;
+      addTearDown(() {
+        AppSession.instance.user = previousUser;
+        AppSession.instance.mode = previousMode;
+      });
+      final navigatorKey = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navigatorKey,
+          navigatorObservers: <NavigatorObserver>[
+            AppVoiceNavigationObserver.instance,
+          ],
+          home: const _MainTabHarness(),
+        ),
+      );
       final requests = <http.Request>[];
       final card = <String, dynamic>{
         'match_id': 'match-1',
@@ -764,12 +790,49 @@ void main() {
           return http.Response(
             jsonEncode(<String, dynamic>{
               'search': <String, dynamic>{'status': 'idle'},
-              'hub_room_id': '',
+              'hub_room_id': 'ai_room::voice-owner::match_hub',
+              'feature_flags': <String, dynamic>{'match_hub_v1': true},
               'pending_action_count': 1,
               'waiting_other_count': 0,
-              'hub_cards': <Map<String, dynamic>>[card],
+              'hub_cards': <Map<String, dynamic>>[
+                card,
+                {
+                  ...card,
+                  'match_id': 'old-declined',
+                  'canonical_status': 'declined',
+                  'stage': 'completed',
+                  'counterparty_nickname': '小明',
+                },
+                {
+                  ...card,
+                  'match_id': 'old-accepted',
+                  'canonical_status': 'accepted',
+                  'stage': 'completed',
+                  'counterparty_nickname': '小安',
+                },
+                {
+                  ...card,
+                  'match_id': 'old-expired',
+                  'canonical_status': 'expired',
+                  'stage': 'completed',
+                  'counterparty_nickname': '小華',
+                },
+              ],
               'status_snapshot': <String, dynamic>{},
             }),
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }
+        if (request.url.path == '/api/messages/ai_assistant') {
+          expect(
+            request.url.queryParameters['ai_room_id'],
+            'ai_room::voice-owner::match_hub',
+          );
+          return http.Response(
+            jsonEncode(<String, dynamic>{'messages': <dynamic>[]}),
             200,
             headers: const <String, String>{
               'content-type': 'application/json; charset=utf-8',
@@ -799,18 +862,18 @@ void main() {
       await preferences.load();
       await preferences.setPermission('match_actions', true);
       final executor = AppVoiceActionExecutor(
-        GlobalKey<NavigatorState>(),
-        auth: _ExecutorAuth(),
+        navigatorKey,
+        auth: auth,
         ayueV3: AyueV3ApiService(client: client),
         preferences: preferences,
       );
 
-      final read = await executor.execute(
-        _action('ayue.public_query', <String, dynamic>{
-          'domain': 'matching',
-          'question': '阿月牽線裡面有什麼？',
-        }),
+      final readFuture = executor.execute(
+        _action('match.query', <String, dynamic>{'view': 'hub'}),
       );
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+      final read = await readFuture;
       final preview = await executor.execute(
         _action('ayue.public_query', <String, dynamic>{
           'domain': 'matching',
@@ -827,6 +890,11 @@ void main() {
       expect(read.success, isTrue, reason: read.message);
       expect(read.message, contains('小美'));
       expect(read.message, contains('喜歡打籃球'));
+      expect(read.message, contains('目前待你回覆 1 則'));
+      expect(read.message, contains('歷史已拒絕 1 則'));
+      expect(read.message, contains('歷史已接受 1 則'));
+      expect(read.message, contains('歷史已過期 1 則'));
+      expect(find.byType(MatchHubPage), findsOneWidget);
       expect(preview.success, isTrue, reason: preview.message);
       expect(preview.message, contains('請說「確認」'));
       expect(confirmed.success, isTrue, reason: confirmed.message);
@@ -835,6 +903,51 @@ void main() {
         requests.where((request) => request.url.path == '/api/match/decision'),
         hasLength(1),
       );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  test(
+    'match hub never claims it opened when navigation is unavailable',
+    () async {
+      final card = <String, dynamic>{
+        'match_id': 'match-1',
+        'canonical_status': 'draft',
+        'stage': 'incoming_decision',
+        'counterparty_nickname': '小美',
+      };
+      final client = MockClient((request) async {
+        if (request.url.path == '/api/match/status') {
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'search': <String, dynamic>{'status': 'idle'},
+              'hub_room_id': '',
+              'pending_action_count': 1,
+              'hub_cards': <Map<String, dynamic>>[card],
+              'status_snapshot': <String, dynamic>{},
+            }),
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }
+        throw StateError('unexpected request');
+      });
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _ExecutorAuth(),
+        ayueV3: AyueV3ApiService(client: client),
+        preferences: preferences,
+      );
+      final result = await executor.execute(
+        _action('match.query', <String, dynamic>{'view': 'hub'}),
+      );
+      expect(result.success, isFalse);
+      expect(result.message, contains('無法開啟阿月牽線頁'));
+      expect(result.message, isNot(contains('已開啟')));
     },
   );
 

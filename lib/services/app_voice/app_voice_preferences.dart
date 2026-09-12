@@ -10,6 +10,8 @@ class AppVoicePreferences extends ChangeNotifier {
   static const String _voiceNameKey = 'app_voice_voice_name_v1';
   static const String _speechSpeedKey = 'app_voice_speech_speed_v1';
   static const String _responseLanguageKey = 'app_voice_response_language_v1';
+  static const String _inputLanguageKey = 'app_voice_input_language_v1';
+  static const List<String> inputLanguages = ['zh-en', 'zh-TW', 'en-US'];
   static const String _permissionPrefix = 'app_voice_permission_v1_';
 
   static const List<String> voiceNames = <String>[
@@ -96,6 +98,7 @@ class AppVoicePreferences extends ChangeNotifier {
   String _voiceName = 'Achird';
   String _speechSpeed = 'normal';
   String _responseLanguage = 'zh-TW';
+  String _inputLanguage = 'zh-en';
   final Map<String, bool> _permissions = <String, bool>{
     for (final key in permissionKeys) key: !_disabledByDefault.contains(key),
   };
@@ -113,6 +116,8 @@ class AppVoicePreferences extends ChangeNotifier {
   String get voiceName => _voiceName;
   String get speechSpeed => _speechSpeed;
   String get responseLanguage => _responseLanguage;
+  String get inputLanguage => _inputLanguage;
+  String get recognitionLocale => _inputLanguage == 'en-US' ? 'en-US' : 'zh-TW';
   Map<String, bool> get permissions =>
       Map<String, bool>.unmodifiable(_permissions);
   Map<String, bool> get runtimeFeatureStatus =>
@@ -126,6 +131,7 @@ class AppVoicePreferences extends ChangeNotifier {
     'voice_name': _voiceName,
     'speech_speed': _speechSpeed,
     'response_language': _responseLanguage,
+    'input_language': _inputLanguage,
   };
 
   Future<void> load() => _loading ??= _load();
@@ -143,6 +149,8 @@ class AppVoicePreferences extends ChangeNotifier {
       final speed = preferences.getString(_speechSpeedKey) ?? 'normal';
       _speechSpeed = speechSpeeds.contains(speed) ? speed : 'normal';
       final language = preferences.getString(_responseLanguageKey) ?? 'zh-TW';
+      final input = preferences.getString(_inputLanguageKey) ?? 'zh-en';
+      _inputLanguage = inputLanguages.contains(input) ? input : 'zh-en';
       _responseLanguage = responseLanguages.contains(language)
           ? language
           : 'zh-TW';
@@ -222,6 +230,14 @@ class AppVoicePreferences extends ChangeNotifier {
     current: _voiceName,
     key: _voiceNameKey,
     apply: (next) => _voiceName = next,
+  );
+
+  Future<void> setInputLanguage(String value) => _setAllowedString(
+    value: value,
+    allowed: inputLanguages,
+    current: _inputLanguage,
+    key: _inputLanguageKey,
+    apply: (next) => _inputLanguage = next,
   );
 
   Future<void> setSpeechSpeed(String value) => _setAllowedString(

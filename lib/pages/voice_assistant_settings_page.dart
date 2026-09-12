@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../services/app_voice/app_voice_preferences.dart';
+import '../services/app_voice/app_voice_platform.dart';
 import '../services/device_location_service.dart';
 import '../services/push_notification_service.dart';
 import '../theme/app_theme.dart';
@@ -53,6 +54,12 @@ class _VoiceAssistantSettingsPageState
 
   @override
   Widget build(BuildContext context) {
+    if (!appVoicePlatformSupported()) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('阿月語音助理')),
+        body: const Center(child: Text('阿月語音助理僅支援 Android App。')),
+      );
+    }
     final theme = Provider.of<ThemeProvider>(context);
     final materialTheme = Theme.of(context);
     return Scaffold(
@@ -274,11 +281,23 @@ class _VoiceAssistantSettingsPageState
                       },
                       onChanged: _preferences.setResponseLanguage,
                     ),
+                    _dropdown(
+                      key: const Key('voice_assistant_input_language'),
+                      icon: Icons.hearing_rounded,
+                      title: '辨識語言偏好',
+                      value: _preferences.inputLanguage,
+                      labels: const {
+                        'zh-en': '中文＋English',
+                        'zh-TW': '中文優先（繁體顯示）',
+                        'en-US': 'English 優先',
+                      },
+                      onChanged: _preferences.setInputLanguage,
+                    ),
                     const ListTile(
                       leading: Icon(Icons.info_outline_rounded),
-                      title: Text('Gemini Live 會自動辨識你說的語言'),
+                      title: Text('辨識語言與回覆語言可分開設定'),
                       subtitle: Text(
-                        '回覆語言由阿月的 system instruction 限定；語速是自然語音指示，不是固定倍速。',
+                        '中文轉錄顯示繁體，英文保留原文。辨識偏好可減少誤判，但不是語言封鎖；更改後請重新開啟語音。',
                       ),
                     ),
                   ],
@@ -414,8 +433,8 @@ const Map<String, (String, String)> _permissionLabels = {
   'chat_list': ('聊天室清單', '查看本人聊天室、聯絡人與未讀數'),
   'chat_content': ('搜尋聊天內容', '搜尋本人可見的真人、公開阿月與悄悄話紀錄'),
   'chat_send': ('傳送聊天訊息', '只在完整口令確認後傳送已顯示的訊息草稿'),
-  'calendar_read': ('讀取本人行事曆', '由語音阿月直接查看行程、空檔與衝突'),
-  'calendar_write': ('修改本人行事曆', '建立、改期或取消前仍需完整確認'),
+  'calendar_read': ('行事曆與約會邀請', '查看本人行程、待回覆約會邀請與共同安排'),
+  'calendar_write': ('修改行程與共同約會', '填共同表單、接受邀請、確認本人安排；變更前仍需口頭確認'),
   'web_search': ('Web 公開搜尋', '透過公開阿月查詢最新資料並顯示來源'),
   'places': ('地點與距離', '搜尋附近店家、營業資訊、評分與距離'),
   'location_precise': ('目前精確位置', '只在前景地點查詢時使用，不交給任意網站'),

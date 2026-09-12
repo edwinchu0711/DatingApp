@@ -7,6 +7,7 @@ import 'package:dating_app/services/app_session.dart';
 import 'package:dating_app/services/app_voice/app_voice_client.dart';
 import 'package:dating_app/services/app_voice/app_voice_coordinator.dart';
 import 'package:dating_app/services/app_voice/app_voice_models.dart';
+import 'package:dating_app/services/app_voice/app_voice_platform.dart';
 import 'package:dating_app/services/app_voice/app_voice_preferences.dart';
 import 'package:dating_app/services/app_voice/app_voice_scope.dart';
 import 'package:dating_app/services/app_voice/app_voice_speech.dart';
@@ -18,6 +19,9 @@ import 'package:dating_app/pages/voice_assistant_settings_page.dart';
 import 'package:dating_app/theme/app_theme.dart';
 import 'package:dating_app/widgets/custom_widgets.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -338,6 +342,131 @@ Uint8List _pcmWav({int sampleRate = 24000, int durationMs = 1000}) {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory identityTestDirectory;
+  setUpAll(() async {
+    identityTestDirectory = await Directory.systemTemp.createTemp(
+      'voice-identity-test-',
+    );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (_) async => identityTestDirectory.path,
+        );
+  });
+  tearDownAll(() async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
+    await identityTestDirectory.delete(recursive: true);
+  });
+  test(
+    'greeting uses profile nickname and never the account login name',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'app_voice_consent_demo-free-gemini-live-v2': true,
+      });
+      final previousUser = AppSession.instance.user;
+      final previousReady = AppSession.instance.profileReady;
+      final previousMode = AppSession.instance.mode;
+      AppSession.instance.user = {r'$id': 'nickname-owner', 'name': 'a'};
+      AppSession.instance.profileReady = true;
+      AppSession.instance.mode = SessionMode.online;
+      addTearDown(() {
+        AppSession.instance.user = previousUser;
+        AppSession.instance.profileReady = previousReady;
+        AppSession.instance.mode = previousMode;
+      });
+      final client = _FakeClient();
+      var fail = false;
+      final coordinator = AppVoiceCoordinator(
+        navigatorKey: GlobalKey<NavigatorState>(),
+        client: client,
+        speech: _FakeSpeech(),
+        profileNameLoader: (id) async {
+          expect(id, 'nickname-owner');
+          if (fail) throw StateError('profile temporarily unavailable');
+          return 'candy';
+        },
+      );
+      addTearDown(coordinator.dispose);
+      await coordinator.toggle();
+      expect(client.lastContext!.voiceConfig['self_name'], 'candy');
+      await coordinator.stopAndCollapse();
+      fail = true;
+      await coordinator.toggle();
+      expect(client.lastContext!.voiceConfig.containsKey('self_name'), isFalse);
+    },
+  );
+
+  test(
+    'stopping while nickname is loading cannot open a late voice session',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'app_voice_consent_demo-free-gemini-live-v2': true,
+      });
+      final previousUser = AppSession.instance.user;
+      final previousReady = AppSession.instance.profileReady;
+      AppSession.instance.user = {r'$id': 'late-owner', 'name': 'a'};
+      AppSession.instance.profileReady = true;
+      addTearDown(() {
+        AppSession.instance.user = previousUser;
+        AppSession.instance.profileReady = previousReady;
+      });
+      final result = Completer<String>();
+      final loading = Completer<void>();
+      final client = _FakeClient();
+      final coordinator = AppVoiceCoordinator(
+        navigatorKey: GlobalKey<NavigatorState>(),
+        client: client,
+        speech: _FakeSpeech(),
+        profileNameLoader: (_) {
+          loading.complete();
+          return result.future;
+        },
+      );
+      addTearDown(coordinator.dispose);
+      final starting = coordinator.toggle();
+      await loading.future;
+      await coordinator.stopAndCollapse();
+      result.complete('candy');
+      await starting;
+      expect(client.connectCount, 0);
+      expect(coordinator.voiceModeActive, isFalse);
+    },
+  );
+
+  test(
+    'input language preference persists separately from output language',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      expect(preferences.inputLanguage, 'zh-en');
+      await preferences.setInputLanguage('en-US');
+      final restored = AppVoicePreferences();
+      await restored.load();
+      expect(restored.inputLanguage, 'en-US');
+      expect(restored.recognitionLocale, 'en-US');
+      expect(restored.responseLanguage, 'zh-TW');
+      await restored.setInputLanguage('zh-TW');
+      expect(restored.recognitionLocale, 'zh-TW');
+    },
+  );
+  test('voice is disabled on every browser and native desktop', () {
+    for (final platform in TargetPlatform.values) {
+      expect(
+        appVoicePlatformSupported(isWeb: true, platform: platform),
+        isFalse,
+      );
+      expect(
+        appVoicePlatformSupported(isWeb: false, platform: platform),
+        platform == TargetPlatform.android,
+      );
+    }
+  });
   test('Android Live playback stays on the voice-call audio route', () {
     final source = File(
       'android/app/src/main/kotlin/com/misproject/dating_app/MainActivity.kt',
@@ -635,7 +764,7 @@ void main() {
       );
       expect(find.byKey(const Key('voice_assistant_voice')), findsOneWidget);
       expect(find.byKey(const Key('voice_assistant_language')), findsOneWidget);
-      expect(find.byType(OtterDropdownField<String>), findsNWidgets(3));
+      expect(find.byType(OtterDropdownField<String>), findsNWidgets(4));
       final voiceDropdown = find.descendant(
         of: find.byKey(const Key('voice_assistant_voice')),
         matching: find.byType(OtterDropdownField<String>),
@@ -681,6 +810,7 @@ void main() {
     final client = _FakeClient();
     final speech = _FakeSpeech();
     final coordinator = AppVoiceCoordinator(
+      profileNameLoader: (_) async => 'Sunny',
       navigatorKey: GlobalKey<NavigatorState>(),
       client: client,
       speech: speech,
@@ -710,6 +840,7 @@ void main() {
       final client = _FakeClient();
       final speech = _FakeSpeech();
       final coordinator = AppVoiceCoordinator(
+        profileNameLoader: (_) async => 'Sunny',
         navigatorKey: GlobalKey<NavigatorState>(),
         client: client,
         speech: speech,
@@ -745,6 +876,7 @@ void main() {
     final client = _FakeClient()..liveAudio = true;
     final speech = _FakeSpeech()..livePcm = true;
     final coordinator = AppVoiceCoordinator(
+      profileNameLoader: (_) async => 'Sunny',
       navigatorKey: GlobalKey<NavigatorState>(),
       client: client,
       speech: speech,
@@ -787,6 +919,7 @@ void main() {
     final client = _FakeClient()..liveAudio = true;
     final speech = _FakeSpeech()..livePcm = true;
     final coordinator = AppVoiceCoordinator(
+      profileNameLoader: (_) async => 'Sunny',
       navigatorKey: GlobalKey<NavigatorState>(),
       client: client,
       speech: speech,
@@ -849,6 +982,7 @@ void main() {
         ..livePcm = true
         ..duplexInput = true;
       final coordinator = AppVoiceCoordinator(
+        profileNameLoader: (_) async => 'Sunny',
         navigatorKey: GlobalKey<NavigatorState>(),
         client: client,
         speech: speech,
@@ -946,6 +1080,7 @@ void main() {
         ..livePcm = true
         ..duplexInput = true;
       final coordinator = AppVoiceCoordinator(
+        profileNameLoader: (_) async => 'Sunny',
         navigatorKey: GlobalKey<NavigatorState>(),
         client: client,
         speech: speech,
@@ -1009,6 +1144,7 @@ void main() {
         ..livePcm = true
         ..duplexInput = true;
       final coordinator = AppVoiceCoordinator(
+        profileNameLoader: (_) async => 'Sunny',
         navigatorKey: GlobalKey<NavigatorState>(),
         client: client,
         speech: speech,
@@ -1064,6 +1200,7 @@ void main() {
     final client = _FakeClient()..liveAudio = true;
     final speech = _FakeSpeech()..livePcm = true;
     final coordinator = AppVoiceCoordinator(
+      profileNameLoader: (_) async => 'Sunny',
       navigatorKey: GlobalKey<NavigatorState>(),
       client: client,
       speech: speech,
@@ -1118,6 +1255,7 @@ void main() {
     final client = _FakeClient()..structuredConfirmation = true;
     final speech = _FakeSpeech();
     final coordinator = AppVoiceCoordinator(
+      profileNameLoader: (_) async => 'Sunny',
       navigatorKey: GlobalKey<NavigatorState>(),
       client: client,
       speech: speech,
@@ -1181,6 +1319,7 @@ void main() {
       final client = _FakeClient();
       final speech = _FakeSpeech();
       final coordinator = AppVoiceCoordinator(
+        profileNameLoader: (_) async => 'Sunny',
         navigatorKey: GlobalKey<NavigatorState>(),
         client: client,
         speech: speech,
@@ -1223,6 +1362,7 @@ void main() {
     final client = _FakeClient();
     final speech = _FakeSpeech();
     final coordinator = AppVoiceCoordinator(
+      profileNameLoader: (_) async => 'Sunny',
       navigatorKey: GlobalKey<NavigatorState>(),
       client: client,
       speech: speech,
@@ -1282,6 +1422,7 @@ void main() {
       final client = _FakeClient();
       final speech = _FakeSpeech();
       final coordinator = AppVoiceCoordinator(
+        profileNameLoader: (_) async => 'Sunny',
         navigatorKey: GlobalKey<NavigatorState>(),
         client: client,
         speech: speech,
@@ -1334,6 +1475,7 @@ void main() {
     final navigatorKey = GlobalKey<NavigatorState>();
     final fakeClient = _FakeClient();
     final coordinator = AppVoiceCoordinator(
+      profileNameLoader: (_) async => 'Sunny',
       navigatorKey: navigatorKey,
       client: fakeClient,
       speech: _FakeSpeech(),
@@ -1361,6 +1503,107 @@ void main() {
     expect(find.text('本機聲音'), findsNothing);
   });
 
+  testWidgets('fullscreen outside Navigator uses small neutral status text', (
+    tester,
+  ) async {
+    final key = GlobalKey<NavigatorState>();
+    final coordinator =
+        AppVoiceCoordinator(
+            profileNameLoader: (_) async => 'Sunny',
+            navigatorKey: key,
+            client: _FakeClient(),
+            speech: _FakeSpeech(),
+          )
+          ..expanded = true
+          ..message = '正在準備語音助理…';
+    addTearDown(coordinator.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: key,
+        builder: (context, child) => AppVoiceAssistantOverlay(
+          navigatorKey: key,
+          coordinator: coordinator,
+          debugForceVisible: true,
+          child: child!,
+        ),
+        home: const Scaffold(body: Text('原頁面')),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('app_voice_expand')));
+    await tester.pump();
+    final status = tester.widget<Text>(
+      find.byKey(const Key('app_voice_fullscreen_status')),
+    );
+    expect(status.style?.fontSize, 13);
+    expect(status.style?.decoration, TextDecoration.none);
+    final context = tester.element(
+      find.byKey(const Key('app_voice_fullscreen_status')),
+    );
+    expect(status.style?.color, Theme.of(context).colorScheme.onSurfaceVariant);
+    expect(find.byKey(const Key('app_voice_mascot')), findsNothing);
+    expect(find.text('原頁面'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final platform in [
+    TargetPlatform.android,
+    TargetPlatform.linux,
+    TargetPlatform.windows,
+  ]) {
+    testWidgets('signed-in $platform follows the Android-only voice policy', (
+      tester,
+    ) async {
+      final priorUser = AppSession.instance.user;
+      final priorReady = AppSession.instance.profileReady;
+      debugDefaultTargetPlatformOverride = platform;
+      AppSession.instance.user = {r'$id': 'voice-entry-test', 'name': 'Sunny'};
+      AppSession.instance.profileReady = true;
+      SharedPreferences.setMockInitialValues({});
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      final navigatorKey = GlobalKey<NavigatorState>();
+      final coordinator = AppVoiceCoordinator(
+        profileNameLoader: (_) async => 'Sunny',
+        navigatorKey: navigatorKey,
+        client: _FakeClient(),
+        speech: _FakeSpeech(),
+        preferences: preferences,
+      );
+      addTearDown(() {
+        coordinator.dispose();
+        AppSession.instance.user = priorUser;
+        AppSession.instance.profileReady = priorReady;
+        debugDefaultTargetPlatformOverride = null;
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppVoiceAssistantOverlay(
+            navigatorKey: navigatorKey,
+            coordinator: coordinator,
+            preferences: preferences,
+            child: const Scaffold(body: SizedBox.expand()),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.byKey(const Key('app_voice_mascot')).hitTestable(),
+        platform == TargetPlatform.android ? findsOneWidget : findsNothing,
+      );
+      if (platform != TargetPlatform.android) {
+        await coordinator.toggle();
+        expect(coordinator.expanded, isFalse);
+        expect(coordinator.voiceModeActive, isFalse);
+        expect(coordinator.client.connected, isFalse);
+      }
+      await preferences.setMascotVisible(false);
+      await tester.pump();
+      expect(find.byKey(const Key('app_voice_mascot')), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = null;
+    });
+  }
+
   testWidgets('mascot can be dragged and hidden by preferences', (
     tester,
   ) async {
@@ -1368,6 +1611,7 @@ void main() {
     final preferences = AppVoicePreferences();
     await preferences.load();
     final coordinator = AppVoiceCoordinator(
+      profileNameLoader: (_) async => 'Sunny',
       navigatorKey: GlobalKey<NavigatorState>(),
       client: _FakeClient(),
       speech: _FakeSpeech(),
@@ -1402,6 +1646,134 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('app_voice_mascot')), findsNothing);
   });
+
+  testWidgets('mascot stays visible and tappable above the keyboard', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    SharedPreferences.setMockInitialValues({});
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    await preferences.setMascotPosition(1, 1);
+    final key = GlobalKey<NavigatorState>();
+    final coordinator = AppVoiceCoordinator(
+      profileNameLoader: (_) async => 'Sunny',
+      navigatorKey: key,
+      client: _FakeClient(),
+      speech: _FakeSpeech(),
+      preferences: preferences,
+    );
+    final keyboard = ValueNotifier<double>(0);
+    addTearDown(coordinator.dispose);
+    addTearDown(keyboard.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: key,
+        home: ValueListenableBuilder<double>(
+          valueListenable: keyboard,
+          builder: (context, inset, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(viewInsets: EdgeInsets.only(bottom: inset)),
+            child: AppVoiceAssistantOverlay(
+              navigatorKey: key,
+              coordinator: coordinator,
+              preferences: preferences,
+              debugForceVisible: true,
+              child: const Scaffold(body: SizedBox.expand()),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final mascot = find.byKey(const Key('app_voice_mascot'));
+    expect(mascot.hitTestable(), findsOneWidget);
+    keyboard.value = 340;
+    await tester.pumpAndSettle();
+    expect(tester.getBottomRight(mascot).dy, lessThanOrEqualTo(844 - 340));
+    await tester.tap(mascot);
+    await tester.pump();
+    expect(coordinator.expanded, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'voice modes preserve the underlying app and show both transcript sides',
+    (tester) async {
+      final key = GlobalKey<NavigatorState>();
+      final client = _FakeClient();
+      final coordinator = AppVoiceCoordinator(
+        profileNameLoader: (_) async => 'Sunny',
+        navigatorKey: key,
+        client: client,
+        speech: _FakeSpeech(),
+      );
+      addTearDown(coordinator.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: key,
+          home: AppVoiceAssistantOverlay(
+            navigatorKey: key,
+            coordinator: coordinator,
+            debugForceVisible: true,
+            child: const Scaffold(
+              body: Text('原本的 App 畫面', key: Key('original_app')),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const Key('app_voice_mascot')));
+      await tester.pump();
+      client.controller.add(
+        const AppVoiceEvent('user_transcript', {
+          'text': 'Do I have any date invitations?',
+          'final': true,
+        }),
+      );
+      client.controller.add(
+        const AppVoiceEvent('assistant_reply', {
+          'response_id': 'ui-response',
+          'text': 'Let me check.',
+        }),
+      );
+      await tester.pump();
+      client.controller.add(
+        const AppVoiceEvent('assistant_transcript', {
+          'response_id': 'ui-response',
+          'text': 'You have one date invitation from Sunny.',
+        }),
+      );
+      await tester.pump();
+      expect(find.text('Do I have any date invitations?'), findsNothing);
+      expect(
+        find.text('You have one date invitation from Sunny.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('app_voice_expand')));
+      await tester.pump();
+      expect(find.byKey(const Key('app_voice_fullscreen')), findsOneWidget);
+      expect(
+        find.byKey(const Key('app_voice_mascot')).hitTestable(),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('original_app')), findsOneWidget);
+      expect(find.text('Do I have any date invitations?'), findsOneWidget);
+      expect(
+        find.text('You have one date invitation from Sunny.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('app_voice_minimize')));
+      await tester.pump();
+      expect(find.byKey(const Key('app_voice_bubble')), findsOneWidget);
+      expect(coordinator.conversation.length, 2);
+      await coordinator.stopAndCollapse();
+      expect(coordinator.conversation, isEmpty);
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('voice caption opens as an editable unpublished post draft', (
     tester,

@@ -8,6 +8,7 @@ import 'package:speech_to_text/speech_to_text.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 import 'app_voice_audio_output.dart';
+import 'app_voice_preferences.dart';
 
 export 'app_voice_audio_output_base.dart' show appVoiceRemainingPlaybackGuard;
 
@@ -464,7 +465,7 @@ class AppVoiceSpeech implements AppVoiceSpeechDriver {
           cancelOnError: true,
           autoPunctuation: true,
           listenMode: stt.ListenMode.confirmation,
-          localeId: 'zh-TW',
+          localeId: AppVoicePreferences.instance.recognitionLocale,
           pauseFor: const Duration(seconds: 2),
           listenFor: const Duration(seconds: 20),
         ),
@@ -562,7 +563,7 @@ class AppVoiceSpeech implements AppVoiceSpeechDriver {
           cancelOnError: false,
           autoPunctuation: true,
           listenMode: stt.ListenMode.dictation,
-          localeId: 'zh-TW',
+          localeId: AppVoicePreferences.instance.recognitionLocale,
           pauseFor: const Duration(seconds: 1),
           listenFor: const Duration(seconds: 20),
         ),

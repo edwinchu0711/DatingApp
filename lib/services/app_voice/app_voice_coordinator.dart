@@ -7,10 +7,13 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_session.dart';
+import '../auth_service.dart';
 import 'app_voice_action_executor.dart';
 import 'app_voice_client.dart';
 import 'app_voice_draft_store.dart';
 import 'app_voice_models.dart';
+import 'app_voice_platform.dart';
+import 'app_voice_conversation.dart';
 import 'app_voice_preferences.dart';
 import 'app_voice_scope.dart';
 import 'app_voice_speech.dart';
@@ -152,6 +155,13 @@ bool isAppVoiceWakePhrase(String value) {
 }
 
 class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
+  static Future<String> _loadProfileName(String userId) async =>
+      (await AuthService().getUserProfile(userId)).data['name']?.toString() ??
+      '';
+  final Future<String> Function(String userId) _profileNameLoader;
+  String _profileDisplayName = '';
+  String? _profileOwnerId;
+  int _identityLoadGeneration = 0;
   final GlobalKey<NavigatorState> navigatorKey;
   final AppVoiceClient client;
   final AppVoiceSpeechDriver speech;
@@ -164,6 +174,29 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   String message = '點一下阿月，就可以開始對話';
   String transcript = '';
   bool expanded = false;
+  final List<AppVoiceConversationEntry> _conversation = [];
+  List<AppVoiceConversationEntry> get conversation =>
+      List.unmodifiable(_conversation);
+  String assistantReply = '';
+  String? _userTranscriptId;
+  int _userTranscriptSequence = 0;
+
+  void _recordConversation(String id, bool isUser, String text) {
+    if (text.trim().isEmpty || text == '阿月正在回答…') return;
+    final item = AppVoiceConversationEntry(
+      id: id,
+      isUser: isUser,
+      text: text.trim(),
+    );
+    final index = _conversation.indexWhere((entry) => entry.id == id);
+    if (index < 0) {
+      _conversation.add(item);
+      if (_conversation.length > 100) _conversation.removeAt(0);
+    } else {
+      _conversation[index] = item;
+    }
+    if (!isUser) assistantReply = item.text;
+  }
 
   Timer? _fallbackStopTimer;
   Timer? _audioResponseTimeoutTimer;
@@ -205,8 +238,10 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     AppVoiceSpeechDriver? speech,
     AppVoiceActionExecutor? executor,
     AppVoicePreferences? preferences,
+    Future<String> Function(String userId)? profileNameLoader,
     this.audioResponseInactivityTimeout = const Duration(seconds: 20),
-  }) : client = client ?? AppVoiceSocketClient(),
+  }) : _profileNameLoader = profileNameLoader ?? _loadProfileName,
+       client = client ?? AppVoiceSocketClient(),
        speech = speech ?? AppVoiceSpeech(),
        preferences = preferences ?? AppVoicePreferences.instance,
        _executor = executor {
@@ -250,8 +285,9 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   AppVoicePageContext _serverContext() {
-    final sessionName =
-        AppSession.instance.user?['name']?.toString().trim() ?? '';
+    final sessionName = _profileOwnerId == AppSession.instance.userId
+        ? _profileDisplayName
+        : '';
     final voiceConfig = <String, dynamic>{
       ...preferences.sessionConfiguration,
       if (sessionName.isNotEmpty && !sessionName.contains('@'))
@@ -323,6 +359,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> toggle() async {
+    if (!appVoicePlatformSupported()) return;
     expanded = true;
     if (!_voiceModeActive) {
       _voiceModeActive = true;
@@ -342,6 +379,10 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _beginListening() async {
+    if (!appVoicePlatformSupported()) {
+      await stopAndCollapse();
+      return;
+    }
     _wakeWordListening = false;
     _wakeWordRestartTimer?.cancel();
     final userId = AppSession.instance.userId;
@@ -365,6 +406,31 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
       if (!client.connected) {
+        final epoch = AppSession.instance.epoch;
+        final generation = _identityLoadGeneration;
+        _profileDisplayName = '';
+        _profileOwnerId = userId;
+        try {
+          final name = await _profileNameLoader(
+            userId,
+          ).timeout(const Duration(seconds: 2));
+          if (generation == _identityLoadGeneration &&
+              epoch == AppSession.instance.epoch &&
+              userId == AppSession.instance.userId &&
+              _voiceModeActive &&
+              !_disposed) {
+            _profileDisplayName = name.trim();
+          }
+        } catch (_) {
+          // A neutral greeting is safer than the unrelated Appwrite login name.
+        }
+        if (generation != _identityLoadGeneration ||
+            _disposed ||
+            !_voiceModeActive ||
+            epoch != AppSession.instance.epoch ||
+            userId != AppSession.instance.userId) {
+          return;
+        }
         _duplexMode =
             client.supportsFullDuplex &&
             speech.supportsDuplexInput &&
@@ -451,7 +517,8 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _syncWakeWord() {
-    if (_disposed ||
+    if (!appVoicePlatformSupported() ||
+        _disposed ||
         !_appForeground ||
         !preferences.assistantEnabled ||
         !preferences.wakeWordEnabled ||
@@ -479,7 +546,8 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     Duration delay = const Duration(milliseconds: 350),
   ]) {
     _wakeWordRestartTimer?.cancel();
-    if (_wakeWordListening ||
+    if (!appVoicePlatformSupported() ||
+        _wakeWordListening ||
         _voiceModeActive ||
         !_appForeground ||
         !preferences.assistantEnabled ||
@@ -609,6 +677,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _submitTranscript(String value) async {
     if (_submittedForTurn || value.trim().isEmpty) return;
+    _recordConversation('user-${++_userTranscriptSequence}', true, value);
     final visibleAction = appVoiceVisibleChoiceAction(value);
     if (_pendingConfirmationId == null &&
         visibleAction != null &&
@@ -839,6 +908,8 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         if (_pendingResponseId != null) unawaited(speech.stopPlayback());
         _pendingResponseId = responseId;
         _pendingAssistantText = event.text;
+        _userTranscriptId = null;
+        _recordConversation(responseId, false, event.text);
         _bargeInActive = false;
         _bargeInInterrupted = false;
         _closeAfterResponse = event.data['code'] == 'voice_mode_closed';
@@ -951,11 +1022,14 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         if (responseId == _pendingResponseId && event.text.trim().isNotEmpty) {
           message = event.text.trim();
           _pendingAssistantText = message;
+          _recordConversation(responseId, false, event.text);
           notifyListeners();
         }
       case 'user_transcript':
         transcript = event.text.trim();
         if (transcript.isNotEmpty) {
+          _userTranscriptId ??= 'user-${++_userTranscriptSequence}';
+          _recordConversation(_userTranscriptId!, true, transcript);
           if (event.data['final'] == true &&
               isAppVoiceCloseCommand(transcript)) {
             message = '好，我先休息。';
@@ -983,6 +1057,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         final state = event.data['state']?.toString() ?? '';
         _serverHearing = state == 'speech_started';
         if (_serverHearing) {
+          _userTranscriptId = null;
           phase = AppVoicePhase.listening;
           message = '已聽到你開口，請繼續說';
         } else if (_duplexMode && _pendingResponseId == null) {
@@ -1218,6 +1293,12 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   };
 
   Future<void> stopAndCollapse() async {
+    _identityLoadGeneration++;
+    _profileDisplayName = '';
+    _profileOwnerId = null;
+    _conversation.clear();
+    assistantReply = '';
+    _userTranscriptId = null;
     _manualStop = true;
     expanded = false;
     _voiceModeActive = false;

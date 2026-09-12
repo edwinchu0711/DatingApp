@@ -1350,6 +1350,7 @@ class AyueV3ApiService {
       '/api/calendar/events/${Uri.encodeComponent(event.eventId)}/reschedule',
       <String, dynamic>{
         'user_id': userId,
+        'expected_revision': event.revision,
         'date': date,
         'start_time': startTime,
         'end_time': endTime,

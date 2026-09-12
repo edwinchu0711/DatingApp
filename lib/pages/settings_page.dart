@@ -37,6 +37,7 @@ import 'blocked_users_page.dart';
 import 'login_page.dart';
 import 'match_test_page.dart';
 import 'voice_assistant_settings_page.dart';
+import '../services/app_voice/app_voice_platform.dart';
 
 const List<String> _taiwanCities = [
   '台北市',
@@ -1046,16 +1047,17 @@ class _SettingsPageState extends State<SettingsPage> {
                     ).withValues(alpha: 0.36),
                   ),
           ),
-          _settingTile(
-            icon: Icons.record_voice_over_outlined,
-            title: '阿月語音助理',
-            subtitle: '喊醒詞、功能權限、聲音與語言',
-            trailing: Icon(
-              Icons.chevron_right_rounded,
-              color: DreamyColors.textSubColor(context),
+          if (appVoicePlatformSupported())
+            _settingTile(
+              icon: Icons.record_voice_over_outlined,
+              title: '阿月語音助理',
+              subtitle: '喊醒詞、功能權限、聲音與語言',
+              trailing: Icon(
+                Icons.chevron_right_rounded,
+                color: DreamyColors.textSubColor(context),
+              ),
+              onTap: _openVoiceAssistantSettings,
             ),
-            onTap: _openVoiceAssistantSettings,
-          ),
           _settingTile(
             icon: Icons.smart_toy_outlined,
             title: 'AI 戀愛顧問',
@@ -2299,25 +2301,27 @@ class DriftSettingsPage extends StatelessWidget {
                   ),
           ),
           _driftDivider(context),
-          _driftTile(
-            context,
-            icon: Icons.record_voice_over_outlined,
-            title: '阿月語音助理',
-            subtitle: '喊醒詞、功能權限、聲音與語言',
-            trailing: Icon(
-              Icons.chevron_right_rounded,
-              color: DreamyColors.brand(context),
-            ),
-            onTap: () => Navigator.push<void>(
+          if (appVoicePlatformSupported()) ...[
+            _driftTile(
               context,
-              AppPageRoute<void>(
-                builder: (_) => VoiceAssistantSettingsPage(
-                  proactiveCareEnabled: proactiveCareEnabled,
+              icon: Icons.record_voice_over_outlined,
+              title: '阿月語音助理',
+              subtitle: '喊醒詞、功能權限、聲音與語言',
+              trailing: Icon(
+                Icons.chevron_right_rounded,
+                color: DreamyColors.brand(context),
+              ),
+              onTap: () => Navigator.push<void>(
+                context,
+                AppPageRoute<void>(
+                  builder: (_) => VoiceAssistantSettingsPage(
+                    proactiveCareEnabled: proactiveCareEnabled,
+                  ),
                 ),
               ),
             ),
-          ),
-          _driftDivider(context),
+            _driftDivider(context),
+          ],
           _driftTile(
             context,
             icon: Icons.blur_on_outlined,
