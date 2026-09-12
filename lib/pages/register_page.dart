@@ -37,6 +37,18 @@ const List<String> _taiwanCities = [
   '連江縣',
 ];
 
+@visibleForTesting
+bool registrationVoiceQuickFillSupported({
+  bool? isWeb,
+  TargetPlatform? platform,
+}) {
+  if (isWeb ?? kIsWeb) return false;
+  return switch (platform ?? defaultTargetPlatform) {
+    TargetPlatform.windows || TargetPlatform.linux => false,
+    _ => true,
+  };
+}
+
 class RegisterPage extends StatefulWidget {
   final RegistrationVoiceClient? voiceClient;
 
@@ -910,9 +922,11 @@ class _RegisterPageState extends State<RegisterPage>
                       ],
                     ),
                   ),
-                  const SizedBox(height: 10),
-                  _buildVoiceAssistantCard(context),
-                  const SizedBox(height: 10),
+                  if (registrationVoiceQuickFillSupported()) ...[
+                    const SizedBox(height: 10),
+                    _buildVoiceAssistantCard(context),
+                    const SizedBox(height: 10),
+                  ],
                   AnimatedBuilder(
                     animation: _voicePulseAnimation,
                     builder: (context, child) {

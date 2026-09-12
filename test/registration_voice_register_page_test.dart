@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dating_app/pages/register_page.dart';
 import 'package:dating_app/services/registration_voice_service.dart';
 import 'package:dating_app/widgets/custom_widgets.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -74,6 +75,77 @@ Future<void> startVoice(WidgetTester tester) async {
 }
 
 void main() {
+  test('voice quick fill supports mobile and macOS only', () {
+    expect(
+      registrationVoiceQuickFillSupported(
+        isWeb: true,
+        platform: TargetPlatform.android,
+      ),
+      isFalse,
+    );
+    expect(
+      registrationVoiceQuickFillSupported(
+        isWeb: false,
+        platform: TargetPlatform.windows,
+      ),
+      isFalse,
+    );
+    expect(
+      registrationVoiceQuickFillSupported(
+        isWeb: false,
+        platform: TargetPlatform.linux,
+      ),
+      isFalse,
+    );
+    expect(
+      registrationVoiceQuickFillSupported(
+        isWeb: false,
+        platform: TargetPlatform.android,
+      ),
+      isTrue,
+    );
+    expect(
+      registrationVoiceQuickFillSupported(
+        isWeb: false,
+        platform: TargetPlatform.iOS,
+      ),
+      isTrue,
+    );
+    expect(
+      registrationVoiceQuickFillSupported(
+        isWeb: false,
+        platform: TargetPlatform.macOS,
+      ),
+      isTrue,
+    );
+  });
+
+  testWidgets('hides voice quick fill on desktop registration screens', (
+    tester,
+  ) async {
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    try {
+      for (final platform in [TargetPlatform.windows, TargetPlatform.linux]) {
+        debugDefaultTargetPlatformOverride = platform;
+        final voice = FakeRegistrationVoiceClient();
+        await tester.pumpWidget(
+          MaterialApp(home: RegisterPage(voiceClient: voice)),
+        );
+
+        expect(find.text('語音快速填寫'), findsNothing);
+        expect(
+          find.byKey(const Key('registration_voice_button')),
+          findsNothing,
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      }
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
   testWidgets('voice guidance fits a narrow registration screen', (
     tester,
   ) async {
