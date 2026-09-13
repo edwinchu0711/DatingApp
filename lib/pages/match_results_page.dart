@@ -50,7 +50,7 @@ class _MatchResultsPageState extends State<MatchResultsPage> {
     if (!mounted) return;
     if (user == null) {
       setState(() => _isLoading = false);
-      _showError('需要先登入，AI 才能幫你校準配對。');
+      _showError('需要先登入，阿月才能幫你校準配對。');
       return;
     }
     setState(() {

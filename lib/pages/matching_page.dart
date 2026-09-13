@@ -62,7 +62,7 @@ class _MatchingPageState extends State<MatchingPage>
 
   MatchingAnalysis _analysis = const MatchingAnalysis(
     currentContext: '',
-    personalitySummary: '和 AI 多聊一點，就會慢慢整理出你的個性線索',
+    personalitySummary: '和 阿月多聊一點，就會慢慢整理出你的個性線索',
     deepProfileSummary: '',
     optimizationItems: [],
     isBigFiveComplete: false,
@@ -501,7 +501,7 @@ class _MatchingPageState extends State<MatchingPage>
             padding: const EdgeInsets.fromLTRB(16, 24, 16, 108),
             children: [
               Text(
-                '今晚想讓 AI 更懂哪一部分的你？',
+                '今晚想讓 阿月更懂哪一部分的你？',
                 style: Theme.of(context).textTheme.headlineSmall,
               ),
               const SizedBox(height: 22),
@@ -544,7 +544,7 @@ class _MatchingPageState extends State<MatchingPage>
   }
 
   // 夜航圓月版面：移除「心動對頻」標題，上方內容置中，中央以大圓盤包住
-  // 阿月圖，圓緣下方貼「找阿月」標籤，再以「找阿月配對」按鈕進入 AI 聊天。
+  // 阿月圖，圓緣下方貼「找阿月」標籤，再以「找阿月配對」按鈕進入 阿月聊天。
   // 背景疊一層以圖為中心的動態雷達環，呼應「對頻」意象。
   Widget _buildDrift(BuildContext context) {
     final tokens = OtterTokens.of(context);
@@ -1249,7 +1249,7 @@ class _MatchingPageState extends State<MatchingPage>
       return DriftCard(
         radius: kDriftRadiusLg,
         padding: const EdgeInsets.all(20),
-        child: const Center(child: TypingIndicator(label: 'AI 正在調整推薦')),
+        child: const Center(child: TypingIndicator(label: '阿月正在調整推薦')),
       );
     }
     if (_analysis.optimizationItems.isEmpty) return const SizedBox.shrink();
@@ -1661,7 +1661,7 @@ class _MatchingPageState extends State<MatchingPage>
   Widget _buildOptimizationSection() {
     if (_isLoadingAnalysis) {
       return const GlassCard(
-        child: Center(child: TypingIndicator(label: 'AI 正在調整推薦')),
+        child: Center(child: TypingIndicator(label: '阿月正在調整推薦')),
       );
     }
 

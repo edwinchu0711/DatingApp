@@ -186,7 +186,7 @@ class _VoiceAssistantSettingsPageState
                     ),
                     _statusTile(
                       Icons.favorite_outline_rounded,
-                      'AI 主動關心',
+                      '阿月主動關心',
                       widget.proactiveCareEnabled ? '已開啟' : '已關閉',
                     ),
                     _statusTile(

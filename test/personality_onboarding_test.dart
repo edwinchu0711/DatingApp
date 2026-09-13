@@ -189,12 +189,12 @@ void main() {
       final api = profileApi((_) => response.future);
 
       await mountProfile(tester, ProfileAuth('thinking-to-typing'), api);
-      expect(find.text('AI 正在想怎麼更貼近你'), findsOneWidget);
+      expect(find.text('阿月正在想怎麼更貼近你'), findsOneWidget);
 
       response.complete(reply({'reply': customQuestion, 'is_complete': false}));
       await tester.pump();
 
-      expect(find.text('AI 正在想怎麼更貼近你'), findsNothing);
+      expect(find.text('阿月正在想怎麼更貼近你'), findsNothing);
       expect(find.byType(ChatComposerInput), findsOneWidget);
       await closeProfile(tester);
     },

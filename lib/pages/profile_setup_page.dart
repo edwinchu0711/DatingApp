@@ -145,7 +145,7 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                   ),
                   const SizedBox(height: 22),
                   Text(
-                    '先讓 AI 認識你',
+                    '先讓 阿月認識你',
                     style: Theme.of(context).textTheme.headlineSmall,
                   ),
                   const SizedBox(height: 8),

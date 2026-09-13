@@ -749,7 +749,7 @@ class MatchRevealCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                const VibeTag('AI 推薦', icon: Icons.auto_awesome, filled: true),
+                const VibeTag('阿月推薦', icon: Icons.auto_awesome, filled: true),
                 const Spacer(),
                 Icon(
                   Icons.auto_awesome,
@@ -782,7 +782,7 @@ class MatchRevealCard extends StatelessWidget {
             const SizedBox(height: 8),
             Text(
               candidate.recommendationReason.isEmpty
-                  ? 'AI 覺得你們可能會聊到忘記時間，從生活節奏到情緒回應都有很自然的接點。'
+                  ? '阿月覺得你們可能會聊到忘記時間，從生活節奏到情緒回應都有很自然的接點。'
                   : candidate.recommendationReason,
               style: TextStyle(
                 color: DreamyColors.textPrimaryColor(

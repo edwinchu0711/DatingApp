@@ -954,7 +954,7 @@ class _SettingsPageState extends State<SettingsPage> {
           _settingTile(
             icon: Icons.person_outline,
             title: '編輯個人資料',
-            subtitle: '讓 AI 看見更立體的你',
+            subtitle: '讓 阿月看見更立體的你',
             trailing: Icon(
               Icons.chevron_right,
               color: DreamyColors.textSubColor(context),
@@ -1030,7 +1030,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           _settingTile(
             icon: Icons.notifications_active_outlined,
-            title: 'AI 主動關心',
+            title: '阿月主動關心',
             subtitle: '偶爾接著聊你分享的近況',
             trailing: _isSavingCare
                 ? const SizedBox(
@@ -1060,7 +1060,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           _settingTile(
             icon: Icons.smart_toy_outlined,
-            title: 'AI 戀愛顧問',
+            title: '阿月戀愛顧問',
             subtitle: '保持開啟，讓推薦更有情緒脈絡',
             trailing: Switch(
               value: true,
@@ -1148,7 +1148,7 @@ class _SettingsPageState extends State<SettingsPage> {
           _settingTile(
             icon: Icons.info_outline,
             title: '關於 App',
-            subtitle: 'AI 深夜配對',
+            subtitle: '阿月深夜配對',
             onTap: () {},
           ),
         ],
@@ -2202,7 +2202,7 @@ class DriftSettingsPage extends StatelessWidget {
             context,
             icon: Icons.person_outline_rounded,
             title: '編輯個人資料',
-            subtitle: '讓 AI 看見更立體的你',
+            subtitle: '讓 阿月看見更立體的你',
             trailing: Icon(
               Icons.chevron_right_rounded,
               color: DreamyColors.brand(context),
@@ -2287,7 +2287,7 @@ class DriftSettingsPage extends StatelessWidget {
           _driftTile(
             context,
             icon: Icons.notifications_active_outlined,
-            title: 'AI 主動關心',
+            title: '阿月主動關心',
             subtitle: '偶爾接著聊你分享的近況',
             trailing: isSavingCare
                 ? SizedBox(
@@ -2407,7 +2407,7 @@ class DriftSettingsPage extends StatelessWidget {
             context,
             icon: Icons.info_outline_rounded,
             title: '關於 App',
-            subtitle: 'AI 深夜配對',
+            subtitle: '阿月深夜配對',
             trailing: Icon(
               Icons.chevron_right_rounded,
               color: DreamyColors.brand(context),

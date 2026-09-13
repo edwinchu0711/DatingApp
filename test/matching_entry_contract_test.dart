@@ -18,7 +18,7 @@ void main() {
     expect(chat, contains('const MatchChatPage()'));
   });
 
-  test('多 AI 房間會持續同步配對進度與持久化提案入口', () {
+  test('多 阿月房間會持續同步配對進度與持久化提案入口', () {
     final source = File('lib/pages/match_chat_page.dart').readAsStringSync();
     final initStart = source.indexOf('Future<void> _initializeAiRoom');
     final initEnd = source.indexOf('Future<void> _loadAiRooms', initStart);

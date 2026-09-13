@@ -70,7 +70,7 @@ bool isPublicAyueOnboardingRoom(String? roomId) {
 }
 
 class MatchChatPage extends StatefulWidget {
-  /// Optional AI room id for the multi-room surface. When null the page opens
+  /// Optional 阿月room id for the multi-room surface. When null the page opens
   /// the permanent legacy room (`和阿月聊聊`). Matchmaking and proactive care
   /// stay there; assessment state remains attached to whichever room started
   /// it. When set, the page renders the same UI for that conversation room.
@@ -300,7 +300,7 @@ class _MatchChatPageState extends State<MatchChatPage>
     if (!mounted) return;
     if (user == null) {
       setState(() => _isInitializing = false);
-      _showError('需要先登入，AI 才能陪你校準配對。');
+      _showError('需要先登入，阿月才能陪你校準配對。');
       widget.onInitialVoiceError?.call('需要先登入才能詢問配對阿月。');
       return;
     }
@@ -2206,7 +2206,7 @@ class _MatchChatPageState extends State<MatchChatPage>
     return AppPageRoute<T>(builder: (_) => page);
   }
 
-  // --- Multi-room AI surface: header dropdown ---
+  // --- Multi-room 阿月surface: header dropdown ---
 
   String get _currentHeaderTitle => (widget.aiRoomId == null)
       ? '和阿月聊聊'
@@ -2731,7 +2731,7 @@ class _MatchChatPageState extends State<MatchChatPage>
 
   String _softenAiCopy(String text) {
     return text
-        .replaceAll('推薦理由', 'AI 覺得你們很適合聊聊')
+        .replaceAll('推薦理由', '阿月覺得你們很適合聊聊')
         .replaceAll('重新配對', '重新調整推薦')
         .replaceAll('問卷', '聊天')
         .trim();
@@ -2897,7 +2897,7 @@ class _MatchChatPageState extends State<MatchChatPage>
               _buildPublicStateBar(),
             Expanded(
               child: _isInitializing
-                  ? const Center(child: TypingIndicator(label: 'AI 正在抵達聊天室'))
+                  ? const Center(child: TypingIndicator(label: '阿月正在抵達聊天室'))
                   : ListView.builder(
                       controller: _scrollController,
                       reverse: true,

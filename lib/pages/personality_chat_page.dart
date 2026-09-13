@@ -118,7 +118,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
     if (!mounted) return;
     if (user == null) {
       setState(() => _isLoading = false);
-      _showError('需要先登入，AI 才能幫你建立個性分析。');
+      _showError('需要先登入，阿月才能幫你建立個性分析。');
       return;
     }
     _userId = user.$id;
@@ -431,13 +431,13 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
             ),
           ),
           content: const Text(
-            'AI 已經抓到你的基本偏好。你可以繼續聊深一點，或先回到配對頁看看。',
+            '阿月已經抓到你的基本偏好。你可以繼續聊深一點，或先回到配對頁看看。',
             style: TextStyle(fontSize: AppFontSize.medium, height: 1.4),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, 'deep_profile'),
-              child: const Text('繼續讓 AI 更懂我'),
+              child: const Text('繼續讓 阿月更懂我'),
             ),
             ElevatedButton(
               onPressed: () => Navigator.pop(dialogContext, 'main'),
@@ -512,15 +512,12 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
     if (text.contains('感覺你是一位很懂得品味生活細節的人')) {
       return '我感覺你不是那種隨便被打動的人。那種讓你突然覺得「欸，生活其實還蠻值得」的瞬間，通常會是什麼？';
     }
-    return text
-        .replaceAll('問卷', '聊天')
-        .replaceAll('推薦理由', 'AI 覺得你們很適合聊聊')
-        .trim();
+    return text.replaceAll('問卷', '聊天').replaceAll('推薦理由', '阿月覺得你們很適合聊聊').trim();
   }
 
   @override
   Widget build(BuildContext context) {
-    final title = _chatState == 'deep_profile' ? '深夜 AI 對話' : '讓阿月更懂你';
+    final title = _chatState == 'deep_profile' ? '深夜 阿月對話' : '讓阿月更懂你';
     final topPadding = MediaQuery.of(context).padding.top;
     final totalHeaderHeight = topPadding + 60.0;
     final isDrift = DreamyColors.isEtherealDrift(context);
@@ -632,7 +629,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
                       vertical: 10,
                     ),
                     child: Text(
-                      '完成這段對話後，AI 會開始替你調整推薦。',
+                      '完成這段對話後，阿月會開始替你調整推薦。',
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
@@ -640,7 +637,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
                 ),
               Expanded(
                 child: _isLoading
-                    ? const Center(child: TypingIndicator(label: 'AI 正在讀取你的資料'))
+                    ? const Center(child: TypingIndicator(label: '阿月正在讀取你的資料'))
                     : _messages.isEmpty && !_isSending && roomActionsEnabled
                     ? Center(
                         child: TextButton.icon(
@@ -967,7 +964,7 @@ class _ThinkingBubble extends StatelessWidget {
             child: GlassCard(
               padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
               radius: 18,
-              child: TypingIndicator(label: 'AI 正在想怎麼更貼近你'),
+              child: TypingIndicator(label: '阿月正在想怎麼更貼近你'),
             ),
           ),
         ],
