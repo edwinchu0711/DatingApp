@@ -1,4 +1,5 @@
 import 'app_session.dart';
+import 'appwrite_jwt_provider.dart';
 import 'device_location_service.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -876,14 +877,46 @@ class AyueV3ApiService {
 
   final String baseUrl;
   final http.Client _client;
+  final Future<String?> Function() _agentJwtProvider;
 
-  AyueV3ApiService({String? baseUrl, http.Client? client})
-    : baseUrl = (baseUrl ?? _defaultBaseUrl).replaceFirst(RegExp(r'/$'), ''),
-      _client = client ?? SessionHttpClient();
+  AyueV3ApiService({
+    String? baseUrl,
+    http.Client? client,
+    Future<String?> Function()? agentJwtProvider,
+  }) : baseUrl = (baseUrl ?? _defaultBaseUrl).replaceFirst(RegExp(r'/$'), ''),
+       _client = client ?? SessionHttpClient(),
+       _agentJwtProvider =
+           agentJwtProvider ?? AppwriteJwtProvider.instance.getJwt;
 
   static String get _defaultBaseUrl => configuredBaseUrl.isNotEmpty
       ? configuredBaseUrl
       : 'https://service.misproject.us.ci';
+
+  Future<void> _attachAgentAuthorization(
+    http.Request request,
+    String userId,
+  ) async {
+    final uri = request.url;
+    if (uri.scheme != 'https' ||
+        uri.host != 'service.misproject.us.ci' ||
+        (uri.hasPort && uri.port != 443) ||
+        uri.userInfo.isNotEmpty) {
+      return;
+    }
+    if (AppSession.instance.mode != SessionMode.online ||
+        AppSession.instance.userId != userId) {
+      return;
+    }
+    try {
+      final jwt = await _agentJwtProvider().timeout(const Duration(seconds: 5));
+      if (jwt?.trim().isNotEmpty == true) {
+        request.headers['Authorization'] = 'Bearer ${jwt!.trim()}';
+      }
+    } catch (_) {
+      // Existing chat remains available; only external Calendar data is
+      // withheld when the owner proof cannot be produced.
+    }
+  }
 
   Future<Map<String, dynamic>> getHealth() => _get('/api/health');
 
@@ -1120,6 +1153,7 @@ class AyueV3ApiService {
             if (deviceLocation != null)
               'device_location': deviceLocation.toRequestJson(),
           });
+    await _attachAgentAuthorization(request, userId);
     final response = await _client
         .send(request)
         .timeout(const Duration(seconds: 15));
@@ -1164,6 +1198,7 @@ class AyueV3ApiService {
             if (choiceId?.isNotEmpty == true) 'choice_id': choiceId,
             if (choiceAction?.isNotEmpty == true) 'choice_action': choiceAction,
           });
+    await _attachAgentAuthorization(request, userId);
     final response = await _client
         .send(request)
         .timeout(const Duration(seconds: 15));

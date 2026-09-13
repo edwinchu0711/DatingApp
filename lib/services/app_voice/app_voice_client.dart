@@ -3,14 +3,13 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:appwrite/appwrite.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/status.dart' as ws_status;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'app_voice_models.dart';
-import '../appwrite_config.dart';
+import '../appwrite_jwt_provider.dart';
 
 abstract interface class AppVoiceClient {
   Stream<AppVoiceEvent> get events;
@@ -72,12 +71,7 @@ class AppVoiceSocketClient implements AppVoiceClient {
     Future<String> Function()? jwtProvider,
   }) : _http = httpClient ?? http.Client(),
        _ownsHttp = httpClient == null,
-       _jwtProvider = jwtProvider ?? _createAppwriteJwt;
-
-  static Future<String> _createAppwriteJwt() async {
-    final token = await Account(AppwriteConfig.getClient()).createJWT();
-    return token.jwt;
-  }
+       _jwtProvider = jwtProvider ?? AppwriteJwtProvider.instance.getJwt;
 
   @override
   Stream<AppVoiceEvent> get events => _events.stream;

@@ -6,6 +6,8 @@ import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_scope.dart';
 import '../services/calendar_cache.dart';
 import '../services/cache/app_cache.dart';
+import '../services/google_calendar_api_service.dart';
+import '../services/google_calendar_connection_controller.dart';
 import 'package:flutter/material.dart';
 
 import '../services/ayue_v3_api_service.dart';
@@ -26,13 +28,33 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     implements AppVoicePageScope {
   late final AyueV3ApiService _service = widget.api ?? AyueV3ApiService();
   List<AyueCalendarEvent> _events = const [];
+  List<AyueCalendarEvent> _googleEvents = const [];
   bool _loading = true;
   bool _saving = false;
   bool _mediatorAccess = true;
   bool _refreshing = false;
   bool _synced = false;
   bool _wasReadOnly = false;
+  DateTime? _googleCachedAt;
   bool get _canEdit => _synced && !AppSession.instance.readOnly && !_saving;
+  late final GoogleCalendarConnectionController _googleCalendar =
+      GoogleCalendarConnectionController.instance;
+
+  List<AyueCalendarEvent> get _displayEvents {
+    final merged = <AyueCalendarEvent>[..._events, ..._googleEvents];
+    merged.sort((left, right) {
+      final leftStart = left.startAt;
+      final rightStart = right.startAt;
+      if (leftStart == null && rightStart == null) {
+        return left.eventId.compareTo(right.eventId);
+      }
+      if (leftStart == null) return 1;
+      if (rightStart == null) return -1;
+      final byStart = leftStart.compareTo(rightStart);
+      return byStart != 0 ? byStart : left.eventId.compareTo(right.eventId);
+    });
+    return merged;
+  }
 
   @override
   AppVoicePageContext get voiceContext =>
@@ -45,13 +67,24 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     _wasReadOnly = AppSession.instance.readOnly;
     AppSession.instance.addListener(_sessionChanged);
     AppSession.instance.calendarRevision.addListener(_calendarChanged);
+    _googleCalendar.addListener(_googleCalendarChanged);
     _restoreAndLoad();
+  }
+
+  void _googleCalendarChanged() {
+    if (mounted) setState(() {});
   }
 
   void _sessionChanged() {
     if (!mounted) return;
     final readOnly = AppSession.instance.readOnly;
-    if (readOnly) _synced = false;
+    if (readOnly) {
+      _synced = false;
+    }
+    if (AppSession.instance.userId != widget.userId) {
+      _googleEvents = const [];
+      _googleCachedAt = null;
+    }
     final reconnect = _wasReadOnly && !readOnly;
     _wasReadOnly = readOnly;
     setState(() {});
@@ -67,6 +100,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     AppVoiceScopeRegistry.instance.unregister(this);
     AppSession.instance.removeListener(_sessionChanged);
     AppSession.instance.calendarRevision.removeListener(_calendarChanged);
+    _googleCalendar.removeListener(_googleCalendarChanged);
     if (widget.api == null) _service.dispose();
     super.dispose();
   }
@@ -87,6 +121,16 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
               (e) => AyueCalendarEvent.fromJson(Map<String, dynamic>.from(e)),
             )
             .toList();
+        _googleEvents = (saved['google_events'] as List? ?? [])
+            .whereType<Map>()
+            .map(
+              (e) => AyueCalendarEvent.fromJson(Map<String, dynamic>.from(e)),
+            )
+            .where((event) => event.sourceType == 'google')
+            .toList();
+        _googleCachedAt = DateTime.tryParse(
+          saved['google_saved_at']?.toString() ?? '',
+        )?.toUtc();
         _mediatorAccess = saved['mediator_access'] != false;
         _loading = false;
       });
@@ -98,63 +142,106 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     await _load();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool forceGoogle = false}) async {
     if (_refreshing || AppSession.instance.readOnly) return;
     _refreshing = true;
     final ticket = AppCache.instance.generation(widget.userId);
     final now = DateTime.now();
     try {
-      final results = await Future.wait<dynamic>([
-        _service.getCalendarEvents(
-          userId: widget.userId,
-          from: now.subtract(const Duration(days: 1)),
-          to: now.add(const Duration(days: 90)),
-        ),
-        _service.getMediatorCalendarAccess(widget.userId),
-      ]);
-      if (!mounted || !AppCache.instance.isCurrent(widget.userId, ticket)) {
-        return;
+      try {
+        final results = await Future.wait<dynamic>([
+          _service.getCalendarEvents(
+            userId: widget.userId,
+            from: now.subtract(const Duration(days: 1)),
+            to: now.add(const Duration(days: 90)),
+          ),
+          _service.getMediatorCalendarAccess(widget.userId),
+        ]);
+        if (!mounted || !AppCache.instance.isCurrent(widget.userId, ticket)) {
+          return;
+        }
+        setState(() {
+          _synced = true;
+          _events = results[0] as List<AyueCalendarEvent>;
+          _mediatorAccess = results[1] as bool;
+        });
+        await _saveCalendarCache(ticket);
+      } catch (error) {
+        if (mounted) _showError(error.toString());
       }
-      setState(() {
-        _synced = true;
-        _events = results[0] as List<AyueCalendarEvent>;
-        _mediatorAccess = results[1] as bool;
-      });
-      await CalendarCache().save(
-        widget.userId,
-        _events,
-        _mediatorAccess,
-        ticket,
-      );
-    } catch (error) {
-      if (mounted) _showError(error.toString());
+      await _loadGoogleEvents(force: forceGoogle, ticket: ticket);
     } finally {
       _refreshing = false;
       if (mounted) setState(() => _loading = false);
     }
   }
 
-  Future<void> _toggleMediatorAccess(bool enabled) async {
-    if (!_canEdit) return;
-    final previous = _mediatorAccess;
-    setState(() => _mediatorAccess = enabled);
+  Future<void> _saveCalendarCache(int ticket) {
+    return CalendarCache().save(
+      widget.userId,
+      _events,
+      _mediatorAccess,
+      ticket,
+      googleEvents: _googleEvents,
+      googleSavedAt: _googleCachedAt,
+    );
+  }
+
+  bool _googleCacheIsFresh(DateTime now) {
+    final savedAt = _googleCachedAt;
+    if (savedAt == null) return false;
+    final age = now.toUtc().difference(savedAt.toUtc());
+    return !age.isNegative && age <= CalendarCache.googleFreshness;
+  }
+
+  Future<void> _loadGoogleEvents({bool force = false, int? ticket}) async {
+    if (AppSession.instance.readOnly) {
+      return;
+    }
+    final now = DateTime.now();
+    final cacheTicket = ticket ?? AppCache.instance.generation(widget.userId);
     try {
-      final saved = await _service.updateMediatorCalendarAccess(
-        userId: widget.userId,
-        enabled: enabled,
-      );
-      if (!mounted) return;
-      setState(() => _mediatorAccess = saved);
-      await CalendarCache().save(
+      await _googleCalendar.ensureLoaded(widget.userId, force: force);
+      if (!_googleCalendar.connected) {
+        if (_googleCalendar.errorMessage != null) return;
+        if (mounted && (_googleEvents.isNotEmpty || _googleCachedAt != null)) {
+          setState(() {
+            _googleEvents = const [];
+            _googleCachedAt = null;
+          });
+          await _saveCalendarCache(cacheTicket);
+        }
+        return;
+      }
+      if (!force && _googleCacheIsFresh(now)) return;
+      final events = await _googleCalendar.fetchEvents(
         widget.userId,
-        _events,
-        _mediatorAccess,
-        AppCache.instance.generation(widget.userId),
+        from: now.subtract(const Duration(days: 1)),
+        to: now.add(const Duration(days: 90)),
       );
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _mediatorAccess = previous);
-      _showError(error.toString());
+      if (!mounted || AppSession.instance.userId != widget.userId) {
+        return;
+      }
+      if (AppSession.instance.readOnly) {
+        return;
+      }
+      if (!_googleCalendar.connected) {
+        if (_googleEvents.isNotEmpty || _googleCachedAt != null) {
+          setState(() {
+            _googleEvents = const [];
+            _googleCachedAt = null;
+          });
+          await _saveCalendarCache(cacheTicket);
+        }
+        return;
+      }
+      setState(() {
+        _googleEvents = events;
+        _googleCachedAt = DateTime.now().toUtc();
+      });
+      await _saveCalendarCache(cacheTicket);
+    } on GoogleCalendarApiException {
+      // Keep the last successful user-scoped snapshot on transient failures.
     }
   }
 
@@ -279,6 +366,13 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
 
   @override
   Widget build(BuildContext context) {
+    final displayEvents = _displayEvents;
+    final googleStatus = switch (_googleCalendar.status.state) {
+      GoogleCalendarConnectionState.connected => '已連接',
+      GoogleCalendarConnectionState.reauthRequired => '需重新連接',
+      _ => _googleCachedAt == null ? '未連接' : '已快取',
+    };
+    final accessStatus = _mediatorAccess ? '已允許' : '未允許';
     return AppVoiceSurface(
       ownerId: widget.userId,
       scope: 'calendar',
@@ -291,7 +385,9 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
         'ui.target.select',
       ],
       targets: [
-        for (final event in _events)
+        for (final event in _events.where(
+          (event) => event.sourceType != 'google',
+        ))
           AppVoiceTarget(
             key: event.eventId,
             kind: 'calendar_event',
@@ -327,7 +423,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
           title: const Text('阿月行事曆'),
           actions: [
             IconButton(
-              onPressed: _loading ? null : _load,
+              onPressed: _loading ? null : () => _load(forceGoogle: true),
               icon: const Icon(Icons.refresh),
             ),
           ],
@@ -344,39 +440,38 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
           physics: const ClampingScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
           children: [
-            GlassCard(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-              radius: 14,
-              child: SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                visualDensity: VisualDensity.compact,
-                title: Text(
-                  '允許阿月查看行事曆',
-                  style: TextStyle(
-                    fontSize: AppFontSize.medium,
-                    fontWeight: FontWeight.w600,
-                    color: DreamyColors.textPrimaryColor(context),
-                  ),
+            Semantics(
+              label: 'Google 日曆$googleStatus，阿月讀取$accessStatus',
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(2, 0, 2, 10),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.info_outline_rounded,
+                      size: 13,
+                      color: DreamyColors.textSubColor(context),
+                    ),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        'Google 日曆：$googleStatus  ·  阿月讀取：$accessStatus',
+                        key: const Key('calendar_access_status_line'),
+                        style: TextStyle(
+                          color: DreamyColors.textSubColor(context),
+                          fontSize: AppFontSize.small,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                subtitle: Text(
-                  '只由後端依權限提供必要的忙碌狀態。',
-                  style: TextStyle(
-                    fontSize: AppFontSize.small,
-                    color: DreamyColors.textSubColor(context),
-                  ),
-                ),
-                value: _mediatorAccess,
-                onChanged: _canEdit ? _toggleMediatorAccess : null,
               ),
             ),
-            const SizedBox(height: 12),
             if (_loading)
               const Padding(
                 padding: EdgeInsets.all(32),
                 child: Center(child: CircularProgressIndicator()),
               )
-            else if (_events.isEmpty)
+            else if (displayEvents.isEmpty)
               GlassCard(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
@@ -405,39 +500,47 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
                 ),
               )
             else
-              ..._events.map(
-                (event) => Padding(
+              ...displayEvents.map((event) {
+                final isGoogle = event.sourceType == 'google';
+                final card = _CalendarEventCard(
+                  event: event,
+                  showReschedule:
+                      !isGoogle &&
+                      event.sourceType == 'date' &&
+                      event.status == 'confirmed',
+                  onReschedule:
+                      !isGoogle &&
+                          _canEdit &&
+                          event.sourceType == 'date' &&
+                          event.status == 'confirmed'
+                      ? () => _rescheduleEvent(event)
+                      : null,
+                  showWithdraw:
+                      !isGoogle &&
+                      event.sourceType == 'date' &&
+                      event.status == 'pending_reconfirmation',
+                  onWithdraw:
+                      !isGoogle &&
+                          _canEdit &&
+                          event.sourceType == 'date' &&
+                          event.status == 'pending_reconfirmation'
+                      ? () => _withdrawReschedule(event)
+                      : null,
+                  showCancel: !isGoogle && event.status != 'cancelled',
+                  onCancel: isGoogle || !_canEdit || event.status == 'cancelled'
+                      ? null
+                      : () => _cancelEvent(event),
+                );
+                return Padding(
                   padding: const EdgeInsets.only(bottom: 10),
-                  child: AppVoiceTargetMarker(
-                    targetKey: event.eventId,
-                    child: _CalendarEventCard(
-                      event: event,
-                      showReschedule:
-                          event.sourceType == 'date' &&
-                          event.status == 'confirmed',
-                      onReschedule:
-                          _canEdit &&
-                              event.sourceType == 'date' &&
-                              event.status == 'confirmed'
-                          ? () => _rescheduleEvent(event)
-                          : null,
-                      showWithdraw:
-                          event.sourceType == 'date' &&
-                          event.status == 'pending_reconfirmation',
-                      onWithdraw:
-                          _canEdit &&
-                              event.sourceType == 'date' &&
-                              event.status == 'pending_reconfirmation'
-                          ? () => _withdrawReschedule(event)
-                          : null,
-                      showCancel: event.status != 'cancelled',
-                      onCancel: !_canEdit || event.status == 'cancelled'
-                          ? null
-                          : () => _cancelEvent(event),
-                    ),
-                  ),
-                ),
-              ),
+                  child: isGoogle
+                      ? card
+                      : AppVoiceTargetMarker(
+                          targetKey: event.eventId,
+                          child: card,
+                        ),
+                );
+              }),
             const SizedBox(height: 80),
           ],
         ),
@@ -470,6 +573,7 @@ class _CalendarEventCard extends StatelessWidget {
     final start = event.startAt?.toLocal();
     final end = event.endAt?.toLocal();
     final isDate = event.sourceType == 'date';
+    final isGoogle = event.sourceType == 'google';
     final isLight = DreamyColors.isLight(context);
 
     return GlassCard(
@@ -496,25 +600,31 @@ class _CalendarEventCard extends StatelessWidget {
                   vertical: 2.5,
                 ),
                 decoration: BoxDecoration(
-                  color: isDate
+                  color: isGoogle
+                      ? const Color(0xFF4285F4).withValues(alpha: 0.12)
+                      : isDate
                       ? DreamyColors.brand(context).withValues(alpha: 0.15)
                       : DreamyColors.textSubColor(
                           context,
                         ).withValues(alpha: 0.10),
                   borderRadius: BorderRadius.circular(6),
                   border: Border.all(
-                    color: isDate
+                    color: isGoogle
+                        ? const Color(0xFF4285F4).withValues(alpha: 0.38)
+                        : isDate
                         ? DreamyColors.brand(context).withValues(alpha: 0.35)
                         : DreamyColors.border(context),
                     width: 0.8,
                   ),
                 ),
                 child: Text(
-                  isDate ? '共同約會' : '個人行程',
+                  isGoogle ? 'Google' : (isDate ? '共同約會' : '個人行程'),
                   style: TextStyle(
                     fontSize: AppFontSize.small,
                     fontWeight: FontWeight.w600,
-                    color: isDate
+                    color: isGoogle
+                        ? const Color(0xFF2F6FC1)
+                        : isDate
                         ? (isLight
                               ? const Color(0xFF8A5800)
                               : DreamyColors.brand(context))

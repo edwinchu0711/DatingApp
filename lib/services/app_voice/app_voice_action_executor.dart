@@ -22,6 +22,8 @@ import '../auth_service.dart';
 import '../ayue_v3_api_service.dart';
 import '../chat_service.dart';
 import '../device_location_service.dart';
+import '../google_calendar_api_service.dart';
+import '../google_calendar_connection_controller.dart';
 import '../matchmaking_api_service.dart';
 import '../push_notification_service.dart';
 import 'app_voice_models.dart';
@@ -1509,15 +1511,42 @@ class AppVoiceActionExecutor {
       (from, to, rangeLabel) = _calendarRange(requestedRange, today);
     }
     try {
-      final events = await _ayueV3.getCalendarEvents(
+      final ayueAccess = await _ayueV3.getMediatorCalendarAccess(userId);
+      if (!ayueAccess) {
+        return const AppVoiceActionResult.failure(
+          '阿月的行事曆讀取權限尚未開啟，請到「行事曆設定」開啟。',
+          errorCode: 'permission_denied',
+        );
+      }
+      final internalEvents = await _ayueV3.getCalendarEvents(
         userId: userId,
         from: from,
         // The calendar API treats `to` as inclusive while this executor uses
         // an exclusive upper bound for filtering.
         to: to.subtract(const Duration(days: 1)),
       );
+      final events = <AyueCalendarEvent>[...internalEvents];
+      final google = GoogleCalendarConnectionController.instance;
+      await google.ensureLoaded(userId);
+      if (google.connected) {
+        final inclusiveEnd = to.subtract(const Duration(days: 1));
+        var cursor = from;
+        while (!cursor.isAfter(inclusiveEnd)) {
+          final candidateEnd = cursor.add(const Duration(days: 91));
+          final chunkEnd = candidateEnd.isAfter(inclusiveEnd)
+              ? inclusiveEnd
+              : candidateEnd;
+          events.addAll(
+            await google.fetchEvents(userId, from: cursor, to: chunkEnd),
+          );
+          cursor = chunkEnd.add(const Duration(days: 1));
+        }
+      }
+      final uniqueEvents = <String, AyueCalendarEvent>{
+        for (final event in events) event.eventId: event,
+      }.values;
       final visible =
-          events.where((event) {
+          uniqueEvents.where((event) {
               final start = event.startAt?.toLocal();
               return event.status != 'cancelled' &&
                   start != null &&
@@ -1546,6 +1575,8 @@ class AppVoiceActionExecutor {
           ],
         },
       );
+    } on GoogleCalendarApiException catch (error) {
+      return AppVoiceActionResult.failure('Google 日曆目前無法讀取：$error');
     } on AyueV3ApiException catch (error) {
       return AppVoiceActionResult.failure('行事曆目前無法讀取：$error');
     }

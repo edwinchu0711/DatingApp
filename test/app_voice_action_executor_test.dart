@@ -14,6 +14,8 @@ import 'package:dating_app/services/ayue_v3_api_service.dart';
 import 'package:dating_app/services/chat_service.dart';
 import 'package:dating_app/services/matchmaking_api_service.dart';
 import 'package:dating_app/services/push_notification_service.dart';
+import 'package:dating_app/services/google_calendar_api_service.dart';
+import 'package:dating_app/services/google_calendar_connection_controller.dart';
 import 'package:dating_app/pages/main_page.dart';
 import 'package:dating_app/pages/match_chat_page.dart';
 import 'package:dating_app/pages/match_hub_page.dart';
@@ -23,6 +25,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/fake_google_calendar_gateway.dart';
 
 class _ExecutorAuth implements AuthService {
   final models.User owner = models.User.fromMap(<String, dynamic>{
@@ -150,7 +154,16 @@ http.Response _finalAyueReply(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  setUp(() => SharedPreferences.setMockInitialValues(<String, Object>{}));
+  setUp(() {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    GoogleCalendarConnectionController.instanceForTesting =
+        GoogleCalendarConnectionController(
+          gateway: FakeGoogleCalendarGateway(),
+        );
+  });
+  tearDown(() {
+    GoogleCalendarConnectionController.instanceForTesting = null;
+  });
 
   test(
     'leaving a voice page releases its pending action immediately',
@@ -1048,6 +1061,9 @@ void main() {
       AppSession.instance.user = <String, dynamic>{r'$id': 'voice-owner'};
       addTearDown(() => AppSession.instance.user = previousUser);
       final client = MockClient((request) async {
+        if (request.url.path == '/api/calendar/settings') {
+          return http.Response('{"mediator_calendar_access":true}', 200);
+        }
         expect(request.url.path, '/api/calendar/events');
         return http.Response(
           jsonEncode(<String, dynamic>{
@@ -1092,12 +1108,105 @@ void main() {
     },
   );
 
+  test(
+    'calendar query includes connected Google events as read-only data',
+    () async {
+      final previousUser = AppSession.instance.user;
+      final previousMode = AppSession.instance.mode;
+      AppSession.instance.user = <String, dynamic>{r'$id': 'voice-owner'};
+      AppSession.instance.mode = SessionMode.online;
+      addTearDown(() {
+        AppSession.instance.user = previousUser;
+        AppSession.instance.mode = previousMode;
+      });
+      final googleEvent = AyueCalendarEvent.fromJson(<String, dynamic>{
+        'event_id': 'google-event',
+        'source_type': 'google',
+        'status': 'confirmed',
+        'title': 'Google 晚餐',
+        'start_at': '2026-09-12T18:00:00+08:00',
+        'end_at': '2026-09-12T19:00:00+08:00',
+        'timezone': 'Asia/Taipei',
+        'location': '台北 101',
+        'notes': '',
+        'revision': 0,
+      });
+      GoogleCalendarConnectionController.instanceForTesting =
+          GoogleCalendarConnectionController(
+            gateway: FakeGoogleCalendarGateway(
+              status: const GoogleCalendarConnectionStatus(
+                state: GoogleCalendarConnectionState.connected,
+                connected: true,
+              ),
+              events: <AyueCalendarEvent>[googleEvent],
+            ),
+          );
+      final client = MockClient((request) async {
+        if (request.url.path == '/api/calendar/settings') {
+          return http.Response('{"mediator_calendar_access":true}', 200);
+        }
+        return http.Response('{"events":[]}', 200);
+      });
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _FailingAuth(),
+        ayueV3: AyueV3ApiService(client: client),
+        preferences: preferences,
+        now: () => DateTime(2026, 9, 11, 9),
+      );
+
+      final result = await executor.execute(
+        _action('calendar.query', <String, dynamic>{'range': 'weekend'}),
+      );
+
+      expect(result.success, isTrue, reason: result.message);
+      expect(result.message, contains('Google 晚餐'));
+      expect(result.message, contains('台北 101'));
+    },
+  );
+
+  test('calendar query respects the shared Ayue calendar permission', () async {
+    final previousUser = AppSession.instance.user;
+    AppSession.instance.user = <String, dynamic>{r'$id': 'voice-owner'};
+    addTearDown(() => AppSession.instance.user = previousUser);
+    var eventReads = 0;
+    final client = MockClient((request) async {
+      if (request.url.path == '/api/calendar/settings') {
+        return http.Response('{"mediator_calendar_access":false}', 200);
+      }
+      eventReads++;
+      return http.Response('{"events":[]}', 200);
+    });
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    final executor = AppVoiceActionExecutor(
+      GlobalKey<NavigatorState>(),
+      auth: _FailingAuth(),
+      ayueV3: AyueV3ApiService(client: client),
+      preferences: preferences,
+    );
+
+    final result = await executor.execute(
+      _action('calendar.query', <String, dynamic>{'range': 'today'}),
+    );
+
+    expect(result.success, isFalse);
+    expect(result.errorCode, 'permission_denied');
+    expect(result.message, contains('行事曆設定'));
+    expect(eventReads, 0);
+  });
+
   test('calendar query supports an explicit past or future interval', () async {
     final previousUser = AppSession.instance.user;
     AppSession.instance.user = <String, dynamic>{r'$id': 'voice-owner'};
     addTearDown(() => AppSession.instance.user = previousUser);
     Uri? requestedUri;
     final client = MockClient((request) async {
+      if (request.url.path == '/api/calendar/settings') {
+        return http.Response('{"mediator_calendar_access":true}', 200);
+      }
       requestedUri = request.url;
       return http.Response(
         jsonEncode(<String, dynamic>{

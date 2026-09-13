@@ -34,6 +34,7 @@ import '../widgets/profile_post_grid.dart';
 import 'create_post_page.dart';
 import 'ayue_memory_page.dart';
 import 'blocked_users_page.dart';
+import 'calendar_settings_page.dart';
 import 'login_page.dart';
 import 'match_test_page.dart';
 import 'voice_assistant_settings_page.dart';
@@ -984,6 +985,23 @@ class _SettingsPageState extends State<SettingsPage> {
                     context,
                     AppPageRoute(
                       builder: (_) => AyueMemoryPage(userId: _userId!),
+                    ),
+                  ),
+          ),
+          _settingTile(
+            icon: Icons.calendar_month_outlined,
+            title: '行事曆設定',
+            subtitle: '阿月讀取權限與 Google 日曆',
+            trailing: Icon(
+              Icons.chevron_right,
+              color: DreamyColors.textSubColor(context),
+            ),
+            onTap: _userId == null
+                ? null
+                : () => Navigator.push<void>(
+                    context,
+                    AppPageRoute(
+                      builder: (_) => CalendarSettingsPage(userId: _userId!),
                     ),
                   ),
           ),
@@ -2234,6 +2252,25 @@ class DriftSettingsPage extends StatelessWidget {
                     context,
                     AppPageRoute(
                       builder: (_) => AyueMemoryPage(userId: userId!),
+                    ),
+                  ),
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.calendar_month_outlined,
+            title: '行事曆設定',
+            subtitle: '阿月讀取權限與 Google 日曆',
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              color: DreamyColors.brand(context),
+            ),
+            onTap: userId == null
+                ? null
+                : () => Navigator.push<void>(
+                    context,
+                    AppPageRoute(
+                      builder: (_) => CalendarSettingsPage(userId: userId!),
                     ),
                   ),
           ),

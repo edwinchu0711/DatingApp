@@ -3,7 +3,7 @@
 
 #define MyAppName "DatingApp"
 #ifndef MyAppVersion
-#define MyAppVersion "1.0.0+9"
+#define MyAppVersion "1.0.0+10"
 #endif
 #define MyAppPublisher "MIS Project"
 #define MyAppExeName "dating_app.exe"

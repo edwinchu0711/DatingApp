@@ -2,16 +2,24 @@ import 'ayue_v3_api_service.dart';
 import 'cache/app_cache.dart';
 
 class CalendarCache {
+  static const googleFreshness = Duration(minutes: 15);
+
   Future<Map<String, dynamic>?> load(String user) =>
       AppCache.instance.load(user, 'calendar', '90-days');
+
   Future<void> save(
     String user,
     List<AyueCalendarEvent> events,
     bool access,
-    int ticket,
-  ) => AppCache.instance.save(user, 'calendar', '90-days', {
-    'version': 2,
+    int ticket, {
+    List<AyueCalendarEvent> googleEvents = const <AyueCalendarEvent>[],
+    DateTime? googleSavedAt,
+  }) => AppCache.instance.save(user, 'calendar', '90-days', {
+    'version': 3,
     'events': events.map(calendarEventJson).toList(),
+    'google_events': googleEvents.map(calendarEventJson).toList(),
+    if (googleSavedAt != null)
+      'google_saved_at': googleSavedAt.toUtc().toIso8601String(),
     'mediator_access': access,
     'saved_at': DateTime.now().toIso8601String(),
   }, ticket: ticket);

@@ -11,6 +11,7 @@ import 'package:dating_app/services/app_voice/app_voice_scope.dart';
 import 'package:dating_app/services/auth_service.dart';
 import 'package:dating_app/services/ayue_v3_api_service.dart';
 import 'package:dating_app/services/cache/app_cache.dart';
+import 'package:dating_app/services/google_calendar_connection_controller.dart';
 import 'package:dating_app/services/matchmaking_api_service.dart';
 import 'package:dating_app/services/push_notification_service.dart';
 import 'package:dating_app/theme/app_theme.dart';
@@ -24,6 +25,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/cache_bridge_fixture.dart';
 import 'support/memory_cache_store.dart';
+import 'support/fake_google_calendar_gateway.dart';
 
 class _StreamAuth implements AuthService {
   models.User get owner => models.User.fromMap({
@@ -167,7 +169,10 @@ void main() {
           });
 
           await http.runWithClient(() async {
-            final api = AyueV3ApiService(client: client);
+            final api = AyueV3ApiService(
+              client: client,
+              agentJwtProvider: () async => 'test-owner-jwt',
+            );
             final matchmaking = MatchmakingApiService(client: client);
             await tester.pumpWidget(
               MaterialApp(
@@ -310,11 +315,17 @@ void main() {
       final previousCache = AppCache.instanceForTesting;
       final previousUser = AppSession.instance.user;
       final previousMode = AppSession.instance.mode;
+      final previousGoogleController =
+          GoogleCalendarConnectionController.instanceForTesting;
       AppCache.instanceForTesting = AppCache(store: MemoryCacheStore());
       final auth = _StreamAuth();
       AppSession.instance.epoch++;
       AppSession.instance.user = auth.owner.toMap();
       AppSession.instance.mode = SessionMode.online;
+      GoogleCalendarConnectionController.instanceForTesting =
+          GoogleCalendarConnectionController(
+            gateway: FakeGoogleCalendarGateway(),
+          );
       final client = _StreamClient();
       String? spokenReply;
       String? spokenError;
@@ -324,6 +335,8 @@ void main() {
         AppCache.instanceForTesting = previousCache;
         AppSession.instance.user = previousUser;
         AppSession.instance.mode = previousMode;
+        GoogleCalendarConnectionController.instanceForTesting =
+            previousGoogleController;
         PushNotificationService.instance.didChangeAppLifecycleState(
           AppLifecycleState.paused,
         );
@@ -335,7 +348,10 @@ void main() {
             theme: AppTheme.getThemeData(ThemeType.light),
             home: MatchChatPage(
               authService: auth,
-              ayueV3Service: AyueV3ApiService(client: client),
+              ayueV3Service: AyueV3ApiService(
+                client: client,
+                agentJwtProvider: () async => 'test-owner-jwt',
+              ),
               matchmakingService: MatchmakingApiService(client: client),
               initialVoiceMessage: '我現在的配對進度如何？',
               onInitialVoiceReply: (value) => spokenReply = value,
@@ -441,7 +457,10 @@ void main() {
               currentUserId: 'owner',
               otherUserId: 'other',
               otherUserName: '朋友',
-              ayueV3Service: AyueV3ApiService(client: client),
+              ayueV3Service: AyueV3ApiService(
+                client: client,
+                agentJwtProvider: () async => 'test-owner-jwt',
+              ),
               matchmakingService: MatchmakingApiService(client: client),
               initialVoiceMessage: '我們以前聊過籃球嗎？',
               onInitialVoiceReply: (value) => spokenReply = value,
