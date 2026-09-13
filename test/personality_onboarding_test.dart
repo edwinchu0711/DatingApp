@@ -9,11 +9,16 @@ import 'package:dating_app/services/app_session.dart';
 import 'package:dating_app/services/auth_service.dart';
 import 'package:dating_app/services/cache/app_cache.dart';
 import 'package:dating_app/services/matchmaking_api_service.dart';
+import 'package:dating_app/services/onboarding_access_controller.dart';
+import 'package:dating_app/theme/app_theme.dart';
+import 'package:dating_app/widgets/chat_composer_input.dart';
+import 'package:dating_app/widgets/custom_widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/memory_cache_store.dart';
@@ -41,11 +46,13 @@ class ProfileAuth implements AuthService {
   Future<models.User?> getCurrentUser() async => owner;
 
   @override
-  Future<models.Document> getUserProfile(String userId) async =>
-      models.Document.fromMap({
-        r'$id': userId,
-        if (interest != null) 'interest': interest,
-      });
+  Future<models.Document> getUserProfile(
+    String userId, {
+    bool forceRefresh = false,
+  }) async => models.Document.fromMap({
+    r'$id': userId,
+    if (interest != null) 'interest': interest,
+  });
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
@@ -90,11 +97,14 @@ Future<void> mountProfile(
   AppSession.instance.mode = SessionMode.online;
   AppCache.instance.allow(auth.userId);
   await tester.pumpWidget(
-    MaterialApp(
-      home: PersonalityChatPage(
-        forceOnboarding: true,
-        authService: auth,
-        apiService: api,
+    ChangeNotifierProvider(
+      create: (_) => ThemeProvider(),
+      child: MaterialApp(
+        home: PersonalityChatPage(
+          forceOnboarding: true,
+          authService: auth,
+          apiService: api,
+        ),
       ),
     ),
   );
@@ -153,9 +163,9 @@ void main() {
         calls++;
         final body = jsonDecode(request.body) as Map;
         expect(body['initial_interest'], '爬山');
-        expect(body['message'], contains('我平常的興趣與休閒活動是「爬山」'));
-        expect(body['message'], contains('只問一個'));
-        expect(body['message'], isNot(contains('最近在意')));
+        expect(body['message'], '');
+        expect(body['initialize'], true);
+        expect(body.containsKey('client_message_id'), false);
         return response.future;
       });
       await mountProfile(tester, ProfileAuth('first-question'), api);
@@ -168,6 +178,95 @@ void main() {
       expect(find.textContaining('你通常會被什麼樣的人'), findsNothing);
       expect(find.textContaining('我平常的興趣與休閒活動是'), findsNothing);
       expect(calls, 1);
+      await closeProfile(tester);
+    },
+  );
+
+  testWidgets(
+    'thinking bubble disappears as soon as the AI reply starts typing',
+    (tester) async {
+      final response = Completer<http.Response>();
+      final api = profileApi((_) => response.future);
+
+      await mountProfile(tester, ProfileAuth('thinking-to-typing'), api);
+      expect(find.text('阿月正在想怎麼更貼近你'), findsOneWidget);
+
+      response.complete(reply({'reply': customQuestion, 'is_complete': false}));
+      await tester.pump();
+
+      expect(find.text('阿月正在想怎麼更貼近你'), findsNothing);
+      expect(find.byType(ChatComposerInput), findsOneWidget);
+      await closeProfile(tester);
+    },
+  );
+
+  testWidgets('onboarding composer matches the regular chat sizing contract', (
+    tester,
+  ) async {
+    final api = profileApi(
+      (_) async => reply({'reply': customQuestion, 'is_complete': false}),
+    );
+    await mountProfile(tester, ProfileAuth('composer-parity'), api);
+    await finishTyping(tester);
+
+    final composerFinder = find.byKey(const Key('personality_composer_input'));
+    final composer = tester.widget<ChatComposerInput>(composerFinder);
+    final composerContext = tester.element(composerFinder);
+    expect(
+      composer.contentPadding,
+      ChatComposerInput.adaptivePadding(composerContext, isDrift: true),
+    );
+    expect(composer.borderWidth, 2);
+    expect(composer.borderColor, isNotNull);
+
+    final inputArea = tester.widget<Container>(
+      find.byKey(const Key('personality_input_area')),
+    );
+    expect(inputArea.padding, const EdgeInsets.fromLTRB(12, 6, 12, 6));
+
+    final sendButton = tester.widget<GlowButton>(
+      find.byKey(const Key('personality_send_button')),
+    );
+    expect(sendButton.height, 38);
+    expect(sendButton.radius, 18);
+    expect(sendButton.padding, const EdgeInsets.symmetric(horizontal: 10));
+    await closeProfile(tester);
+  });
+
+  testWidgets(
+    'forced onboarding unlocks only after a committed response and destination choice',
+    (tester) async {
+      const owner = 'committed-onboarding';
+      OnboardingAccessController.instance.requireFor(owner);
+      addTearDown(OnboardingAccessController.instance.reset);
+      final api = profileApi((request) async {
+        final body = jsonDecode(request.body) as Map;
+        if (body['initialize'] == true) {
+          return reply({'reply': customQuestion, 'is_complete': false});
+        }
+        expect(body['message'], '確認');
+        return reply({'reply': '好，新的探索結果已套用。', 'is_complete': true});
+      });
+
+      await mountProfile(tester, ProfileAuth(owner), api);
+      await finishTyping(tester);
+      await tester.enterText(find.byType(TextField), '確認');
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await finishTyping(tester);
+
+      expect(find.text('你的第一版個性分析完成了'), findsOneWidget);
+      expect(
+        OnboardingAccessController.instance.normalNavigationAllowed,
+        isFalse,
+      );
+
+      await tester.tap(find.text('回到配對頁'));
+      await tester.pump();
+
+      expect(
+        OnboardingAccessController.instance.normalNavigationAllowed,
+        isTrue,
+      );
       await closeProfile(tester);
     },
   );
@@ -238,12 +337,15 @@ void main() {
   });
 
   testWidgets(
-    'no saved interest asks only for interests instead of fabricating personalization',
+    'no saved interest initializes one server-owned question without fabricated interests',
     (tester) async {
       var calls = 0;
-      final api = profileApi((_) async {
+      final api = profileApi((request) async {
         calls++;
-        return reply({});
+        final body = jsonDecode(request.body) as Map;
+        expect(body['initialize'], true);
+        expect(body.containsKey('initial_interest'), false);
+        return reply({'reply': '平常有空的時候，你最喜歡做什麼？', 'is_complete': false});
       });
       await mountProfile(
         tester,
@@ -252,7 +354,7 @@ void main() {
       );
       await finishTyping(tester);
       expect(find.text('平常有空的時候，你最喜歡做什麼？'), findsOneWidget);
-      expect(calls, 0);
+      expect(calls, 1);
       await closeProfile(tester);
     },
   );
@@ -276,6 +378,63 @@ void main() {
       expect(calls, 2);
       expect(find.text(customQuestion), findsOneWidget);
       expect(find.text('重新取得第一個問題'), findsNothing);
+      await closeProfile(tester);
+    },
+  );
+
+  testWidgets(
+    'provider failure keeps the answer editable and retries the same ID without an error bubble',
+    (tester) async {
+      var answers = 0;
+      final ids = <String>[];
+      const answer = '我會先查路線再出門';
+      const failure = '阿月的回覆服務暫時無法完成，請稍後重試。';
+      final api = profileApi((request) async {
+        final body = jsonDecode(request.body) as Map;
+        if (body['initialize'] == true) {
+          return reply({'reply': customQuestion, 'is_complete': false});
+        }
+        answers++;
+        ids.add(body['client_message_id'] as String);
+        expect(body['message'], answer);
+        return answers == 1
+            ? reply({
+                'status': 'error',
+                'error_code': 'rate_limited',
+                'retryable': true,
+                'reply': failure,
+                'is_complete': false,
+              })
+            : reply({
+                'status': 'success',
+                'reply': '遇到臨時下雨，你會怎麼調整？',
+                'is_complete': false,
+              });
+      });
+      const owner = 'provider-retry';
+      await mountProfile(tester, ProfileAuth(owner), api);
+      await finishTyping(tester);
+      await tester.enterText(find.byType(TextField), answer);
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await finishTyping(tester);
+      expect(find.byKey(const Key('assessment_request_error')), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        answer,
+      );
+      final cached = await MessageCache().load(
+        owner,
+        'personality-state:big_five',
+      );
+      expect(jsonEncode(cached), isNot(contains(failure)));
+      expect(jsonEncode(cached), isNot(contains(answer)));
+      await tester.tap(find.byKey(const Key('assessment_retry')));
+      await finishTyping(tester);
+      expect(ids, hasLength(2));
+      expect(ids[0], ids[1]);
+      expect(find.text(answer), findsOneWidget);
+      expect(find.text('遇到臨時下雨，你會怎麼調整？'), findsOneWidget);
+      expect(find.byKey(const Key('assessment_request_error')), findsNothing);
       await closeProfile(tester);
     },
   );

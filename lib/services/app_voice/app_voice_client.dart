@@ -1,0 +1,344 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:appwrite/appwrite.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:web_socket_channel/status.dart' as ws_status;
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+import 'app_voice_models.dart';
+import '../appwrite_config.dart';
+
+abstract interface class AppVoiceClient {
+  Stream<AppVoiceEvent> get events;
+  bool get connected;
+  String get consentVersion;
+  bool get supportsLiveAudio;
+  bool get supportsFullDuplex;
+  bool get supportsStructuredConfirmation;
+
+  Future<void> prepare();
+
+  Future<void> connect({
+    required String userId,
+    required AppVoicePageContext context,
+    required String inputMode,
+    required String outputMode,
+  });
+
+  void updateContext(AppVoicePageContext context);
+  void sendUtterance(String text);
+  void sendInterrupt();
+  void sendConfirmationResponse({
+    required String confirmationId,
+    required String spokenPhrase,
+  });
+  void sendAudio(Uint8List bytes);
+  void endAudio();
+  void sendActionResult(String actionId, AppVoiceActionResult result);
+  Future<void> close();
+  Future<void> dispose();
+}
+
+class AppVoiceSocketClient implements AppVoiceClient {
+  static const String _baseUrl = 'https://service.misproject.us.ci';
+  static const String _defaultConsentVersion =
+      'demo-free-gemini-live-ollama-memory-v1';
+  static const String _installationKey = 'app_voice_installation_id_v1';
+
+  final http.Client _http;
+  final bool _ownsHttp;
+  final Future<String> Function() _jwtProvider;
+  final StreamController<AppVoiceEvent> _events =
+      StreamController<AppVoiceEvent>.broadcast();
+
+  WebSocketChannel? _channel;
+  StreamSubscription<dynamic>? _subscription;
+  Completer<void>? _ready;
+  Completer<void>? _duplexReady;
+  bool _disposed = false;
+  bool _capabilityLoaded = false;
+  bool _supportsLiveAudio = false;
+  bool _supportsFullDuplex = false;
+  bool _supportsStructuredConfirmation = false;
+  bool _requiresAuthenticatedSession = false;
+  String _consentVersion = _defaultConsentVersion;
+
+  AppVoiceSocketClient({
+    http.Client? httpClient,
+    Future<String> Function()? jwtProvider,
+  }) : _http = httpClient ?? http.Client(),
+       _ownsHttp = httpClient == null,
+       _jwtProvider = jwtProvider ?? _createAppwriteJwt;
+
+  static Future<String> _createAppwriteJwt() async {
+    final token = await Account(AppwriteConfig.getClient()).createJWT();
+    return token.jwt;
+  }
+
+  @override
+  Stream<AppVoiceEvent> get events => _events.stream;
+
+  @override
+  bool get connected => _channel != null;
+
+  @override
+  String get consentVersion => _consentVersion;
+
+  @override
+  bool get supportsLiveAudio => _supportsLiveAudio;
+
+  @override
+  bool get supportsFullDuplex => _supportsFullDuplex;
+
+  @override
+  bool get supportsStructuredConfirmation => _supportsStructuredConfirmation;
+
+  @override
+  Future<void> prepare() async {
+    if (_capabilityLoaded) return;
+    final response = await _http
+        .get(Uri.parse('$_baseUrl/api/app-voice/capability'))
+        .timeout(const Duration(seconds: 10));
+    final payload = _decode(response.body);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw StateError('app_voice_capability_failed');
+    }
+    if (payload['enabled'] != true) {
+      throw StateError('app_voice_unavailable');
+    }
+    _consentVersion =
+        payload['consent_version']?.toString() ?? _defaultConsentVersion;
+    final protocolVersion =
+        int.tryParse(payload['protocol_version']?.toString() ?? '') ?? 1;
+    _supportsLiveAudio =
+        protocolVersion >= 2 && payload['gemini_live_audio'] == true;
+    _supportsFullDuplex =
+        protocolVersion >= 3 && payload['full_duplex_live'] == true;
+    _supportsStructuredConfirmation =
+        protocolVersion >= 2 && payload['structured_confirmation'] == true;
+    _requiresAuthenticatedSession = payload['session_memory'] == true;
+    _capabilityLoaded = true;
+  }
+
+  Future<String> _installationId() async {
+    final preferences = await SharedPreferences.getInstance();
+    final existing = preferences.getString(_installationKey);
+    if (existing != null && existing.length >= 16) return existing;
+    final random = Random.secure();
+    final generated = List<int>.generate(
+      16,
+      (_) => random.nextInt(256),
+    ).map((value) => value.toRadixString(16).padLeft(2, '0')).join();
+    await preferences.setString(_installationKey, generated);
+    return generated;
+  }
+
+  @override
+  Future<void> connect({
+    required String userId,
+    required AppVoicePageContext context,
+    required String inputMode,
+    required String outputMode,
+  }) async {
+    if (_disposed || connected) return;
+    await prepare();
+    final jwt = _requiresAuthenticatedSession
+        ? await _jwtProvider().timeout(const Duration(seconds: 5))
+        : '';
+    if (_requiresAuthenticatedSession && jwt.trim().isEmpty) {
+      throw StateError('app_voice_authenticated_session_required');
+    }
+    final response = await _http
+        .post(
+          Uri.parse('$_baseUrl/api/app-voice/session'),
+          headers: <String, String>{
+            'Content-Type': 'application/json',
+            if (jwt.isNotEmpty) 'Authorization': 'Bearer $jwt',
+          },
+          body: jsonEncode(<String, dynamic>{
+            'installation_id': await _installationId(),
+            'user_id': userId,
+            'consent_version': consentVersion,
+            'consent_accepted_at': DateTime.now().toUtc().toIso8601String(),
+            'input_mode': inputMode,
+            'output_mode': outputMode,
+          }),
+        )
+        .timeout(const Duration(seconds: 10));
+    final payload = _decode(response.body);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw StateError(
+        payload['detail']?.toString() ?? 'app_voice_session_failed',
+      );
+    }
+    final uri = Uri.tryParse(payload['websocket_url']?.toString() ?? '');
+    final ticket = payload['ticket']?.toString() ?? '';
+    if (uri == null ||
+        uri.scheme != 'wss' ||
+        uri.host != 'service.misproject.us.ci') {
+      throw StateError('invalid_app_voice_websocket');
+    }
+    final ready = Completer<void>();
+    _ready = ready;
+    final duplexReady = outputMode == 'gemini_live_duplex'
+        ? Completer<void>()
+        : null;
+    _duplexReady = duplexReady;
+    final channel = WebSocketChannel.connect(uri);
+    await channel.ready.timeout(const Duration(seconds: 10));
+    _channel = channel;
+    _subscription = channel.stream.listen(
+      _handleMessage,
+      onError: (Object error, StackTrace stack) {
+        _emit(
+          AppVoiceEvent('error', <String, dynamic>{'code': 'websocket_error'}),
+        );
+        unawaited(close());
+      },
+      onDone: () {
+        _channel = null;
+        if (!(_ready?.isCompleted ?? true)) {
+          _ready!.completeError(StateError('app_voice_connection_closed'));
+        }
+        if (!(_duplexReady?.isCompleted ?? true)) {
+          _duplexReady!.completeError(
+            StateError('app_voice_duplex_connection_closed'),
+          );
+        }
+        _emit(const AppVoiceEvent('closed'));
+      },
+    );
+    channel.sink.add(
+      jsonEncode(<String, dynamic>{
+        'type': 'hello',
+        'ticket': ticket,
+        'input_mode': inputMode,
+        'output_mode': outputMode,
+        'context': context.toJson(),
+      }),
+    );
+    try {
+      await ready.future.timeout(const Duration(seconds: 10));
+      if (duplexReady != null) {
+        await duplexReady.future.timeout(const Duration(seconds: 12));
+      }
+    } catch (_) {
+      await close();
+      rethrow;
+    }
+  }
+
+  static Map<String, dynamic> _decode(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      return decoded is Map ? Map<String, dynamic>.from(decoded) : const {};
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  void _handleMessage(dynamic message) {
+    if (message is! String) return;
+    final event = AppVoiceEvent.fromJson(_decode(message));
+    if (event.type == 'ready' && !(_ready?.isCompleted ?? true)) {
+      _ready!.complete();
+    }
+    if (event.type == 'state' &&
+        event.data['state'] == 'duplex_ready' &&
+        !(_duplexReady?.isCompleted ?? true)) {
+      _duplexReady!.complete();
+    }
+    _emit(event);
+  }
+
+  void _emit(AppVoiceEvent event) {
+    if (!_disposed && !_events.isClosed) _events.add(event);
+  }
+
+  void _send(Map<String, dynamic> payload) {
+    _channel?.sink.add(jsonEncode(payload));
+  }
+
+  @override
+  void updateContext(AppVoicePageContext context) {
+    _send(<String, dynamic>{
+      'type': 'context_changed',
+      'context': context.toJson(),
+    });
+  }
+
+  @override
+  void sendUtterance(String text) {
+    _send(<String, dynamic>{'type': 'utterance', 'text': text});
+  }
+
+  @override
+  void sendInterrupt() {
+    _send(const <String, dynamic>{'type': 'interrupt'});
+  }
+
+  @override
+  void sendConfirmationResponse({
+    required String confirmationId,
+    required String spokenPhrase,
+  }) {
+    _send(<String, dynamic>{
+      'type': 'confirmation_response',
+      'confirmation_id': confirmationId,
+      'accepted': true,
+      'spoken_phrase': spokenPhrase,
+    });
+  }
+
+  @override
+  void sendAudio(Uint8List bytes) => _channel?.sink.add(bytes);
+
+  @override
+  void endAudio() => _send(const <String, dynamic>{'type': 'audio_end'});
+
+  @override
+  void sendActionResult(String actionId, AppVoiceActionResult result) {
+    _send(<String, dynamic>{
+      'type': 'action_result',
+      'action_id': actionId,
+      ...result.toJson(),
+    });
+  }
+
+  @override
+  Future<void> close() async {
+    final channel = _channel;
+    _channel = null;
+    if (channel != null) {
+      try {
+        channel.sink.add(jsonEncode(const <String, dynamic>{'type': 'stop'}));
+        await channel.sink.close(ws_status.normalClosure);
+      } catch (_) {}
+    }
+    await _subscription?.cancel();
+    _subscription = null;
+    final ready = _ready;
+    if (ready != null && !ready.isCompleted) {
+      ready.completeError(StateError('app_voice_connection_closed'));
+    }
+    _ready = null;
+    final duplexReady = _duplexReady;
+    if (duplexReady != null && !duplexReady.isCompleted) {
+      duplexReady.completeError(StateError('app_voice_duplex_closed'));
+    }
+    _duplexReady = null;
+  }
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) return;
+    await close();
+    _disposed = true;
+    if (_ownsHttp) _http.close();
+    await _events.close();
+  }
+}

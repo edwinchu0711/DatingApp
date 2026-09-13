@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import '../widgets/cached_app_image.dart';
 
 import 'package:flutter/material.dart';
@@ -179,7 +180,7 @@ class _BlockedUsersPageState extends State<BlockedUsersPage> {
             padding: EdgeInsets.fromLTRB(4, 8, 4, 16),
             child: Text(
               '已封鎖使用者',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              style: TextStyle(fontSize: AppFontSize.large, fontWeight: FontWeight.w700),
             ),
           );
         }

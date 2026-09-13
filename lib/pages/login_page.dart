@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 
 import 'package:appwrite/appwrite.dart';
@@ -5,17 +6,27 @@ import 'package:flutter/material.dart';
 
 import '../services/appwrite_config.dart';
 import '../services/auth_service.dart';
+import '../services/matchmaking_api_service.dart';
+import '../services/onboarding_access_controller.dart';
 import '../services/push_notification_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import 'main_page.dart';
+import 'personality_chat_page.dart';
 import 'profile_setup_page.dart';
 import 'register_page.dart';
 
 class LoginPage extends StatefulWidget {
   final AuthService? authService;
+  final Future<void> Function()? onAuthenticated;
+  final MatchmakingApiService? matchmakingService;
 
-  const LoginPage({super.key, this.authService});
+  const LoginPage({
+    super.key,
+    this.authService,
+    this.onAuthenticated,
+    this.matchmakingService,
+  });
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -66,9 +77,17 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
         _emailController.text.trim(),
         _passwordController.text,
       );
-      await _maybeOfferNotificationPrompt();
-      unawaited(PushNotificationService.instance.registerCurrentUser());
-      if (mounted) await _navigateAfterLogin();
+      OnboardingAccessController.instance.startVerification();
+      if (mounted) {
+        final onAuthenticated = widget.onAuthenticated;
+        if (onAuthenticated != null) {
+          await onAuthenticated();
+        } else {
+          await _maybeOfferNotificationPrompt();
+          unawaited(PushNotificationService.instance.registerCurrentUser());
+          await _navigateAfterLogin();
+        }
+      }
     } on AppwriteException catch (error) {
       if (!mounted) return;
       if (_isInvalidCredential(error)) {
@@ -146,7 +165,9 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
     if (user == null || !mounted) return;
     try {
       await _authService.getUserProfile(user.$id);
-    } catch (_) {
+    } on AppwriteException catch (error) {
+      final type = error.type?.toLowerCase() ?? '';
+      if (error.code != 404 && !type.contains('document_not_found')) rethrow;
       if (!mounted) return;
       Navigator.pushAndRemoveUntil(
         context,
@@ -162,10 +183,25 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
       return;
     }
 
+    final ownsService = widget.matchmakingService == null;
+    final service = widget.matchmakingService ?? MatchmakingApiService();
+    final state = await OnboardingAccessController.instance.verify(
+      userId: user.$id,
+      api: service,
+    );
+    if (ownsService) service.dispose();
     if (!mounted) return;
+    if (state == OnboardingAccessState.error) {
+      setState(() => _formError = '目前無法確認你是否已完成自我介紹，請檢查網路後再試。');
+      return;
+    }
     Navigator.pushAndRemoveUntil(
       context,
-      MaterialPageRoute(builder: (context) => const MainPage()),
+      MaterialPageRoute(
+        builder: (context) => state == OnboardingAccessState.complete
+            ? const MainPage()
+            : const PersonalityChatPage(forceOnboarding: true),
+      ),
       (route) => false,
     );
   }
@@ -244,7 +280,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                     Text(
                       'Folks',
                       style: Theme.of(context).textTheme.headlineMedium
-                          ?.copyWith(fontWeight: FontWeight.bold, fontSize: 26),
+                          ?.copyWith(fontWeight: FontWeight.bold, fontSize: AppFontSize.large),
                     ),
                     const SizedBox(height: 6),
                     Text(
@@ -320,7 +356,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                                     child: Text(
                                       _formError!,
                                       style: TextStyle(
-                                        fontSize: 12.5,
+                                        fontSize: AppFontSize.small,
                                         color: Theme.of(
                                           context,
                                         ).colorScheme.onErrorContainer,
@@ -361,7 +397,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                           '還沒有帳號？',
                           style: TextStyle(
                             color: DreamyColors.textSubColor(context),
-                            fontSize: 13,
+                            fontSize: AppFontSize.medium,
                           ),
                         ),
                         GestureDetector(
@@ -382,7 +418,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                               style: TextStyle(
                                 color: DreamyColors.brand(context),
                                 fontWeight: FontWeight.bold,
-                                fontSize: 13,
+                                fontSize: AppFontSize.medium,
                               ),
                             ),
                           ),
@@ -395,7 +431,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                       icon: const Icon(Icons.network_check, size: 14),
                       label: const Text(
                         '檢查連線狀態',
-                        style: TextStyle(fontSize: 12),
+                        style: TextStyle(fontSize: AppFontSize.small),
                       ),
                       style: TextButton.styleFrom(
                         foregroundColor: DreamyColors.textSubColor(context),
@@ -418,7 +454,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                               : DreamyColors.textPrimaryColor(
                                   context,
                                 ).withValues(alpha: 0.7),
-                          fontSize: 12,
+                          fontSize: AppFontSize.small,
                         ),
                       ),
                     ],

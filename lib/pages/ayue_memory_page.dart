@@ -108,9 +108,14 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
                                           context,
                                         ).textTheme.titleSmall,
                                       ),
-                                      if (memory.category.isNotEmpty)
+                                      if (const {
+                                        'like', 'require', 'dislike', 'avoid',
+                                      }.contains(memory.stance))
                                         Text(
-                                          memory.category,
+                                          memory.stance == 'dislike' ||
+                                                  memory.stance == 'avoid'
+                                              ? 'avoid'
+                                              : 'prefer',
                                           style: Theme.of(
                                             context,
                                           ).textTheme.bodySmall,

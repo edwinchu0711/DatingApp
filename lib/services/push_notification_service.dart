@@ -10,11 +10,37 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../pages/chat_room_page.dart';
 import '../pages/match_chat_page.dart';
+import '../pages/match_hub_page.dart';
 import '../pages/mediator_private_chat_page.dart';
 import 'appwrite_config.dart';
 import 'auth_service.dart';
 import 'notification_api_service.dart';
+import 'onboarding_access_controller.dart';
 import 'web_push_bridge.dart';
+
+/// Keep the invitation identity on notification taps, including legacy rooms.
+@visibleForTesting
+Widget publicAyueNotificationDestination(
+  Map<String, dynamic> data,
+  String userId,
+) {
+  final room = '${data['destination_room_id'] ?? data['chat_ai_room_id'] ?? ''}'
+      .trim();
+  final focus = '${data['focus_match_id'] ?? data['match_id'] ?? ''}'.trim();
+  final namespace = '${data['proposal_namespace'] ?? ''}'.trim();
+  if (room.endsWith('::match_hub') || room.contains('::proposal::')) {
+    return MatchHubPage(
+      userId: userId,
+      initialFocusMatchId: focus.isNotEmpty
+          ? focus
+          : room.contains('::proposal::')
+          ? room.split('::proposal::').last
+          : null,
+      initialFocusNamespace: namespace.isEmpty ? null : namespace,
+    );
+  }
+  return MatchChatPage(aiRoomId: room.isEmpty ? null : room);
+}
 
 enum PushHealthStatus {
   unsupported,
@@ -67,6 +93,10 @@ class PushNotificationService extends ChangeNotifier
   static const String _presenceSessionKey = 'push_presence_session_v1';
   static const String _promptedPrefPrefix = 'push_prompted_v1';
   static const Duration _presenceInterval = Duration(seconds: 30);
+  static const PushHealth _unsupportedHealth = PushHealth(
+    PushHealthStatus.unsupported,
+    '此平台不支援推播通知',
+  );
 
   Timer? _presenceTimer;
   StreamSubscription<String>? _tokenRefreshSubscription;
@@ -85,10 +115,20 @@ class PushNotificationService extends ChangeNotifier
   bool _initialized = false;
   bool _visible = true;
   String? _sessionId;
+  Map<String, dynamic>? _pendingOnboardingNotification;
+  String? _pendingOnboardingUserId;
 
   PushHealth get health => _health;
   NotificationPreferences get preferences => _preferences;
   ActiveNotificationContext? get activeContext => _activeContext;
+
+  @visibleForTesting
+  bool get hasPendingOnboardingNotification =>
+      _pendingOnboardingNotification != null;
+
+  @visibleForTesting
+  Future<void> handleNotificationTapForTesting(Map<String, dynamic> data) =>
+      _handleNotificationTap(data);
 
   bool get isSupported {
     if (kIsWeb) return true;
@@ -113,6 +153,10 @@ class PushNotificationService extends ChangeNotifier
   }
 
   Future<void> initialize() async {
+    if (!isSupported) {
+      _setHealth(_unsupportedHealth);
+      return;
+    }
     if (_initialized) return;
     _initialized = true;
     WidgetsBinding.instance.addObserver(this);
@@ -203,6 +247,10 @@ class PushNotificationService extends ChangeNotifier
   }
 
   Future<void> refreshHealth() async {
+    if (!isSupported) {
+      _setHealth(_unsupportedHealth);
+      return;
+    }
     if (kIsWeb && !webPushBridgeSupported) {
       _setHealth(
         const PushHealth(PushHealthStatus.unsupported, '這個瀏覽器不支援 Web Push'),
@@ -258,6 +306,10 @@ class PushNotificationService extends ChangeNotifier
   }
 
   Future<void> requestPermissionAndRegister() async {
+    if (!isSupported) {
+      _setHealth(_unsupportedHealth);
+      return;
+    }
     _setHealth(const PushHealth(PushHealthStatus.registering, '正在開啟通知…'));
     try {
       final settings = await FirebaseMessaging.instance.requestPermission(
@@ -280,6 +332,10 @@ class PushNotificationService extends ChangeNotifier
 
   /// Registers the current browser/device after login. Safe to call repeatedly.
   Future<void> registerCurrentUser() async {
+    if (!isSupported) {
+      _setHealth(_unsupportedHealth);
+      return;
+    }
     try {
       final settings = await FirebaseMessaging.instance
           .getNotificationSettings();
@@ -387,8 +443,18 @@ class PushNotificationService extends ChangeNotifier
   }
 
   Future<void> unregisterCurrentUser() async {
+    if (!isSupported) return;
+    final ownerEpoch = AppSession.instance.epoch;
     final user = await _authService.getCurrentUser();
     if (user == null) return;
+    bool ownsCleanup() {
+      final session = AppSession.instance;
+      return (session.epoch == ownerEpoch && session.userId == user.$id) ||
+          (session.epoch == ownerEpoch + 1 &&
+              session.userId == null &&
+              session.explicitlySignedOut);
+    }
+
     final prefs = await SharedPreferences.getInstance();
     final targetKey = '$_targetIdPrefPrefix:${user.$id}';
     final targetId = prefs.getString(targetKey);
@@ -401,6 +467,9 @@ class PushNotificationService extends ChangeNotifier
         debugPrint('Appwrite push target cleanup failed: $e');
       }
     }
+    // Local logout may already have completed while the remote target call
+    // was pending. Never delete a token belonging to a new login.
+    if (!ownsCleanup()) return;
     try {
       if (kIsWeb) {
         await deleteWebPushToken();
@@ -410,6 +479,7 @@ class PushNotificationService extends ChangeNotifier
     } catch (e) {
       debugPrint('FCM token cleanup failed: $e');
     }
+    if (!ownsCleanup()) return;
     await prefs.remove(targetKey);
     _setHealth(
       const PushHealth(PushHealthStatus.permissionRequired, '已移除此裝置通知'),
@@ -578,10 +648,18 @@ class PushNotificationService extends ChangeNotifier
     final contactId = data['chat_contact_id']?.toString() ?? '';
     final contactName = data['chat_contact_name']?.toString() ?? '對方';
     final conversationId = data['chat_conversation_id']?.toString() ?? '';
-    final aiRoomId = data['chat_ai_room_id']?.toString() ?? '';
+    final focusMatchId = data['focus_match_id']?.toString() ?? '';
     final user = await _authService.getCurrentUser();
+    if (user == null) return;
+    final access = OnboardingAccessController.instance;
+    if (access.enforcementActive &&
+        (!access.normalNavigationAllowed || access.userId != user.$id)) {
+      _pendingOnboardingNotification = Map<String, dynamic>.from(data);
+      _pendingOnboardingUserId = user.$id;
+      return;
+    }
     final navigator = navigatorKey.currentState;
-    if (user == null || navigator == null) return;
+    if (navigator == null) return;
     final previous = _activeContext;
 
     Widget? page;
@@ -599,10 +677,11 @@ class PushNotificationService extends ChangeNotifier
         otherUserName: contactName,
       );
     } else if (surface == NotificationSurface.publicAyue.wireName) {
-      page = MatchChatPage(aiRoomId: aiRoomId.isEmpty ? null : aiRoomId);
+      page = publicAyueNotificationDestination(data, user.$id);
     }
     if (page == null) return;
-    if (_activeContext?.surface.wireName == surface &&
+    if (focusMatchId.isEmpty &&
+        _activeContext?.surface.wireName == surface &&
         _activeContext?.conversationId == conversationId) {
       return;
     }
@@ -615,6 +694,22 @@ class PushNotificationService extends ChangeNotifier
         otherUserId: previous.otherUserId,
       );
     }
+  }
+
+  /// Replays the latest notification tap only after the same account has
+  /// passed the live onboarding completion gate.
+  Future<void> replayPendingOnboardingNotification() async {
+    final access = OnboardingAccessController.instance;
+    final data = _pendingOnboardingNotification;
+    if (!access.normalNavigationAllowed || data == null) return;
+    if (_pendingOnboardingUserId != access.userId) {
+      _pendingOnboardingNotification = null;
+      _pendingOnboardingUserId = null;
+      return;
+    }
+    _pendingOnboardingNotification = null;
+    _pendingOnboardingUserId = null;
+    await _handleNotificationTap(data);
   }
 
   @override

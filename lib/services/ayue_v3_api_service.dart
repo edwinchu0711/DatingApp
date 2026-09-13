@@ -155,6 +155,7 @@ class AyueChatChoice {
   final double expiresAt;
   final String confirmLabel;
   final String cancelLabel;
+  final bool hubOnly;
 
   const AyueChatChoice({
     required this.id,
@@ -163,6 +164,7 @@ class AyueChatChoice {
     required this.expiresAt,
     this.confirmLabel = '確認',
     this.cancelLabel = '取消',
+    this.hubOnly = false,
   });
 
   bool get isExpired =>
@@ -178,6 +180,7 @@ class AyueChatChoice {
     'expires_at': expiresAt,
     if (confirmLabel != '確認') 'confirm_label': confirmLabel,
     if (cancelLabel != '取消') 'cancel_label': cancelLabel,
+    if (hubOnly) 'hub_only': true,
   };
 
   static String _label(Object? value, String fallback) {
@@ -192,16 +195,56 @@ class AyueChatChoice {
     final id = json['id']?.toString().trim() ?? '';
     if (id.isEmpty) return null;
     final expires = json['expires_at'];
+    final confirmLabel = _label(json['confirm_label'], '確認');
     return AyueChatChoice(
       id: id,
       state: json['state']?.toString() ?? 'failed',
       selected: json['selected']?.toString(),
-      confirmLabel: _label(json['confirm_label'], '確認'),
+      confirmLabel: confirmLabel,
       cancelLabel: _label(json['cancel_label'], '取消'),
+      hubOnly:
+          json['hub_only'] == true ||
+          <String>['接受', '撤回', '放棄'].any(confirmLabel.contains),
       expiresAt: expires is num
           ? expires.toDouble()
           : double.tryParse(expires?.toString() ?? '') ?? 0,
     );
+  }
+}
+
+/// Result of ensuring the account-scoped Public Ayue introduction.
+///
+/// The server owns the copy and its durable message identity. A missing or
+/// malformed message is represented as null so an older server can still be
+/// read without the client inventing a duplicate local bubble.
+class AyuePublicOnboardingResult {
+  final int version;
+  final bool created;
+  final Map<String, dynamic>? message;
+
+  const AyuePublicOnboardingResult({
+    required this.version,
+    required this.created,
+    this.message,
+  });
+
+  factory AyuePublicOnboardingResult.fromJson(Map<String, dynamic> json) {
+    final rawMessage = json['message'];
+    return AyuePublicOnboardingResult(
+      version: _nullableInt(json['version']) ?? 0,
+      created: json['created'] == true,
+      message: rawMessage is Map ? Map<String, dynamic>.from(rawMessage) : null,
+    );
+  }
+
+  String get messageId {
+    final raw = message;
+    if (raw == null) return '';
+    for (final value in [raw['message_id'], raw['_id'], raw['id']]) {
+      final id = value?.toString().trim() ?? '';
+      if (id.isNotEmpty) return id;
+    }
+    return '';
   }
 }
 
@@ -398,16 +441,44 @@ class AyueMatchSearchState {
 class AyueMatchStatus {
   final AyueMatchSearchState search;
   final Map<String, dynamic>? activeProposalCard;
+  final Map<String, dynamic>? relationshipProposal;
+  final Map<String, dynamic>? eventInvitation;
+  final String hubRoomId;
+  final bool? matchHubV1Enabled;
+  final int pendingActionCount;
+  final int waitingOtherCount;
+  final List<Map<String, dynamic>> hubCards;
+  final Map<String, dynamic> dailyQuota;
   final Map<String, dynamic> statusSnapshot;
 
   const AyueMatchStatus({
     required this.search,
     this.activeProposalCard,
+    this.relationshipProposal,
+    this.eventInvitation,
+    this.hubRoomId = '',
+    this.matchHubV1Enabled,
+    this.pendingActionCount = 0,
+    this.waitingOtherCount = 0,
+    this.hubCards = const [],
+    this.dailyQuota = const {},
     required this.statusSnapshot,
   });
 
   factory AyueMatchStatus.fromJson(Map<String, dynamic> json) {
     final rawSearch = json['search'] ?? json['match_search'];
+    final active = json['active_proposals'];
+    final activeMap = active is Map
+        ? Map<String, dynamic>.from(active)
+        : const <String, dynamic>{};
+    final featureFlags = json['feature_flags'];
+    final explicitHubFlag =
+        featureFlags is Map && featureFlags.containsKey('match_hub_v1')
+        ? featureFlags['match_hub_v1'] == true
+        : null;
+    final hubRoomId = json['hub_room_id']?.toString() ?? '';
+    Map<String, dynamic>? proposal(Object? raw) =>
+        raw is Map ? Map<String, dynamic>.from(raw) : null;
     return AyueMatchStatus(
       search: AyueMatchSearchState.fromJson(
         rawSearch is Map ? Map<String, dynamic>.from(rawSearch) : const {},
@@ -415,6 +486,20 @@ class AyueMatchStatus {
       activeProposalCard: json['active_proposal_card'] is Map
           ? Map<String, dynamic>.from(json['active_proposal_card'] as Map)
           : null,
+      relationshipProposal: proposal(activeMap['relationship_match']),
+      eventInvitation: proposal(activeMap['event_invitation']),
+      hubRoomId: hubRoomId,
+      matchHubV1Enabled:
+          explicitHubFlag ??
+          (json.containsKey('hub_room_id')
+              ? hubRoomId.trim().isNotEmpty
+              : null),
+      pendingActionCount: _nullableInt(json['pending_action_count']) ?? 0,
+      waitingOtherCount: _nullableInt(json['waiting_other_count']) ?? 0,
+      hubCards: _mapList(json['hub_cards']),
+      dailyQuota: json['daily_quota'] is Map
+          ? Map<String, dynamic>.from(json['daily_quota'] as Map)
+          : const {},
       statusSnapshot: json['status_snapshot'] is Map
           ? Map<String, dynamic>.from(json['status_snapshot'] as Map)
           : const {},
@@ -464,6 +549,36 @@ class AyueMatchProposalProjection {
     final namespace = namespaceOf(metadata);
     return namespace == 'event_invitation' ||
         (namespace == null && eventFrom(metadata) != null);
+  }
+
+  static String statusOf(Map<String, dynamic> metadata) {
+    final proposal = proposalFrom(metadata);
+    return (metadata['canonical_status'] ??
+                metadata['status'] ??
+                proposal?['canonical_status'] ??
+                proposal?['status'])
+            ?.toString() ??
+        '';
+  }
+
+  static String sourceRoomIdOf(Map<String, dynamic> metadata) {
+    final proposal = proposalFrom(metadata);
+    return (metadata['source_room_id'] ?? proposal?['source_room_id'])
+            ?.toString() ??
+        '';
+  }
+
+  static String sourceSummaryOf(Map<String, dynamic> metadata) {
+    final proposal = proposalFrom(metadata);
+    return (metadata['source_summary'] ?? proposal?['source_summary'])
+            ?.toString() ??
+        '';
+  }
+
+  static String focusMatchIdOf(Map<String, dynamic> metadata) {
+    return metadata['focus_match_id']?.toString().trim().isNotEmpty == true
+        ? metadata['focus_match_id'].toString().trim()
+        : matchId(metadata);
   }
 
   static List<String> declineReasons(Map<String, dynamic> metadata) {
@@ -803,6 +918,16 @@ class AyueV3ApiService {
     return AyueProfileLocation.fromJson(Map<String, dynamic>.from(location));
   }
 
+  Future<void> syncProfileToMongo({
+    required String userId,
+    required Map<String, dynamic> data,
+  }) async {
+    await _patch('/api/profile', <String, dynamic>{
+      'user_id': userId,
+      ...data,
+    });
+  }
+
   Future<List<Map<String, dynamic>>> getContacts(String userId) async {
     final json = await _get('/api/contacts', <String, String>{
       'user_id': userId,
@@ -819,6 +944,30 @@ class AyueV3ApiService {
       <String, String>{'user_id': userId},
     );
     return _mapList(json['messages']);
+  }
+
+  Future<List<Map<String, dynamic>>> autocompletePlaces({
+    required String input,
+    String? sessionToken,
+  }) async {
+    final json = await _post('/api/places/autocomplete', <String, dynamic>{
+      'input': input,
+      if (sessionToken != null && sessionToken.trim().isNotEmpty)
+        'session_token': sessionToken.trim(),
+    });
+    return _mapList(json['suggestions']);
+  }
+
+  Future<Map<String, dynamic>?> getPlaceDetails({
+    required String placeId,
+    required String sessionToken,
+  }) async {
+    final json = await _post('/api/places/details', <String, dynamic>{
+      'place_id': placeId,
+      'session_token': sessionToken,
+    });
+    final place = json['place'];
+    return place is Map ? Map<String, dynamic>.from(place) : null;
   }
 
   Future<Map<String, dynamic>> getAiRoomMessages({
@@ -847,6 +996,22 @@ class AyueV3ApiService {
       if (before != null) 'before': '$before',
     });
     return AyuePublicConversationState.fromJson(json);
+  }
+
+  /// Idempotently creates or returns the persisted first-room introduction.
+  ///
+  /// This endpoint is intentionally separate from history reads: the normal
+  /// Public Ayue room can start its ensure request in parallel with history,
+  /// while retries and multiple devices converge on one server message id.
+  Future<AyuePublicOnboardingResult> ensurePublicAyueOnboarding(
+    String userId, {
+    String? aiRoomId,
+  }) async {
+    final body = <String, dynamic>{'user_id': userId};
+    final roomId = aiRoomId?.trim() ?? '';
+    if (roomId.isNotEmpty) body['ai_room_id'] = roomId;
+    final json = await _post('/api/public-ayue/onboarding/ensure', body);
+    return AyuePublicOnboardingResult.fromJson(json);
   }
 
   Future<AyueRecentContextState> getRecentContextStatus({
@@ -882,14 +1047,42 @@ class AyueV3ApiService {
     }).then((_) {});
   }
 
+  Future<AyueProfileMemory> addProfileMemory({
+    required String userId,
+    required String label,
+    required String stance,
+    required String requestId,
+  }) async {
+    final json = await _post('/api/profile/memories/add', <String, dynamic>{
+      'user_id': userId,
+      'label': label,
+      'stance': stance,
+      'request_id': requestId,
+    });
+    final raw = json['memory'];
+    if (raw is! Map) {
+      throw const AyueV3ApiException('Server 沒有回傳已新增的阿月記憶。');
+    }
+    final memory = AyueProfileMemory.fromJson(Map<String, dynamic>.from(raw));
+    if (memory.key.isEmpty || memory.label.isEmpty) {
+      throw const AyueV3ApiException('新增的阿月記憶格式不完整。');
+    }
+    return memory;
+  }
+
   Future<void> updateSettings({
     required String userId,
-    required String proactiveFrequency,
+    bool? proactiveCareEnabled,
+    String? proactiveFrequency,
   }) {
-    return _post('/api/settings', <String, dynamic>{
-      'user_id': userId,
-      'proactive_frequency': proactiveFrequency,
-    }).then((_) {});
+    final body = <String, dynamic>{'user_id': userId};
+    if (proactiveCareEnabled != null) {
+      body['proactive_care_enabled'] = proactiveCareEnabled;
+    }
+    if (proactiveFrequency != null) {
+      body['proactive_frequency'] = proactiveFrequency;
+    }
+    return _post('/api/settings', body).then((_) {});
   }
 
   Stream<AyueV3StreamEvent> streamPublicMessage({
@@ -900,6 +1093,9 @@ class AyueV3ApiService {
     String? aiRoomId,
     String? choiceId,
     String? choiceAction,
+    String? focusedMatchId,
+    String? focusedMatchNamespace,
+    int? focusedMatchRevision,
     DeviceLocationSnapshot? deviceLocation,
   }) async* {
     final request =
@@ -915,6 +1111,11 @@ class AyueV3ApiService {
             'assessment_action': assessmentAction,
             if (choiceId?.isNotEmpty == true) 'choice_id': choiceId,
             if (choiceAction?.isNotEmpty == true) 'choice_action': choiceAction,
+            if (focusedMatchId?.trim().isNotEmpty == true)
+              'focused_match_id': focusedMatchId!.trim(),
+            if (focusedMatchNamespace?.trim().isNotEmpty == true)
+              'focused_match_namespace': focusedMatchNamespace!.trim(),
+            'focused_match_revision': ?focusedMatchRevision,
             if (aiRoomId != null && aiRoomId.isNotEmpty) 'ai_room_id': aiRoomId,
             if (deviceLocation != null)
               'device_location': deviceLocation.toRequestJson(),
@@ -1000,12 +1201,21 @@ class AyueV3ApiService {
     required String userId,
     bool confirmed = false,
     bool forceNew = true,
+    String source = 'explicit_next',
+    Map<String, dynamic>? searchContext,
+    String? originRoomId,
+    String? idempotencyKey,
   }) async {
     final json = await _post('/api/match/request', <String, dynamic>{
       'user_id': userId,
-      'source': 'explicit_next',
+      'source': source,
       'force_new': forceNew,
       'confirmed': confirmed,
+      'search_context': ?searchContext,
+      if (originRoomId?.trim().isNotEmpty == true)
+        'origin_room_id': originRoomId!.trim(),
+      if (idempotencyKey?.trim().isNotEmpty == true)
+        'idempotency_key': idempotencyKey!.trim(),
     });
     return json['status']?.toString() ?? '';
   }
@@ -1121,6 +1331,22 @@ class AyueV3ApiService {
     return _eventFromEnvelope(json);
   }
 
+  Future<AyueCalendarEvent> updateCalendarEvent({
+    required String userId,
+    required AyueCalendarEvent event,
+    required Map<String, dynamic> changes,
+  }) async {
+    final json = await _patch(
+      '/api/calendar/events/${Uri.encodeComponent(event.eventId)}',
+      <String, dynamic>{
+        'user_id': userId,
+        'expected_revision': event.revision,
+        ...changes,
+      },
+    );
+    return _eventFromEnvelope(json);
+  }
+
   Future<AyueCalendarEvent> rescheduleCalendarEvent({
     required String userId,
     required AyueCalendarEvent event,
@@ -1134,6 +1360,7 @@ class AyueV3ApiService {
       '/api/calendar/events/${Uri.encodeComponent(event.eventId)}/reschedule',
       <String, dynamic>{
         'user_id': userId,
+        'expected_revision': event.revision,
         'date': date,
         'start_time': startTime,
         'end_time': endTime,
@@ -1325,8 +1552,14 @@ class AyueV3ApiService {
     return _mapList(json['rooms']);
   }
 
-  Future<Map<String, dynamic>> createAiRoom(String userId) async {
-    return _post('/api/ai_rooms', <String, dynamic>{'user_id': userId});
+  Future<Map<String, dynamic>> createAiRoom(
+    String userId, {
+    String roomKind = 'conversation',
+  }) async {
+    return _post('/api/ai_rooms', <String, dynamic>{
+      'user_id': userId,
+      'room_kind': roomKind,
+    });
   }
 
   Future<Map<String, dynamic>> renameAiRoom({

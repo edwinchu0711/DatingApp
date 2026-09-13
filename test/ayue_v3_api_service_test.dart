@@ -111,6 +111,60 @@ void main() {
     expect(proactive.originRoomId, 'ai_room::owner::origin');
   });
 
+  test('proactive result parses a safe source entry for the original room', () {
+    final proactive = ProactiveCheckResponse.fromJson({
+      'has_new': true,
+      'type': 'match_proposal',
+      'message': '已整理好邀請',
+      'origin_room_id': 'ai_room::owner::match_hub',
+      'source_room_id': 'ai_room::owner::origin',
+      'source_entry': {
+        'room_id': 'ai_room::owner::origin',
+        'message_id': 'system-event:source-entry',
+        'sender_id': 'untrusted-value',
+        'content': '我找到一位可以介紹給你的人，介紹放在阿月牽線。',
+        'message_type': 'text',
+        'metadata': {
+          'event_type': 'match_proposal_ready',
+          'destination_room_id': 'ai_room::owner::match_hub',
+          'focus_match_id': 'match-1',
+          'proposal_namespace': 'relationship_match',
+          'match_id': 'match-1',
+          'private_user_id': 'must-not-leak',
+        },
+      },
+    });
+
+    final entry = proactive.sourceEntry;
+    expect(entry, isNotNull);
+    expect(entry!.roomId, 'ai_room::owner::origin');
+    expect(entry.messageId, 'system-event:source-entry');
+    expect(entry.content, contains('介紹放在阿月牽線'));
+    expect(entry.senderId, 'ai_assistant');
+    expect(entry['destination_room_id'], isNull);
+    expect(entry.metadata['destination_room_id'], 'ai_room::owner::match_hub');
+    expect(entry.metadata['focus_match_id'], 'match-1');
+    expect(entry.metadata.containsKey('private_user_id'), isFalse);
+  });
+
+  test('source entry is ignored without a stable id or room', () {
+    expect(
+      parseSafeProactiveSourceEntry({
+        'content': '沒有可安全合併的訊息',
+        'message_type': 'text',
+      }),
+      isNull,
+    );
+    expect(
+      parseSafeProactiveSourceEntry({
+        'room_id': 'room',
+        'message_id': 'id',
+        'content': '   ',
+      }),
+      isNull,
+    );
+  });
+
   test(
     'match decision sends CAS fields and exposes bounded 409 state',
     () async {
@@ -297,6 +351,75 @@ void main() {
     },
   );
 
+  test('profile edits are mirrored to the Mongo profile endpoint', () async {
+    late http.Request captured;
+    final client = MockClient((request) async {
+      captured = request;
+      return http.Response.bytes(utf8.encode('{"status":"success"}'), 200);
+    });
+    final service = AyueV3ApiService(
+      baseUrl: 'http://example.test',
+      client: client,
+    );
+
+    await service.syncProfileToMongo(
+      userId: 'user-1',
+      data: {
+        'name': '新名字',
+        'phone': '0912345678',
+        'age': 28,
+        'region': '高雄市',
+        'photo_id': 'photo-1',
+        'userinfo': '喜歡散步',
+      },
+    );
+
+    expect(captured.method, 'PATCH');
+    expect(captured.url.path, '/api/profile');
+    expect(jsonDecode(captured.body), {
+      'user_id': 'user-1',
+      'name': '新名字',
+      'phone': '0912345678',
+      'age': 28,
+      'region': '高雄市',
+      'photo_id': 'photo-1',
+      'userinfo': '喜歡散步',
+    });
+  });
+
+  test('place autocomplete stays on the server-owned endpoint', () async {
+    late http.Request sent;
+    final service = AyueV3ApiService(
+      baseUrl: 'http://example.test',
+      client: MockClient((request) async {
+        sent = request;
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'suggestions': [
+                {
+                  'provider': 'google',
+                  'place_id': 'ChIJplace',
+                  'name': '台北車站',
+                  'address': '台北市中正區',
+                  'description': '台北車站，台北市中正區',
+                },
+              ],
+            }),
+          ),
+          200,
+        );
+      }),
+    );
+
+    final suggestions = await service.autocompletePlaces(input: '台北車');
+
+    expect(sent.method, 'POST');
+    expect(sent.url.path, '/api/places/autocomplete');
+    expect(jsonDecode(sent.body), {'input': '台北車'});
+    expect(suggestions.single['name'], '台北車站');
+  });
+
   test('calendar cancel echoes the server revision', () async {
     late Map<String, dynamic> sent;
     final client = MockClient((request) async {
@@ -393,6 +516,7 @@ void main() {
       '/api/calendar/events/date-event-1/reschedule',
     );
     expect(proposalBody['activity'], '吃晚餐');
+    expect(proposalBody['expected_revision'], 3);
     expect(proposalBody['budget'], '每人 500');
     expect(proposalBody['date'], '2026-08-30');
     expect(proposed.status, 'pending_reconfirmation');

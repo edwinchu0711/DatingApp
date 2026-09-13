@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'package:flutter/material.dart';
 
 class AdaptiveChatTitle extends StatelessWidget {
@@ -8,8 +9,8 @@ class AdaptiveChatTitle extends StatelessWidget {
     builder: (context, constraints) {
       final style =
           Theme.of(context).textTheme.titleMedium ??
-          const TextStyle(fontSize: 16);
-      final original = style.fontSize ?? 16;
+          const TextStyle(fontSize: AppFontSize.medium);
+      final original = AppFontSize.resolve(style.fontSize);
       final painter = TextPainter(
         textDirection: Directionality.of(context),
         maxLines: 1,
@@ -22,10 +23,10 @@ class AdaptiveChatTitle extends StatelessWidget {
           style: style.copyWith(fontSize: size),
         );
         painter.layout();
-        if (painter.width <= constraints.maxWidth || size <= original * .85) {
+        if (painter.width <= constraints.maxWidth || size == AppFontSize.small) {
           break;
         }
-        size = (size - .25).clamp(original * .85, original);
+        size = size == AppFontSize.large ? AppFontSize.medium : AppFontSize.small;
       }
       painter.dispose();
       return Text(

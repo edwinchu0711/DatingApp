@@ -508,6 +508,67 @@ class UserReportResult {
   const UserReportResult({required this.reportId, required this.reviewStatus});
 }
 
+/// The cursor is supplied by the server without converting its timestamp to a
+/// DateTime, preserving sub-millisecond precision and same-timestamp rows.
+class ChatHistoryCursor {
+  final num timestamp;
+  final String id;
+  const ChatHistoryCursor(this.timestamp, this.id);
+}
+
+class ChatHistoryPage {
+  final List<Map<String, dynamic>> rawMessages;
+  final bool hasMore;
+  final ChatHistoryCursor? nextBefore;
+  final bool canonicalEnvelopePresent;
+  final Object? canonicalCoordination;
+
+  ChatHistoryPage.fromJson(Map<String, dynamic> body)
+    : rawMessages = (body['messages'] as List? ?? const [])
+          .whereType<Map>()
+          .map((value) => Map<String, dynamic>.from(value))
+          .toList(),
+      hasMore = body['has_more'] == true,
+      nextBefore =
+          body['next_before'] is num && body['next_before_id'] is String
+          ? ChatHistoryCursor(
+              body['next_before'] as num,
+              body['next_before_id'] as String,
+            )
+          : null,
+      canonicalEnvelopePresent = body.containsKey('date_coordination'),
+      canonicalCoordination = body['date_coordination'];
+
+  List<ChatMessage> project(
+    String owner,
+    String contact, {
+    List<Map<String, dynamic>>? rows,
+  }) {
+    final projected =
+        projectRelationshipDateHistory(
+              rows ?? rawMessages,
+              canonicalEnvelopePresent: canonicalEnvelopePresent,
+              canonicalCoordination: canonicalCoordination,
+            )
+            .map(
+              (row) => ChatMessage.fromApiJson(
+                row,
+                currentUserId: owner,
+                contactId: contact,
+              ),
+            )
+            .toList();
+    // Preserve server ordering for timestamp ties, including sub-millisecond
+    // timestamps that DateTime display conversion rounds to the same value.
+    final indexed = projected.asMap().entries.toList()
+      ..sort((left, right) {
+        final time = right.value.timestamp.compareTo(left.value.timestamp);
+        return time != 0 ? time : right.key.compareTo(left.key);
+      });
+    return indexed.map((entry) => entry.value).toList();
+  }
+}
+
 class ChatService {
   static const String configuredBaseUrl = String.fromEnvironment(
     'MATCHMAKER_API_URL',
@@ -573,11 +634,28 @@ class ChatService {
   Future<List<ChatMessage>> getMessages({
     required String currentUserId,
     required String contactId,
+  }) async => (await getMessagesPage(
+    currentUserId: currentUserId,
+    contactId: contactId,
+    limit: null,
+  )).project(currentUserId, contactId);
+
+  Future<ChatHistoryPage> getMessagesPage({
+    required String currentUserId,
+    required String contactId,
+    int? limit = 50,
+    ChatHistoryCursor? before,
+    ChatHistoryCursor? through,
   }) async {
     try {
       final uri = Uri.parse('$_baseUrl/api/messages/$contactId').replace(
         queryParameters: {
           'user_id': currentUserId,
+          if (through == null && limit != null) 'limit': '$limit',
+          if (before != null) 'before': '${before.timestamp}',
+          if (before != null) 'before_id': before.id,
+          if (through != null) 'through': '${through.timestamp}',
+          if (through != null) 'through_id': through.id,
           // Some deployments sit behind a CDN that cached this polling GET
           // despite its dynamic risk metadata. A nonce guarantees every poll
           // observes the canonical message history.
@@ -592,29 +670,14 @@ class ChatService {
       }
       final json =
           jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
-      final rawMessages = json['messages'];
-      if (rawMessages is! List) return [];
-      final projectedMessages = projectRelationshipDateHistory(
-        rawMessages,
-        canonicalEnvelopePresent: json.containsKey('date_coordination'),
-        canonicalCoordination: json['date_coordination'],
-      );
-      final messages = projectedMessages
-          .map(
-            (item) => ChatMessage.fromApiJson(
-              item,
-              currentUserId: currentUserId,
-              contactId: contactId,
-            ),
-          )
-          .toList();
-      messages.sort((a, b) => b.timestamp.compareTo(a.timestamp));
-      return messages;
+      return ChatHistoryPage.fromJson(json);
     } catch (e) {
       debugPrint('getMessages Error: $e');
       rethrow;
     }
   }
+
+  void dispose() => _client.close();
 
   Future<ChatMessage> sendMessage({
     required String senderId,

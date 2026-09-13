@@ -18,7 +18,7 @@ void main() {
     expect(chat, contains('const MatchChatPage()'));
   });
 
-  test('多 AI 房間會持續同步配對進度與持久化提案入口', () {
+  test('多 阿月房間會持續同步配對進度與持久化提案入口', () {
     final source = File('lib/pages/match_chat_page.dart').readAsStringSync();
     final initStart = source.indexOf('Future<void> _initializeAiRoom');
     final initEnd = source.indexOf('Future<void> _loadAiRooms', initStart);
@@ -35,7 +35,7 @@ void main() {
     expect(finalState, contains('response.matchStateChanged'));
     expect(finalState, contains('_refreshMatchStatus()'));
     expect(source, contains("'match_proposal_ready'"));
-    expect(source, contains("const Text('查看提案')"));
+    expect(source, contains("const Text('查看這張邀請')"));
     for (final step in <String>[
       'candidate_qualification',
       'matchmaker_request',

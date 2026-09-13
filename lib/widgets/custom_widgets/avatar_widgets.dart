@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import '../cached_app_image.dart';
 import 'dart:io' show File;
 import 'dart:math' as math;
@@ -176,7 +177,7 @@ class VibeTag extends StatelessWidget {
               color: filled
                   ? DreamyColors.brandForeground(context)
                   : DreamyColors.textPrimaryColor(context),
-              fontSize: 12,
+              fontSize: AppFontSize.small,
               fontWeight: filled ? FontWeight.w500 : FontWeight.w400,
             ),
           ),
@@ -338,7 +339,7 @@ class _AvatarContextMenuOverlayState extends State<_AvatarContextMenuOverlay>
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: textPrimary,
-                              fontSize: 13.5,
+                              fontSize: AppFontSize.medium,
                               fontWeight: FontWeight.w600,
                             ),
                           ),

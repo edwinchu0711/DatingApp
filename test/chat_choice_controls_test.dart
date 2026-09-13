@@ -1,4 +1,5 @@
 import 'package:dating_app/widgets/chat_choice_controls.dart';
+import 'package:dating_app/services/app_voice/app_voice_visible_choice_registry.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -40,6 +41,84 @@ Map<String, dynamic> _choice(String state, {String? selected}) => {
 };
 
 void main() {
+  test('visible choice wording is flexible but rejects mixed intent', () {
+    for (final phrase in <String>['確認', '好啊', '可以', '沒問題', '幫我確認', 'OK']) {
+      expect(appVoiceVisibleChoiceAction(phrase), 'confirm', reason: phrase);
+    }
+    for (final phrase in <String>['取消', '先不要', '算了', '幫我取消']) {
+      expect(appVoiceVisibleChoiceAction(phrase), 'cancel', reason: phrase);
+    }
+    expect(appVoiceVisibleChoiceAction('不要取消'), isNull);
+    expect(appVoiceVisibleChoiceAction('好，但是先等等'), isNull);
+  });
+
+  testWidgets(
+    'voice activation invokes the same visible button callback once',
+    (tester) async {
+      final selections = <String>[];
+      await tester.pumpWidget(
+        _host(
+          choice: _choice('pending'),
+          onSelected: (id, action) async => selections.add('$id:$action'),
+        ),
+      );
+      await tester.pump();
+      expect(
+        AppVoiceVisibleChoiceRegistry.instance.hasActionableChoice,
+        isTrue,
+      );
+
+      final first = await AppVoiceVisibleChoiceRegistry.instance.activate(
+        'confirm',
+      );
+      final repeated = await AppVoiceVisibleChoiceRegistry.instance.activate(
+        'confirm',
+      );
+
+      expect(first.activated, isTrue);
+      expect(repeated.status, AppVoiceVisibleChoiceStatus.none);
+      expect(selections, <String>['choice-1:confirm']);
+      expect(
+        AppVoiceVisibleChoiceRegistry.instance.hasActionableChoice,
+        isFalse,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('voice activation refuses an ambiguous pair of visible choices', (
+    tester,
+  ) async {
+    final selections = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: <Widget>[
+              ChatChoiceControls(
+                rawChoice: {..._choice('pending'), 'id': 'choice-a'},
+                onSelected: (id, action) async => selections.add('$id:$action'),
+              ),
+              ChatChoiceControls(
+                rawChoice: {..._choice('pending'), 'id': 'choice-b'},
+                onSelected: (id, action) async => selections.add('$id:$action'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final result = await AppVoiceVisibleChoiceRegistry.instance.activate(
+      'confirm',
+    );
+
+    expect(result.status, AppVoiceVisibleChoiceStatus.ambiguous);
+    expect(selections, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'pending controls render inside the AI bubble in cancel-confirm order',
     (tester) async {

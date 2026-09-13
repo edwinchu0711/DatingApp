@@ -53,6 +53,153 @@ class MediatorCardPayload {
   }
 }
 
+/// Return a bounded string from a server supplied proactive entry field.
+///
+/// Proactive responses are consumed by a polling UI, so an entry is treated as
+/// an optional hint until it passes the same basic identity checks as a saved
+/// chat message.  Keeping this boundary here means callers never need to
+/// trust arbitrary fields from the response when merging it into a room.
+String _safeProactiveEntryString(Object? value, {int maxLength = 512}) {
+  if (value is! String) return '';
+  final text = value.trim();
+  if (text.isEmpty) return '';
+  return text.length <= maxLength ? text : text.substring(0, maxLength);
+}
+
+double _proactiveEntryTimestamp(Object? value) {
+  if (value is num) return value.toDouble();
+  final parsed = DateTime.tryParse(value?.toString() ?? '');
+  return parsed == null ? 0 : parsed.millisecondsSinceEpoch / 1000;
+}
+
+/// A privacy-safe message that a global proactive response can point back to
+/// in the room where the user's request started.
+class ProactiveSourceEntry {
+  final String roomId;
+  final String messageId;
+  final String content;
+  final String messageType;
+  final String senderId;
+  final double timestamp;
+  final Map<String, dynamic> metadata;
+
+  const ProactiveSourceEntry({
+    required this.roomId,
+    required this.messageId,
+    required this.content,
+    required this.messageType,
+    this.senderId = 'ai_assistant',
+    this.timestamp = 0,
+    this.metadata = const {},
+  });
+
+  /// Keep compatibility with code that treats API payloads as maps while the
+  /// rest of the client migrates to the typed source entry.
+  dynamic operator [](String key) => toMessageJson()[key];
+
+  Map<String, dynamic> toMessageJson() => <String, dynamic>{
+    'room_id': roomId,
+    'message_id': messageId,
+    'sender_id': senderId,
+    'content': content,
+    'message_type': messageType,
+    'metadata': Map<String, dynamic>.from(metadata),
+    'timestamp': timestamp,
+  };
+}
+
+/// Normalize the optional `source_entry` returned with a global proactive
+/// event into the same shape used by the room history endpoint.
+///
+/// The server owns the actual room membership and message id.  The client only
+/// accepts the entry when both are present; the page still checks that the
+/// room belongs to the currently open conversation before inserting it.
+ProactiveSourceEntry? parseSafeProactiveSourceEntry(
+  Object? raw, {
+  String fallbackRoomId = '',
+}) {
+  if (raw is! Map) return null;
+  final source = Map<String, dynamic>.from(raw);
+  final metadataRaw = source['metadata'];
+  final rawMetadata = metadataRaw is Map
+      ? Map<String, dynamic>.from(metadataRaw)
+      : <String, dynamic>{};
+
+  String firstString(Iterable<Object?> values, {int maxLength = 512}) {
+    for (final value in values) {
+      final text = _safeProactiveEntryString(value, maxLength: maxLength);
+      if (text.isNotEmpty) return text;
+    }
+    return '';
+  }
+
+  final roomId = firstString([
+    source['room_id'],
+    source['ai_room_id'],
+    source['source_room_id'],
+    source['origin_room_id'],
+    fallbackRoomId,
+  ], maxLength: 256);
+  final messageId = firstString([
+    source['message_id'],
+    source['_id'],
+    source['id'],
+    source['entry_id'],
+    rawMetadata['message_id'],
+  ], maxLength: 256);
+  final content = firstString([
+    source['content'],
+    source['message'],
+    source['text'],
+  ], maxLength: 2000);
+  if (roomId.isEmpty || messageId.isEmpty || content.isEmpty) return null;
+
+  // Only copy fields needed to render a pointer/card and navigate back to the
+  // correct Hub entry.  Participant ids and arbitrary response fields never
+  // become part of the room message projected to the user.
+  const metadataKeys = <String>{
+    'event_type',
+    'proposal_room_id',
+    'destination_room_id',
+    'focus_match_id',
+    'proposal_namespace',
+    'match_id',
+    'canonical_status',
+    'status',
+    'stage',
+    'proposal_revision',
+    'source_room_id',
+    'source_room_title',
+    'source_summary',
+  };
+  final metadata = <String, dynamic>{};
+  for (final key in metadataKeys) {
+    final value = rawMetadata[key] ?? source[key];
+    if (value == null) continue;
+    if (value is String) {
+      final text = _safeProactiveEntryString(value, maxLength: 512);
+      if (text.isNotEmpty) metadata[key] = text;
+    } else if (value is num && key == 'proposal_revision') {
+      metadata[key] = value.toInt();
+    } else if (value is bool && key == 'canonical_status') {
+      metadata[key] = value;
+    }
+  }
+  final eventType = _safeProactiveEntryString(source['message_type']);
+  final messageType = eventType == 'mediator_card' ? eventType : 'text';
+  return ProactiveSourceEntry(
+    roomId: roomId,
+    messageId: messageId,
+    senderId: 'ai_assistant',
+    content: content,
+    messageType: messageType,
+    metadata: metadata,
+    timestamp: _proactiveEntryTimestamp(
+      source['timestamp'] ?? source['created_at'] ?? source['updated_at'],
+    ),
+  );
+}
+
 class ProactiveCheckResponse {
   final bool hasNew;
   final String message;
@@ -62,6 +209,7 @@ class ProactiveCheckResponse {
   final int unreadCount;
   final String proposalRoomId;
   final String originRoomId;
+  final ProactiveSourceEntry? sourceEntry;
   final Map<String, dynamic> metadata;
 
   const ProactiveCheckResponse({
@@ -73,6 +221,7 @@ class ProactiveCheckResponse {
     this.unreadCount = 0,
     this.proposalRoomId = '',
     this.originRoomId = '',
+    this.sourceEntry,
     this.metadata = const {},
   });
 
@@ -86,6 +235,13 @@ class ProactiveCheckResponse {
     if (!metadata.containsKey('matches') && json['matches'] is List) {
       metadata['matches'] = json['matches'];
     }
+    final sourceRoomId = json['source_room_id']?.toString() ?? '';
+    final sourceEntry = parseSafeProactiveSourceEntry(
+      json['source_entry'],
+      fallbackRoomId: sourceRoomId.isNotEmpty
+          ? sourceRoomId
+          : json['origin_room_id']?.toString() ?? '',
+    );
     return ProactiveCheckResponse(
       hasNew: json['has_new'] == true,
       message: json['message']?.toString() ?? '',
@@ -95,6 +251,7 @@ class ProactiveCheckResponse {
       unreadCount: _intFromJson(json['unread_count']),
       proposalRoomId: json['proposal_room_id']?.toString() ?? '',
       originRoomId: json['origin_room_id']?.toString() ?? '',
+      sourceEntry: sourceEntry,
       metadata: metadata,
     );
   }
@@ -265,11 +422,19 @@ class PersonalityChatResponse {
   final String reply;
   final bool isComplete;
   final List<String> answerTemplates;
+  final String status;
+  final String? errorCode;
+  final bool retryable;
+
+  bool get hasProviderError => status == 'error' || errorCode != null;
 
   const PersonalityChatResponse({
     required this.reply,
     required this.isComplete,
     this.answerTemplates = const [],
+    this.status = 'success',
+    this.errorCode,
+    this.retryable = false,
   });
 
   factory PersonalityChatResponse.fromJson(Map<String, dynamic> json) {
@@ -277,6 +442,9 @@ class PersonalityChatResponse {
     return PersonalityChatResponse(
       reply: json['reply']?.toString() ?? '',
       isComplete: json['is_complete'] == true,
+      status: json['status']?.toString() ?? 'success',
+      errorCode: json['error_code']?.toString(),
+      retryable: json['retryable'] == true,
       answerTemplates: templates is List
           ? templates
                 .map((template) => template.toString().trim())
@@ -367,6 +535,7 @@ class MatchingAnalysis {
   final List<ProfileMemoryItem> profileMemories;
   final bool isBigFiveComplete;
   final String proactiveFrequency;
+  final bool proactiveCareEnabled;
   final bool onboardingCompleted;
 
   const MatchingAnalysis({
@@ -377,6 +546,7 @@ class MatchingAnalysis {
     this.profileMemories = const [],
     required this.isBigFiveComplete,
     required this.proactiveFrequency,
+    this.proactiveCareEnabled = true,
     this.onboardingCompleted = false,
   });
 
@@ -384,6 +554,23 @@ class MatchingAnalysis {
     final items = json['optimization_items'];
     final memories = json['profile_memories'];
     final deepSummary = json['my_deep_summary']?.toString() ?? '';
+    final legacyFrequency = json['proactive_frequency']?.toString() ?? 'none';
+    final rawCareEnabled = json['proactive_care_enabled'];
+    final careEnabled = rawCareEnabled is bool
+        ? rawCareEnabled
+        : !json.containsKey('proactive_frequency')
+        ? true
+        : {
+            '60',
+            '3600',
+            '86400',
+            'high',
+            'normal',
+            'low',
+            'on',
+            'true',
+            '1',
+          }.contains(legacyFrequency.toLowerCase());
     return MatchingAnalysis(
       currentContext: json['my_context']?.toString() ?? '尚無近期情境資料',
       personalitySummary: json['my_bf_summary']?.toString() ?? '尚無性格分析資料',
@@ -402,7 +589,8 @@ class MatchingAnalysis {
                 .toList()
           : const [],
       isBigFiveComplete: json['is_complete'] == true,
-      proactiveFrequency: json['proactive_frequency']?.toString() ?? 'none',
+      proactiveFrequency: legacyFrequency,
+      proactiveCareEnabled: careEnabled,
       onboardingCompleted: json['onboarding_completed'] == true,
     );
   }
@@ -672,14 +860,18 @@ class MatchmakingApiService {
     required String message,
     String? initialInterest,
     String state = 'big_five',
+    bool initialize = false,
+    String? clientMessageId,
   }) async {
     final json = await _post('/api/chat', {
       'user_id': userId,
       'message': message,
       'state': state,
+      if (initialize) 'initialize': true,
+      'client_message_id': ?clientMessageId,
       if (initialInterest != null && initialInterest.trim().isNotEmpty)
         'initial_interest': initialInterest.trim(),
-    });
+    }, timeout: const Duration(seconds: 65));
     return PersonalityChatResponse.fromJson(json);
   }
 
@@ -760,6 +952,26 @@ class MatchmakingApiService {
         .toList();
   }
 
+  /// Lightweight polling keeps the contacts response shape for compatibility
+  /// with servers that still return the full list when ignoring unread_for.
+  Future<int> getMediatorUnreadCount(String userId, String contactId) async {
+    final json = await _get('/api/contacts', {
+      'user_id': userId,
+      'unread_for': contactId,
+    });
+    final rawContacts = json['contacts'];
+    if (rawContacts is! List) {
+      throw const MatchmakingApiException('未讀狀態格式錯誤。');
+    }
+    for (final contact in rawContacts.whereType<Map>()) {
+      if (contact['id']?.toString() == contactId) {
+        final count = _intFromJson(contact['mediator_unread_count']);
+        return count < 0 ? 0 : count;
+      }
+    }
+    return 0;
+  }
+
   Future<List<MatchInvitation>> getNotifications(String userId) async {
     final json = await _get('/api/notifications', {'user_id': userId});
     final rawNotifications = json['notifications'];
@@ -775,12 +987,17 @@ class MatchmakingApiService {
 
   Future<void> updateSettings({
     required String userId,
-    required String proactiveFrequency,
+    bool? proactiveCareEnabled,
+    String? proactiveFrequency,
   }) async {
-    await _post('/api/settings', {
-      'user_id': userId,
-      'proactive_frequency': proactiveFrequency,
-    });
+    final body = <String, dynamic>{'user_id': userId};
+    if (proactiveCareEnabled != null) {
+      body['proactive_care_enabled'] = proactiveCareEnabled;
+    }
+    if (proactiveFrequency != null) {
+      body['proactive_frequency'] = proactiveFrequency;
+    }
+    await _post('/api/settings', body);
   }
 
   Future<void> completeOnboarding(String userId) async {

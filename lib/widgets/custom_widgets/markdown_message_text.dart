@@ -1,14 +1,15 @@
 import 'package:flutter/material.dart';
+import '../../theme/app_typography.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 
+import '../../services/assistant_text_presentation.dart';
 import 'dreamy_colors.dart';
 
 /// Renders chat bubble text with optional Markdown formatting.
 ///
-/// Plain text (no Markdown syntax) renders identically to a [Text] widget with
-/// the same style so existing bubble appearance is preserved. When the text
-/// contains Markdown, the [MarkdownBody] renderer takes over. Text is always
-/// selectable so users can long-press and copy conversation content.
+/// Assistant text uses one [MarkdownBody] throughout streaming and completion.
+/// Other plain text retains its existing [Text] appearance. Selectable content
+/// lets users long-press and copy conversation text.
 class MarkdownMessageText extends StatelessWidget {
   final String text;
   final Color color;
@@ -17,14 +18,18 @@ class MarkdownMessageText extends StatelessWidget {
   final TextDecoration? decoration;
   final bool selectable;
 
+  /// Keeps assistant text on one renderer from its first token through final.
+  final bool assistant;
+
   const MarkdownMessageText({
     super.key,
     required this.text,
     required this.color,
-    this.fontSize = 16,
+    this.fontSize = AppFontSize.medium,
     this.height = 1.5,
     this.decoration,
     this.selectable = true,
+    this.assistant = false,
   });
 
   static final RegExp _markdownHint = RegExp(
@@ -37,26 +42,29 @@ class MarkdownMessageText extends StatelessWidget {
   Widget build(BuildContext context) {
     final style = TextStyle(
       color: color,
-      fontSize: fontSize,
-      height: height,
+      fontSize: AppFontSize.resolve(fontSize),
+      height: assistant && height < 1.5 ? 1.5 : height,
       decoration: decoration,
     );
-    final isLight = DreamyColors.isLight(context) ||
+    final isLight =
+        DreamyColors.isLight(context) ||
         DreamyColors.isOtterLight(context) ||
         DreamyColors.isRetro(context);
 
-    if (!_hasMarkdown || decoration != null) {
+    if ((!assistant && !_hasMarkdown) || decoration != null) {
       final child = Text(text, style: style);
       if (!selectable) return child;
       return SelectionArea(child: child);
     }
 
     final body = MarkdownBody(
-      data: text,
+      data: assistant ? formatAssistantPresentation(text) : text,
       selectable: selectable,
       softLineBreak: true,
       styleSheet: MarkdownStyleSheet(
         p: style,
+        pPadding: EdgeInsets.zero,
+        blockSpacing: assistant ? 10 : 8,
         strong: style.copyWith(fontWeight: FontWeight.w700),
         em: style.copyWith(fontStyle: FontStyle.italic),
         del: style.copyWith(decoration: TextDecoration.lineThrough),
@@ -66,7 +74,7 @@ class MarkdownMessageText extends StatelessWidget {
         ),
         code: style.copyWith(
           fontFamily: 'monospace',
-          fontSize: fontSize * 0.92,
+          fontSize: AppFontSize.small,
           backgroundColor: color.withValues(alpha: isLight ? 0.08 : 0.18),
         ),
         codeblockDecoration: BoxDecoration(
@@ -83,28 +91,37 @@ class MarkdownMessageText extends StatelessWidget {
         ),
         blockquoteDecoration: BoxDecoration(
           border: Border(
-            left: BorderSide(
-              color: color.withValues(alpha: 0.35),
-              width: 3,
-            ),
+            left: BorderSide(color: color.withValues(alpha: 0.35), width: 3),
           ),
         ),
         blockquotePadding: const EdgeInsets.only(left: 10),
-        h1: style.copyWith(fontSize: fontSize * 1.3, fontWeight: FontWeight.w700),
-        h2: style.copyWith(fontSize: fontSize * 1.2, fontWeight: FontWeight.w700),
-        h3: style.copyWith(fontSize: fontSize * 1.1, fontWeight: FontWeight.w700),
-        h4: style.copyWith(fontSize: fontSize * 1.05, fontWeight: FontWeight.w700),
-        h5: style.copyWith(fontSize: fontSize * 1.02, fontWeight: FontWeight.w700),
+        h1: style.copyWith(
+          fontSize: AppFontSize.large,
+          fontWeight: FontWeight.w700,
+        ),
+        h2: style.copyWith(
+          fontSize: AppFontSize.large,
+          fontWeight: FontWeight.w700,
+        ),
+        h3: style.copyWith(
+          fontSize: AppFontSize.large,
+          fontWeight: FontWeight.w700,
+        ),
+        h4: style.copyWith(
+          fontSize: AppFontSize.medium,
+          fontWeight: FontWeight.w700,
+        ),
+        h5: style.copyWith(
+          fontSize: AppFontSize.medium,
+          fontWeight: FontWeight.w700,
+        ),
         h6: style,
         listBullet: style,
         listBulletPadding: const EdgeInsets.only(right: 6),
-        listIndent: 18,
+        listIndent: assistant ? 22 : 18,
         horizontalRuleDecoration: BoxDecoration(
           border: Border(
-            top: BorderSide(
-              color: color.withValues(alpha: 0.25),
-              width: 1,
-            ),
+            top: BorderSide(color: color.withValues(alpha: 0.25), width: 1),
           ),
         ),
       ),

@@ -1,7 +1,9 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'package:flutter/material.dart';
 
 import '../services/ayue_v3_api_service.dart';
 import 'custom_widgets.dart';
+import 'google_place_search_field.dart';
 
 class RelationshipDateCoordinationCard extends StatefulWidget {
   final String currentUserId;
@@ -128,6 +130,7 @@ class _RelationshipDateCoordinationCardState
   @override
   Widget build(BuildContext context) {
     final form = _form;
+    final readyToConfirm = relationshipDateFormReady(form);
     final confirmations = widget.metadata['confirmations'] is Map
         ? Map<String, dynamic>.from(widget.metadata['confirmations'] as Map)
         : const <String, dynamic>{};
@@ -177,7 +180,7 @@ class _RelationshipDateCoordinationCardState
                   form['activity'].toString(),
                   style: const TextStyle(
                     fontWeight: FontWeight.w600,
-                    fontSize: 14,
+                    fontSize: AppFontSize.medium,
                   ),
                 ),
               if ((form['date']?.toString() ?? '').isNotEmpty) ...[
@@ -192,13 +195,6 @@ class _RelationshipDateCoordinationCardState
                 const SizedBox(height: 6),
                 Text(
                   '地點：${form['location']}',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ],
-              if ((form['budget']?.toString() ?? '').isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Text(
-                  '預算：${form['budget']}',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ],
@@ -239,22 +235,32 @@ class _RelationshipDateCoordinationCardState
             if (_status == 'active') ...[
               const SizedBox(height: 10),
               Text(
-                mineConfirmed ? '你已確認，正在等對方。' : '編輯後需要雙方重新確認。',
+                mineConfirmed
+                    ? '你已確認，正在等對方。'
+                    : readyToConfirm
+                    ? '編輯後需要雙方重新確認。'
+                    : '請先編輯日期與開始、結束時間，再確認安排。',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(
-                    child: OutlinedButton(
+                    child: FilledButton(
                       onPressed: _busy ? null : _edit,
+                      style: FilledButton.styleFrom(
+                        foregroundColor: DreamyColors.brandForeground(context),
+                        backgroundColor: DreamyColors.brand(context),
+                      ),
                       child: const Text('編輯安排'),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: FilledButton(
-                      onPressed: _busy || mineConfirmed ? null : _confirm,
+                    child: OutlinedButton(
+                      onPressed: _busy || mineConfirmed || !readyToConfirm
+                          ? null
+                          : _confirm,
                       child: Text(mineConfirmed ? '已確認' : '確認安排'),
                     ),
                   ),
@@ -313,7 +319,6 @@ class _RelationshipDateEditorDialogState
 
   late final TextEditingController _activity;
   late final TextEditingController _location;
-  late final TextEditingController _budget;
   late final TextEditingController _notes;
   late DateTime _date;
   late TimeOfDay _start;
@@ -327,9 +332,6 @@ class _RelationshipDateEditorDialogState
     );
     _location = TextEditingController(
       text: widget.initial['location']?.toString() ?? '',
-    );
-    _budget = TextEditingController(
-      text: widget.initial['budget']?.toString() ?? '',
     );
     _notes = TextEditingController(
       text: widget.initial['notes']?.toString() ?? '',
@@ -356,7 +358,10 @@ class _RelationshipDateEditorDialogState
     return AlertDialog(
       title: const Text(
         '編輯共同約會',
-        style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+        style: TextStyle(
+          fontSize: AppFontSize.medium,
+          fontWeight: FontWeight.bold,
+        ),
       ),
       content: SingleChildScrollView(
         child: Column(
@@ -370,11 +375,14 @@ class _RelationshipDateEditorDialogState
                 visualDensity: VisualDensity.compact,
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                 leading: const Icon(Icons.calendar_today_outlined, size: 18),
-                title: const Text('日期 *', style: TextStyle(fontSize: 12.5)),
+                title: const Text(
+                  '日期 *',
+                  style: TextStyle(fontSize: AppFontSize.small),
+                ),
                 subtitle: Text(
                   _dateOnly(_date),
                   style: const TextStyle(
-                    fontSize: 13.5,
+                    fontSize: AppFontSize.medium,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -406,11 +414,9 @@ class _RelationshipDateEditorDialogState
               ],
             ),
             const SizedBox(height: 10),
-            SystemInputField(controller: _activity, label: '想做什麼'),
+            _activityField(),
             const SizedBox(height: 10),
-            SystemInputField(controller: _location, label: '地點'),
-            const SizedBox(height: 10),
-            SystemInputField(controller: _budget, label: '預算'),
+            _locationField(),
             const SizedBox(height: 10),
             SystemInputField(
               controller: _notes,
@@ -426,7 +432,7 @@ class _RelationshipDateEditorDialogState
           onPressed: () => Navigator.pop(context),
           style: TextButton.styleFrom(
             visualDensity: VisualDensity.compact,
-            textStyle: const TextStyle(fontSize: 12.5),
+            textStyle: const TextStyle(fontSize: AppFontSize.small),
           ),
           child: const Text('取消'),
         ),
@@ -438,12 +444,12 @@ class _RelationshipDateEditorDialogState
             'end_time': _clock(_end),
             'activity': _activity.text.trim(),
             'location': _location.text.trim(),
-            'budget': _budget.text.trim(),
+            'budget': '',
             'notes': _notes.text.trim(),
           }),
           style: FilledButton.styleFrom(
             visualDensity: VisualDensity.compact,
-            textStyle: const TextStyle(fontSize: 12.5),
+            textStyle: const TextStyle(fontSize: AppFontSize.small),
           ),
           child: const Text('儲存'),
         ),
@@ -469,6 +475,22 @@ class _RelationshipDateEditorDialogState
     if (picked != null) setState(() => _date = picked);
   }
 
+  Widget _activityField() {
+    return SystemInputField(
+      controller: _activity,
+      label: '想做什麼',
+      hint: '例如：吃飯、看電影或散步',
+    );
+  }
+
+  Widget _locationField() {
+    return GooglePlaceSearchField(
+      controller: _location,
+      label: '地點',
+      hint: '輸入店名或地址，例如：台北車站',
+    );
+  }
+
   Widget _timeDropdown(
     String label,
     TimeOfDay value,
@@ -481,23 +503,31 @@ class _RelationshipDateEditorDialogState
             .where((minutes) => minutes >= minimum && minutes <= maximum)
             .toList()
           ..sort();
-    return OtterDropdownField<int>(
-      value: _minutes(value),
-      isExpanded: true,
-      labelText: label,
-      hintText: label,
-      items: values
-          .map(
-            (minutes) => DropdownMenuItem<int>(
-              value: minutes,
-              child: Text(_clock(_fromMinutes(minutes))),
-            ),
-          )
-          .toList(),
-      onChanged: (minutes) {
-        if (minutes == null) return;
-        setState(() => save(_fromMinutes(minutes)));
-      },
+    // The two time fields share a narrow dialog row on phones. An inline
+    // label can consume the entire value width even though state did update.
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: Theme.of(context).textTheme.bodySmall),
+        const SizedBox(height: 4),
+        OtterDropdownField<int>(
+          value: _minutes(value),
+          isExpanded: true,
+          hintText: '選擇時間',
+          items: values
+              .map(
+                (minutes) => DropdownMenuItem<int>(
+                  value: minutes,
+                  child: Text(_clock(_fromMinutes(minutes))),
+                ),
+              )
+              .toList(),
+          onChanged: (minutes) {
+            if (minutes == null) return;
+            setState(() => save(_fromMinutes(minutes)));
+          },
+        ),
+      ],
     );
   }
 
@@ -505,10 +535,29 @@ class _RelationshipDateEditorDialogState
   void dispose() {
     _activity.dispose();
     _location.dispose();
-    _budget.dispose();
     _notes.dispose();
     super.dispose();
   }
+}
+
+bool relationshipDateFormReady(Map<String, dynamic> form) {
+  final date = DateTime.tryParse('${form['date'] ?? ''}');
+  if (date == null) return false;
+  if (form['all_day'] == true) return true;
+  final start = _parseTime(form['start_time']);
+  final end = _parseTime(form['end_time']);
+  if (start == null || end == null) return false;
+  final endDate = DateTime.tryParse('${form['end_date'] ?? form['date']}');
+  if (endDate == null) return false;
+  return DateTime(
+    endDate.year,
+    endDate.month,
+    endDate.day,
+    end.hour,
+    end.minute,
+  ).isAfter(
+    DateTime(date.year, date.month, date.day, start.hour, start.minute),
+  );
 }
 
 int? _asInt(dynamic value) {
@@ -533,7 +582,13 @@ TimeOfDay? _parseTime(dynamic value) {
   if (parts.length < 2) return null;
   final hour = int.tryParse(parts[0]);
   final minute = int.tryParse(parts[1]);
-  if (hour == null || minute == null || hour > 23 || minute > 59) return null;
+  if (hour == null ||
+      minute == null ||
+      hour < 0 ||
+      minute < 0 ||
+      hour > 23 ||
+      minute > 59)
+    return null;
   return TimeOfDay(hour: hour, minute: minute);
 }
 

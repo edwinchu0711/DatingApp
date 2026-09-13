@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
 import 'appwrite_config.dart';
 import 'mock_auth_service.dart';
+import 'profile_cache_repository.dart';
 
 class AuthService {
   final Client _client = AppwriteConfig.getClient();
@@ -23,10 +24,11 @@ class AuthService {
 
   /// In-memory profile cache. Profiles change rarely; caching avoids repeated
   /// Appwrite round-trips on every page load. Cleared on update/logout.
-  static final Map<String, models.Document> _profileCache = {};
+  static final ProfileCacheRepository _profileCache = ProfileCacheRepository();
+  static Stream<ProfileUpdate> get profileUpdates => _profileCache.updates;
 
-  AuthService() {
-    _account = Account(_client);
+  AuthService({Account? account}) {
+    _account = account ?? Account(_client);
     _databases = Databases(_client);
     _storage = Storage(_client);
   }
@@ -50,8 +52,10 @@ class AuthService {
   }
 
   static bool _loggingOut = false;
+  static Future<void>? _logoutInFlight;
   static Future<models.User?>? _refreshing;
-  Future<models.User?> refreshCurrentUser() => _loggingOut
+  Future<models.User?> refreshCurrentUser() =>
+      _loggingOut || AppSession.instance.explicitlySignedOut
       ? Future.value(null)
       : _refreshing ??= _refreshCurrentUser().whenComplete(
           () => _refreshing = null,
@@ -93,11 +97,14 @@ class AuthService {
 
   // Email/Password Login
   Future<models.Session> login(String email, String password) async {
-    if (useMock) return MockAuthService.login(email, password);
-    return await _account.createEmailPasswordSession(
-      email: email,
-      password: password,
-    );
+    final session = useMock
+        ? await MockAuthService.login(email, password)
+        : await _account.createEmailPasswordSession(
+            email: email,
+            password: password,
+          );
+    AppSession.instance.explicitlySignedOut = false;
+    return session;
   }
 
   // Email/Password Registration
@@ -117,7 +124,11 @@ class AuthService {
 
   // Google OAuth2 Sign In
   Future<void> signInWithGoogle() async {
-    if (useMock) return MockAuthService.signInWithGoogle();
+    if (useMock) {
+      await MockAuthService.signInWithGoogle();
+      AppSession.instance.explicitlySignedOut = false;
+      return;
+    }
     try {
       final callbackUrl = kIsWeb ? Uri.base.toString() : null;
       await _account.createOAuth2Session(
@@ -125,6 +136,7 @@ class AuthService {
         success: callbackUrl,
         failure: callbackUrl,
       );
+      AppSession.instance.explicitlySignedOut = false;
       debugPrint('✅ Appwrite session 建立成功');
     } catch (e) {
       debugPrint('❌ OAuth 錯誤: $e');
@@ -133,29 +145,50 @@ class AuthService {
   }
 
   // Logout
-  Future<void> logout() async {
-    if (useMock) return MockAuthService.logout();
+  Future<void> logout({Future<void>? beforeRemote}) => _logoutInFlight ??=
+      _performLogout(beforeRemote).whenComplete(() => _logoutInFlight = null);
+
+  Future<void> _performLogout(Future<void>? beforeRemote) async {
     _loggingOut = true;
-    await _clearAccountCache();
+    final clearing = _clearAccountCache().catchError((Object _) {});
     try {
-      await _account.deleteSession(sessionId: 'current');
+      // Push-target removal still needs the old authenticated session.
+      if (beforeRemote != null) {
+        await beforeRemote
+            .timeout(const Duration(seconds: 3), onTimeout: () {})
+            .catchError((Object _) {});
+      }
+      if (useMock) {
+        await MockAuthService.logout();
+      } else {
+        await _account
+            .deleteSession(sessionId: 'current')
+            .timeout(const Duration(seconds: 4));
+      }
     } catch (e) {
       // Ignore if no session exists
     } finally {
+      await clearing.timeout(const Duration(seconds: 1), onTimeout: () {});
       _loggingOut = false;
-      _profileCache.clear();
+      if (AppSession.instance.userId == null) _profileCache.clear();
     }
   }
 
   Future<void> _clearAccountCache() async {
     final userId = AppSession.instance.userId;
     // Revoke synchronously before any asynchronous cleanup or remote logout.
-    await AppSession.instance.signOut();
+    final clearing = AppSession.instance.signOut();
+    final signedOutEpoch = AppSession.instance.epoch;
     _profileCache.clear();
     ImageCacheRepository.instance.clearMemory();
+    await clearing;
     try {
       final prefs = await SharedPreferences.getInstance();
       for (final key in prefs.getKeys()) {
+        if (signedOutEpoch != AppSession.instance.epoch ||
+            AppSession.instance.userId != null) {
+          return;
+        }
         if ((userId != null &&
                 (key.contains(userId) &&
                     (key.startsWith('ai_rooms_cache_') ||
@@ -217,41 +250,32 @@ class AuthService {
   }
 
   // Get user profile from Appwrite
-  Future<models.Document> getUserProfile(String userId) async {
-    final cached = _profileCache[userId];
-    if (cached != null) return cached;
-    final owner = AppSession.instance.userId ?? userId;
-    if (AppSession.instance.readOnly) {
-      final saved = await AppCache.instance.load(owner, 'profile', userId);
-      if (saved != null) return models.Document.fromMap(saved);
-      throw StateError('此個人資料尚未快取');
-    }
-    final ticket = AppCache.instance.generation(owner);
-    final document = await _databases.getDocument(
-      databaseId: AppwriteConfig.databaseId,
-      collectionId: AppwriteConfig.collectionId,
-      documentId: userId,
-    );
-    if (!AppCache.instance.isCurrent(owner, ticket)) {
-      throw StateError('Account changed');
-    }
-    await AppCache.instance.save(
-      owner,
-      'profile',
-      userId,
-      document.toMap(),
-      ticket: ticket,
-    );
-    if (userId == AppSession.instance.userId &&
-        AppSession.instance.user != null) {
-      await AppSession.instance.verified(
-        AppSession.instance.user!,
-        hasProfile: true,
+  Future<models.Document> getUserProfile(
+    String userId, {
+    bool forceRefresh = false,
+  }) => _profileCache.load(
+    userId,
+    forceRefresh: forceRefresh,
+    fetch: () async {
+      final session = AppSession.instance;
+      final epoch = session.epoch;
+      final owner = session.userId;
+      final document = await _databases.getDocument(
+        databaseId: AppwriteConfig.databaseId,
+        collectionId: AppwriteConfig.collectionId,
+        documentId: userId,
       );
-    }
-    _profileCache[userId] = document;
-    return document;
-  }
+      if (epoch != session.epoch || owner != session.userId) {
+        throw StateError('Account changed');
+      }
+      if (userId == session.userId &&
+          session.user != null &&
+          !session.readOnly) {
+        await session.verified(session.user!, hasProfile: true);
+      }
+      return document;
+    },
+  );
 
   // Update user profile
   Future<models.Document> updateUserProfile({
@@ -259,15 +283,31 @@ class AuthService {
     required Map<String, dynamic> data,
   }) async {
     AppSession.instance.requireWrite();
+    final epoch = AppSession.instance.epoch;
+    final owner = AppSession.instance.userId ?? userId;
+    final ticket = AppCache.instance.generation(owner);
     final document = await _databases.updateDocument(
       databaseId: AppwriteConfig.databaseId,
       collectionId: AppwriteConfig.collectionId,
       documentId: userId,
       data: data,
     );
-    _profileCache[userId] = document;
-    final owner = AppSession.instance.userId ?? userId;
-    await AppCache.instance.save(owner, 'profile', userId, document.toMap());
+    if (epoch != AppSession.instance.epoch ||
+        owner != (AppSession.instance.userId ?? userId) ||
+        !AppCache.instance.isCurrent(owner, ticket)) {
+      throw StateError('Account changed');
+    }
+    _profileCache.remember(userId, document);
+    await AppCache.instance.save(
+      owner,
+      'profile',
+      userId,
+      document.toMap(),
+      ticket: ticket,
+    );
+    await AppCache.instance.save(owner, 'profile-meta', userId, {
+      'fetched_at': DateTime.now().toIso8601String(),
+    }, ticket: ticket);
     return document;
   }
 

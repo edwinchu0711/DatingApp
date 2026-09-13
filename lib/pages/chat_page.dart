@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'package:flutter/material.dart';
 
 class ChatPage extends StatelessWidget {
@@ -13,12 +14,12 @@ class ChatPage extends StatelessWidget {
           SizedBox(height: 16),
           Text(
             '聊天功能',
-            style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+            style: TextStyle(fontSize: AppFontSize.large, fontWeight: FontWeight.bold),
           ),
           SizedBox(height: 8),
           Text(
             '即將推出',
-            style: TextStyle(fontSize: 16, color: Colors.grey),
+            style: TextStyle(fontSize: AppFontSize.medium, color: Colors.grey),
           ),
         ],
       ),

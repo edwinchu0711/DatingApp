@@ -1,3 +1,6 @@
+import 'package:dating_app/theme/app_typography.dart';
+import 'dart:async';
+
 import '../widgets/cached_app_image.dart';
 import '../widgets/avatar_image_picker.dart';
 import 'dart:io';
@@ -13,18 +16,28 @@ import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/device_location_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../services/match_test_service.dart';
 import '../services/post_service.dart';
 import '../services/notification_api_service.dart';
 import '../services/push_notification_service.dart';
+import '../services/app_voice/app_voice_models.dart';
+import '../services/app_voice/app_voice_preferences.dart';
+import '../services/app_voice/app_voice_scope.dart';
+import '../services/app_session.dart';
+import '../services/main_tab_snapshot_cache.dart';
 import '../theme/app_theme.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
+import '../widgets/app_onboarding_dialog.dart';
 import '../widgets/post_detail_modal.dart';
 import '../widgets/profile_post_grid.dart';
 import 'create_post_page.dart';
 import 'ayue_memory_page.dart';
 import 'blocked_users_page.dart';
 import 'login_page.dart';
+import 'match_test_page.dart';
+import 'voice_assistant_settings_page.dart';
+import '../services/app_voice/app_voice_platform.dart';
 
 const List<String> _taiwanCities = [
   '台北市',
@@ -51,6 +64,26 @@ const List<String> _taiwanCities = [
   '連江縣',
 ];
 
+class _SettingsPageSnapshot {
+  const _SettingsPageSnapshot({
+    required this.userData,
+    required this.proactiveCareEnabled,
+    required this.notificationPreferences,
+    required this.pushHealth,
+    required this.posts,
+    required this.hasMorePosts,
+    required this.postsLoaded,
+  });
+
+  final Map<String, dynamic>? userData;
+  final bool proactiveCareEnabled;
+  final NotificationPreferences notificationPreferences;
+  final PushHealth pushHealth;
+  final List<PostModel> posts;
+  final bool hasMorePosts;
+  final bool postsLoaded;
+}
+
 class SettingsPage extends StatefulWidget {
   final bool settingsTab;
 
@@ -67,19 +100,36 @@ class _SettingsPageState extends State<SettingsPage> {
   final PushNotificationService _pushService = PushNotificationService.instance;
   final DeviceLocationService _deviceLocationService =
       DeviceLocationService.instance;
+  final int _sessionEpoch = AppSession.instance.epoch;
 
   bool _isLoading = true;
-  bool _isSavingFrequency = false;
+  bool _isLoggingOut = false;
+  bool _isSavingCare = false;
   bool _isSavingNotifications = false;
   Map<String, dynamic>? _userData;
   String? _userId;
-  String _proactiveFrequency = 'none';
+  bool _proactiveCareEnabled = true;
   NotificationPreferences _notificationPreferences =
       const NotificationPreferences();
   PushHealth _pushHealth = const PushHealth(
     PushHealthStatus.permissionRequired,
     '尚未開啟通知',
   );
+
+  void _showUsageGuide() {
+    unawaited(showAppOnboardingDialog(context));
+  }
+
+  void _openVoiceAssistantSettings() {
+    Navigator.push<void>(
+      context,
+      AppPageRoute<void>(
+        builder: (_) => VoiceAssistantSettingsPage(
+          proactiveCareEnabled: _proactiveCareEnabled,
+        ),
+      ),
+    );
+  }
 
   final PostService _postService = PostService();
   final ScrollController _postsScrollController = ScrollController();
@@ -92,10 +142,64 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    _restoreSnapshot();
+    AppVoiceSettingsSync.instance.addListener(_handleVoiceSettingsSync);
     _pushService.addListener(_onPushStateChanged);
     _deviceLocationService.addListener(_onDeviceLocationChanged);
     _loadUserData();
     _postsScrollController.addListener(_onPostsScroll);
+  }
+
+  void _restoreSnapshot() {
+    final userId = AppSession.instance.userId;
+    if (userId == null) return;
+    final snapshot = MainTabSnapshotCache.instance.read<_SettingsPageSnapshot>(
+      userId: userId,
+      sessionEpoch: _sessionEpoch,
+      slot: 'settings',
+    );
+    if (snapshot == null) return;
+    _userId = userId;
+    _userData = snapshot.userData == null
+        ? null
+        : Map<String, dynamic>.from(snapshot.userData!);
+    _proactiveCareEnabled = snapshot.proactiveCareEnabled;
+    _notificationPreferences = snapshot.notificationPreferences;
+    _pushHealth = snapshot.pushHealth;
+    _posts = List<PostModel>.of(snapshot.posts);
+    _hasMorePosts = snapshot.hasMorePosts;
+    _isLoading = false;
+    _isLoadingPosts = !snapshot.postsLoaded;
+    _postsLoadError = false;
+  }
+
+  void _rememberSnapshot() {
+    final userId = _userId;
+    if (userId == null ||
+        _isLoading ||
+        AppSession.instance.epoch != _sessionEpoch) {
+      return;
+    }
+    MainTabSnapshotCache.instance.write<_SettingsPageSnapshot>(
+      userId: userId,
+      sessionEpoch: _sessionEpoch,
+      slot: 'settings',
+      value: _SettingsPageSnapshot(
+        userData: _userData == null
+            ? null
+            : Map<String, dynamic>.from(_userData!),
+        proactiveCareEnabled: _proactiveCareEnabled,
+        notificationPreferences: _notificationPreferences,
+        pushHealth: _pushHealth,
+        posts: List<PostModel>.of(_posts),
+        hasMorePosts: _hasMorePosts,
+        postsLoaded: !_isLoadingPosts,
+      ),
+    );
+  }
+
+  void _handleVoiceSettingsSync() {
+    if (mounted) unawaited(_loadUserData());
   }
 
   void _onDeviceLocationChanged() {
@@ -108,6 +212,7 @@ class _SettingsPageState extends State<SettingsPage> {
       _notificationPreferences = _pushService.preferences;
       _pushHealth = _pushService.health;
     });
+    _rememberSnapshot();
   }
 
   Future<void> _loadPosts() async {
@@ -123,6 +228,7 @@ class _SettingsPageState extends State<SettingsPage> {
         _isLoadingPosts = false;
         _postsLoadError = false;
       });
+      _rememberSnapshot();
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -147,6 +253,7 @@ class _SettingsPageState extends State<SettingsPage> {
         _hasMorePosts = page.hasMore;
         _isLoadingMorePosts = false;
       });
+      _rememberSnapshot();
     } catch (_) {
       if (!mounted) return;
       setState(() => _isLoadingMorePosts = false);
@@ -178,32 +285,53 @@ class _SettingsPageState extends State<SettingsPage> {
         return;
       }
       _userId = user.$id;
-      await _deviceLocationService.bindUser(user.$id);
+      final locationFuture = _deviceLocationService.bindUser(user.$id);
+      final profileFuture = _authService
+          .getUserProfile(user.$id)
+          .then<Object?>((profile) => profile, onError: (Object _) => null);
+      final analysisFuture = _matchmakingService
+          .getMatchingAnalysis(user.$id)
+          .then<Object?>((analysis) => analysis, onError: (Object _) => null);
+      final preferencesFuture = _pushService.loadPreferences(notify: false);
+
+      // The settings-only tab can render its controls from service defaults or
+      // a session snapshot immediately. Profile/posts continue loading without
+      // blocking the entire screen.
+      if (widget.settingsTab && _isLoading && mounted) {
+        setState(() => _isLoading = false);
+      }
+      if (!widget.settingsTab) unawaited(_loadPosts());
+
+      final profile = (await profileFuture) as models.Document?;
+      if (!mounted || AppSession.instance.epoch != _sessionEpoch) return;
+      setState(() {
+        _userData = profile?.data ?? _userData;
+        _isLoading = false;
+      });
+      _rememberSnapshot();
 
       final results = await Future.wait<Object?>([
-        _loadPosts(),
-        _authService.getUserProfile(user.$id),
-        _matchmakingService
-            .getMatchingAnalysis(user.$id)
-            .then<Object?>((analysis) => analysis, onError: (Object _) => null),
-        _pushService.loadPreferences(notify: false),
+        analysisFuture,
+        preferencesFuture,
+        locationFuture.then<Object?>((_) => null, onError: (Object _) => null),
       ]);
       await _pushService.refreshHealth();
-      if (!mounted) return;
-      final profile = results[1] as models.Document?;
-      final analysis = results[2] as MatchingAnalysis?;
+      if (!mounted || AppSession.instance.epoch != _sessionEpoch) return;
+      final analysis = results[0] as MatchingAnalysis?;
       final notificationPreferences =
-          results[3] as NotificationPreferences? ??
+          results[1] as NotificationPreferences? ??
           const NotificationPreferences();
       setState(() {
-        _userData = profile?.data;
-        _proactiveFrequency = _normalizeFrequency(
-          analysis?.proactiveFrequency ?? 'none',
-        );
+        _proactiveCareEnabled = analysis?.proactiveCareEnabled ?? true;
         _notificationPreferences = notificationPreferences;
         _pushHealth = _pushService.health;
         _isLoading = false;
       });
+      _rememberSnapshot();
+      AppVoicePreferences.instance.updateRuntimeFeatureStatus(
+        'proactive_care_enabled',
+        _proactiveCareEnabled,
+      );
     } catch (_) {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -216,14 +344,48 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _logout() async {
-    await _pushService.unregisterCurrentUser();
-    await _authService.logout();
-    if (mounted) {
-      Navigator.pushAndRemoveUntil(
-        context,
-        MaterialPageRoute(builder: (context) => const LoginPage()),
-        (route) => false,
-      );
+    if (_isLoggingOut) return;
+    setState(() => _isLoggingOut = true);
+    final userId = _userId;
+    if (userId != null) MainTabSnapshotCache.instance.clearUser(userId);
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final progress = DialogRoute<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Row(
+            children: [
+              SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              SizedBox(width: 16),
+              Text('正在登出…'),
+            ],
+          ),
+        ),
+      ),
+    );
+    unawaited(navigator.push(progress));
+    try {
+      // Start while the old account is still available to push cleanup.
+      final pushCleanup = _pushService
+          .unregisterCurrentUser()
+          .timeout(const Duration(seconds: 3))
+          .catchError((Object _) {});
+      await _authService.logout(beforeRemote: pushCleanup);
+    } finally {
+      if (progress.isActive) navigator.removeRoute(progress);
+      if (mounted) {
+        setState(() => _isLoggingOut = false);
+        navigator.pushAndRemoveUntil(
+          AppPageRoute(builder: (_) => const LoginPage()),
+          (route) => false,
+        );
+      }
     }
   }
 
@@ -240,6 +402,7 @@ class _SettingsPageState extends State<SettingsPage> {
       }
       if (!mounted) return;
       setState(() => _pushHealth = _pushService.health);
+      _rememberSnapshot();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(enabled ? '訊息通知已開啟。' : '訊息通知已關閉。')),
       );
@@ -258,6 +421,7 @@ class _SettingsPageState extends State<SettingsPage> {
     await _pushService.requestPermissionAndRegister();
     if (!mounted) return;
     setState(() => _pushHealth = _pushService.health);
+    _rememberSnapshot();
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(_pushService.health.detail)));
@@ -282,36 +446,38 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  String _normalizeFrequency(String value) {
-    const allowed = {'none', '60', '3600', '86400'};
-    return allowed.contains(value) ? value : 'none';
-  }
-
-  Future<void> _updateProactiveFrequency(String value) async {
+  Future<void> _updateProactiveCare(bool enabled) async {
     final userId = _userId;
-    if (userId == null || _isSavingFrequency) return;
+    if (userId == null || _isSavingCare) return;
+    final previous = _proactiveCareEnabled;
     setState(() {
-      _proactiveFrequency = value;
-      _isSavingFrequency = true;
+      _proactiveCareEnabled = enabled;
+      _isSavingCare = true;
     });
     try {
       await _ayueV3Service.updateSettings(
         userId: userId,
-        proactiveFrequency: value,
+        proactiveCareEnabled: enabled,
+      );
+      AppVoicePreferences.instance.updateRuntimeFeatureStatus(
+        'proactive_care_enabled',
+        enabled,
       );
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('AI 關心頻率已更新。')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(enabled ? '阿月會偶爾接著聊你的近況。' : '已暫停阿月主動關心。')),
+        );
       }
+      _rememberSnapshot();
     } catch (e) {
       if (mounted) {
+        setState(() => _proactiveCareEnabled = previous);
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text('更新失敗：$e')));
+        ).showSnackBar(SnackBar(content: Text('主動關心設定更新失敗：$e')));
       }
     } finally {
-      if (mounted) setState(() => _isSavingFrequency = false);
+      if (mounted) setState(() => _isSavingCare = false);
     }
   }
 
@@ -353,18 +519,19 @@ class _SettingsPageState extends State<SettingsPage> {
       return DriftSettingsPage(
         userData: _userData,
         userId: _userId,
-        proactiveFrequency: _proactiveFrequency,
-        isSavingFrequency: _isSavingFrequency,
+        proactiveCareEnabled: _proactiveCareEnabled,
+        isSavingCare: _isSavingCare,
         notificationPreferences: _notificationPreferences,
         pushHealth: _pushHealth,
         isSavingNotifications: _isSavingNotifications,
-        onUpdateProactiveFrequency: _updateProactiveFrequency,
+        onUpdateProactiveCare: _updateProactiveCare,
         onUpdateGlobalNotifications: _updateGlobalNotifications,
         onRepairNotifications: _repairNotifications,
         deviceLocationState: _deviceLocationService.state,
         onDeviceLocationChanged: _updateDeviceLocation,
         onProfileUpdated: _loadUserData,
         onLogout: _logout,
+        onShowOnboarding: _showUsageGuide,
       ).buildTab(context);
     }
     return Scaffold(
@@ -498,47 +665,6 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
           ),
-          // Top floating header.
-          Positioned(
-            top: topPadding + 11,
-            left: kDriftContainerPaddingMobile,
-            right: kDriftContainerPaddingMobile,
-            child: Center(
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: DreamyColors.isLight(context)
-                      ? Colors.white.withValues(alpha: 0.35)
-                      : DreamyColors.surface2(context).withValues(alpha: 0.4),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.4),
-                    width: 1,
-                  ),
-                ),
-                child: ShaderMask(
-                  shaderCallback: (bounds) => LinearGradient(
-                    colors: [
-                      DreamyColors.brand(context),
-                      DreamyColors.tertiary(context),
-                    ],
-                  ).createShader(bounds),
-                  child: const Text(
-                    '個人頁面',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.5,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
           // Floating name + region.
           Positioned(
             left: kDriftContainerPaddingMobile,
@@ -551,7 +677,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   name,
                   style: TextStyle(
                     color: DreamyColors.textPrimaryColor(context),
-                    fontSize: 20,
+                    fontSize: AppFontSize.large,
                     fontWeight: FontWeight.w700,
                     letterSpacing: -0.02,
                   ),
@@ -569,7 +695,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       region,
                       style: TextStyle(
                         color: DreamyColors.textSubColor(context),
-                        fontSize: 13,
+                        fontSize: AppFontSize.medium,
                       ),
                     ),
                   ],
@@ -630,7 +756,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'About Me',
           style: TextStyle(
             color: kDriftPrimary,
-            fontSize: 18,
+            fontSize: AppFontSize.large,
             fontWeight: FontWeight.w600,
             letterSpacing: -0.01,
           ),
@@ -642,7 +768,7 @@ class _SettingsPageState extends State<SettingsPage> {
               : '再寫一點只有懂你的人才會懂的事。',
           style: TextStyle(
             color: DreamyColors.textPrimaryColor(context),
-            fontSize: 15,
+            fontSize: AppFontSize.medium,
             height: 1.55,
           ),
         ),
@@ -683,7 +809,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 '動態貼文',
                 style: TextStyle(
                   color: kDriftPrimary,
-                  fontSize: 18,
+                  fontSize: AppFontSize.large,
                   fontWeight: FontWeight.w600,
                   letterSpacing: -0.01,
                 ),
@@ -766,6 +892,7 @@ class _SettingsPageState extends State<SettingsPage> {
       isOwner: true,
       onDeleted: () {
         setState(() => _posts.removeWhere((p) => p.id == post.id));
+        _rememberSnapshot();
       },
       onUpdated: (updated) {
         if (!mounted) return;
@@ -773,6 +900,7 @@ class _SettingsPageState extends State<SettingsPage> {
           final index = _posts.indexWhere((item) => item.id == updated.id);
           if (index >= 0) _posts[index] = updated;
         });
+        _rememberSnapshot();
       },
       postService: _postService,
     );
@@ -806,7 +934,6 @@ class _SettingsPageState extends State<SettingsPage> {
                           ? _userData!['region'].toString()
                           : '還沒選地區',
                     ),
-                    VibeTag(_frequencyLabel(_proactiveFrequency)),
                   ],
                 ),
               ],
@@ -827,7 +954,7 @@ class _SettingsPageState extends State<SettingsPage> {
           _settingTile(
             icon: Icons.person_outline,
             title: '編輯個人資料',
-            subtitle: '讓 AI 看見更立體的你',
+            subtitle: '讓 阿月看見更立體的你',
             trailing: Icon(
               Icons.chevron_right,
               color: DreamyColors.textSubColor(context),
@@ -903,31 +1030,37 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           _settingTile(
             icon: Icons.notifications_active_outlined,
-            title: 'AI 主動關心',
-            subtitle: 'AI 主動關心：${_frequencyLabel(_proactiveFrequency)}',
-            trailing: _isSavingFrequency
+            title: '阿月主動關心',
+            subtitle: '偶爾接著聊你分享的近況',
+            trailing: _isSavingCare
                 ? const SizedBox(
                     width: 20,
                     height: 20,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : OtterDropdownField<String>(
-                    inline: true,
-                    value: _proactiveFrequency,
-                    items: const [
-                      DropdownMenuItem(value: 'none', child: Text('已暫停')),
-                      DropdownMenuItem(value: '60', child: Text('1 分鐘')),
-                      DropdownMenuItem(value: '3600', child: Text('1 小時')),
-                      DropdownMenuItem(value: '86400', child: Text('每天')),
-                    ],
-                    onChanged: (value) {
-                      if (value != null) _updateProactiveFrequency(value);
-                    },
+                : Switch(
+                    value: _proactiveCareEnabled,
+                    onChanged: _updateProactiveCare,
+                    activeThumbColor: DreamyColors.brand(context),
+                    activeTrackColor: DreamyColors.brand(
+                      context,
+                    ).withValues(alpha: 0.36),
                   ),
           ),
+          if (appVoicePlatformSupported())
+            _settingTile(
+              icon: Icons.record_voice_over_outlined,
+              title: '阿月語音助理',
+              subtitle: '喊醒詞、功能權限、聲音與語言',
+              trailing: Icon(
+                Icons.chevron_right_rounded,
+                color: DreamyColors.textSubColor(context),
+              ),
+              onTap: _openVoiceAssistantSettings,
+            ),
           _settingTile(
             icon: Icons.smart_toy_outlined,
-            title: 'AI 戀愛顧問',
+            title: '阿月戀愛顧問',
             subtitle: '保持開啟，讓推薦更有情緒脈絡',
             trailing: Switch(
               value: true,
@@ -971,6 +1104,20 @@ class _SettingsPageState extends State<SettingsPage> {
                 ).withValues(alpha: 0.36),
               ),
             ),
+          if (isMatchTestAccountId(_userId))
+            _settingTile(
+              icon: Icons.science_outlined,
+              title: '測試工具',
+              subtitle: '查看配對對照表與測試帳號',
+              trailing: Icon(
+                Icons.chevron_right,
+                color: DreamyColors.textSubColor(context),
+              ),
+              onTap: () => Navigator.push<void>(
+                context,
+                AppPageRoute(builder: (_) => MatchTestPage(userId: _userId!)),
+              ),
+            ),
           _settingTile(
             icon: Icons.warning_amber_outlined,
             title: '安全與隱私',
@@ -991,17 +1138,17 @@ class _SettingsPageState extends State<SettingsPage> {
           _settingTile(
             icon: Icons.help_outline,
             title: '使用說明',
-            subtitle: '了解 AI 如何校準推薦',
+            subtitle: '了解怎麼聊天、看牽線邀請與約會卡位置',
             trailing: Icon(
               Icons.chevron_right,
               color: DreamyColors.textSubColor(context),
             ),
-            onTap: () {},
+            onTap: _showUsageGuide,
           ),
           _settingTile(
             icon: Icons.info_outline,
             title: '關於 App',
-            subtitle: 'AI 深夜配對',
+            subtitle: '阿月深夜配對',
             onTap: () {},
           ),
         ],
@@ -1082,7 +1229,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 '登出',
                 style: TextStyle(
                   color: Color(0xFFFF9BAE),
-                  fontSize: 15,
+                  fontSize: AppFontSize.medium,
                   fontWeight: FontWeight.w600,
                   letterSpacing: 0.5,
                 ),
@@ -1110,22 +1257,9 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  String _frequencyLabel(String value) {
-    switch (value) {
-      case '60':
-        return '每 1 分鐘';
-      case '3600':
-        return '每 1 小時';
-      case '86400':
-        return '每天';
-      case 'none':
-      default:
-        return '已暫停';
-    }
-  }
-
   @override
   void dispose() {
+    AppVoiceSettingsSync.instance.removeListener(_handleVoiceSettingsSync);
     _pushService.removeListener(_onPushStateChanged);
     _deviceLocationService.removeListener(_onDeviceLocationChanged);
     _matchmakingService.dispose();
@@ -1140,19 +1274,22 @@ class ProfileEditPage extends StatefulWidget {
   final Map<String, dynamic>? userData;
   final String? userId;
   final VoidCallback onProfileUpdated;
+  final Map<String, dynamic> initialVoicePatch;
 
   const ProfileEditPage({
     super.key,
     this.userData,
     this.userId,
     required this.onProfileUpdated,
+    this.initialVoicePatch = const <String, dynamic>{},
   });
 
   @override
   State<ProfileEditPage> createState() => _ProfileEditPageState();
 }
 
-class _ProfileEditPageState extends State<ProfileEditPage> {
+class _ProfileEditPageState extends State<ProfileEditPage>
+    implements AppVoicePageScope {
   final AuthService _authService = AuthService();
   final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
   final DeviceLocationService _deviceLocationService =
@@ -1171,6 +1308,17 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   late final TextEditingController _locationCityController;
   late final TextEditingController _locationDistrictController;
   String? _selectedRegion;
+  int _voiceRevision = 0;
+  bool _applyingVoicePatch = false;
+  final Set<String> _voiceFields = <String>{};
+  final GlobalKey _nameVoiceKey = GlobalKey();
+  final GlobalKey _phoneVoiceKey = GlobalKey();
+  final GlobalKey _ageVoiceKey = GlobalKey();
+  final GlobalKey _userinfoVoiceKey = GlobalKey();
+
+  @override
+  AppVoicePageContext get voiceContext =>
+      AppVoicePageContext(scope: 'profile', revision: _voiceRevision);
 
   @override
   void initState() {
@@ -1191,7 +1339,129 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
     _locationCityController = TextEditingController();
     _locationDistrictController = TextEditingController();
     _selectedRegion = widget.userData?['region'];
-    _loadProfileLocation();
+    for (final controller in <TextEditingController>[
+      _nameController,
+      _phoneController,
+      _ageController,
+      _userinfoController,
+      _locationCityController,
+      _locationDistrictController,
+    ]) {
+      controller.addListener(_noteProfileManualEdit);
+    }
+    AppVoiceScopeRegistry.instance.register(this);
+    unawaited(_initializeVoiceProfile());
+  }
+
+  Future<void> _initializeVoiceProfile() async {
+    await _loadProfileLocation();
+    if (!mounted || widget.initialVoicePatch.isEmpty) return;
+    _applyVoiceProfilePatch(widget.initialVoicePatch);
+  }
+
+  void _noteProfileManualEdit() {
+    if (_applyingVoicePatch) return;
+    _voiceRevision++;
+    if (_voiceFields.isNotEmpty && mounted) {
+      setState(_voiceFields.clear);
+    }
+    AppVoiceScopeRegistry.instance.changed(this);
+  }
+
+  @override
+  Future<AppVoiceActionResult> executeVoiceAction(AppVoiceAction action) async {
+    if (action.baseRevision != _voiceRevision) {
+      return const AppVoiceActionResult.failure('個人資料剛剛有變更，請重新提出操作。');
+    }
+    if (action.intent == 'profile.patch') {
+      final changes = action.arguments['changes'];
+      if (changes is! Map) {
+        return const AppVoiceActionResult.failure('沒有可套用的個人資料。');
+      }
+      _applyVoiceProfilePatch(Map<String, dynamic>.from(changes));
+      return const AppVoiceActionResult.success('個人資料語音草稿已更新。');
+    }
+    if (action.intent == 'profile.request_commit') {
+      final saved = await _saveProfile();
+      return saved
+          ? const AppVoiceActionResult.success('個人資料已更新。')
+          : const AppVoiceActionResult.failure('個人資料沒有儲存，原本畫面仍然保留。');
+    }
+    return const AppVoiceActionResult.failure('這個個人資料操作目前不支援。');
+  }
+
+  void _applyVoiceProfilePatch(Map<String, dynamic> changes) {
+    _applyingVoicePatch = true;
+    final applied = <String>{};
+    setState(() {
+      void assign(
+        String field,
+        TextEditingController controller,
+        Object? value,
+      ) {
+        final text = value?.toString().trim() ?? '';
+        if (text.isEmpty) return;
+        controller.value = TextEditingValue(
+          text: text,
+          selection: TextSelection.collapsed(offset: text.length),
+        );
+        applied.add(field);
+      }
+
+      if (changes.containsKey('name')) {
+        assign('name', _nameController, changes['name']);
+      }
+      if (changes.containsKey('phone')) {
+        final phone = changes['phone']?.toString() ?? '';
+        if (RegExp(r'^09\d{8}$').hasMatch(phone)) {
+          assign('phone', _phoneController, phone);
+        }
+      }
+      if (changes.containsKey('age')) {
+        final age = int.tryParse(changes['age']?.toString() ?? '');
+        if (age != null && age >= 18 && age <= 120) {
+          assign('age', _ageController, age);
+        }
+      }
+      if (changes.containsKey('userinfo')) {
+        assign('userinfo', _userinfoController, changes['userinfo']);
+      }
+      final region = changes['region']?.toString();
+      if (region != null && _taiwanCities.contains(region)) {
+        _selectedRegion = region;
+        applied.add('region');
+      }
+      if (!_deviceLocationService.state.enabled) {
+        if (changes.containsKey('city')) {
+          assign('city', _locationCityController, changes['city']);
+        }
+        if (changes.containsKey('district')) {
+          assign('district', _locationDistrictController, changes['district']);
+        }
+      }
+      if (applied.isNotEmpty) {
+        _voiceRevision++;
+        _voiceFields
+          ..clear()
+          ..addAll(applied);
+      }
+    });
+    _applyingVoicePatch = false;
+    AppVoiceScopeRegistry.instance.changed(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final key = applied.contains('name')
+          ? _nameVoiceKey
+          : applied.contains('phone')
+          ? _phoneVoiceKey
+          : applied.contains('age')
+          ? _ageVoiceKey
+          : _userinfoVoiceKey;
+      final target = key.currentContext;
+      if (target != null) {
+        unawaited(Scrollable.ensureVisible(target, alignment: 0.25));
+      }
+    });
   }
 
   void _onDeviceLocationChanged() {
@@ -1213,8 +1483,10 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
     try {
       final location = await _ayueV3Service.getProfileLocation(userId);
       if (!mounted) return;
+      _applyingVoicePatch = true;
       _locationCityController.text = location.city;
       _locationDistrictController.text = location.district;
+      _applyingVoicePatch = false;
       setState(() {
         _locationLoaded = true;
         _isLoadingLocation = false;
@@ -1236,15 +1508,22 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
       if (kIsWeb) {
         final bytes = await pickedFile.readAsBytes();
         if (!mounted) return;
-        setState(() => _newProfileImageBytes = bytes);
+        setState(() {
+          _newProfileImageBytes = bytes;
+          _voiceRevision++;
+        });
       } else {
-        setState(() => _newProfileImage = File(pickedFile.path));
+        setState(() {
+          _newProfileImage = File(pickedFile.path);
+          _voiceRevision++;
+        });
       }
+      AppVoiceScopeRegistry.instance.changed(this);
     }
   }
 
-  Future<void> _saveProfile() async {
-    if (widget.userId == null) return;
+  Future<bool> _saveProfile() async {
+    if (widget.userId == null) return false;
     if (mounted) setState(() => _isLoading = true);
 
     try {
@@ -1271,16 +1550,21 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
         photoId = file.$id;
       }
 
+      final profileData = <String, dynamic>{
+        'name': _nameController.text.trim(),
+        'phone': _phoneController.text.trim(),
+        'age': int.tryParse(_ageController.text) ?? widget.userData?['age'],
+        'region': _selectedRegion ?? widget.userData?['region'],
+        'photo_id': photoId,
+        'userinfo': _userinfoController.text.trim(),
+      };
       await _authService.updateUserProfile(
         userId: widget.userId!,
-        data: {
-          'name': _nameController.text.trim(),
-          'phone': _phoneController.text.trim(),
-          'age': int.tryParse(_ageController.text) ?? widget.userData?['age'],
-          'region': _selectedRegion ?? widget.userData?['region'],
-          'photo_id': photoId,
-          'userinfo': _userinfoController.text.trim(),
-        },
+        data: profileData,
+      );
+      await _ayueV3Service.syncProfileToMongo(
+        userId: widget.userId!,
+        data: profileData,
       );
 
       if (mounted) {
@@ -1290,12 +1574,14 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
           context,
         ).showSnackBar(const SnackBar(content: Text('個人資料已更新。')));
       }
+      return true;
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text('更新失敗：$e')));
       }
+      return false;
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -1342,23 +1628,50 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                     child: Column(
                       children: [
                         AnimatedInputField(
+                          key: _nameVoiceKey,
                           controller: _nameController,
                           label: '暱稱',
                           prefixIcon: Icons.person_outline,
+                          borderColor: _voiceFields.contains('name')
+                              ? Theme.of(context).colorScheme.primary
+                              : null,
+                          fillColor: _voiceFields.contains('name')
+                              ? Theme.of(
+                                  context,
+                                ).colorScheme.primary.withValues(alpha: 0.08)
+                              : null,
                         ),
                         const SizedBox(height: 16),
                         AnimatedInputField(
+                          key: _phoneVoiceKey,
                           controller: _phoneController,
                           label: '電話',
                           prefixIcon: Icons.phone_outlined,
                           keyboardType: TextInputType.phone,
+                          borderColor: _voiceFields.contains('phone')
+                              ? Theme.of(context).colorScheme.primary
+                              : null,
+                          fillColor: _voiceFields.contains('phone')
+                              ? Theme.of(
+                                  context,
+                                ).colorScheme.primary.withValues(alpha: 0.08)
+                              : null,
                         ),
                         const SizedBox(height: 16),
                         AnimatedInputField(
+                          key: _ageVoiceKey,
                           controller: _ageController,
                           label: '年齡',
                           prefixIcon: Icons.cake_outlined,
                           keyboardType: TextInputType.number,
+                          borderColor: _voiceFields.contains('age')
+                              ? Theme.of(context).colorScheme.primary
+                              : null,
+                          fillColor: _voiceFields.contains('age')
+                              ? Theme.of(
+                                  context,
+                                ).colorScheme.primary.withValues(alpha: 0.08)
+                              : null,
                         ),
                         const SizedBox(height: 16),
                         _buildRegionDropdown(),
@@ -1366,12 +1679,21 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                         _buildProfileLocationEditor(),
                         const SizedBox(height: 16),
                         AnimatedInputField(
+                          key: _userinfoVoiceKey,
                           controller: _userinfoController,
                           label: '自介',
                           hint: '寫一點只有懂你的人才會懂的事',
                           prefixIcon: Icons.description_outlined,
                           maxLines: 5,
                           maxLength: 500,
+                          borderColor: _voiceFields.contains('userinfo')
+                              ? Theme.of(context).colorScheme.primary
+                              : null,
+                          fillColor: _voiceFields.contains('userinfo')
+                              ? Theme.of(
+                                  context,
+                                ).colorScheme.primary.withValues(alpha: 0.08)
+                              : null,
                         ),
                       ],
                     ),
@@ -1441,7 +1763,14 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
       items: _taiwanCities
           .map((v) => DropdownMenuItem(value: v, child: Text(v)))
           .toList(),
-      onChanged: (v) => setState(() => _selectedRegion = v),
+      onChanged: (v) {
+        setState(() {
+          _selectedRegion = v;
+          _voiceFields.clear();
+          _voiceRevision++;
+        });
+        AppVoiceScopeRegistry.instance.changed(this);
+      },
     );
   }
 
@@ -1453,9 +1782,9 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
         Text(
           '所在地（僅用於附近資訊查詢）',
           style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w700,
-              ),
+            fontSize: AppFontSize.medium,
+            fontWeight: FontWeight.w700,
+          ),
         ),
         const SizedBox(height: 6),
         Text(
@@ -1463,7 +1792,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
               ? '顯示到道路、不包含門牌；精確座標只用於當次附近查詢。'
               : '只儲存城市與行政區，不需要填寫詳細地址。',
           style: TextStyle(
-            fontSize: 12.5,
+            fontSize: AppFontSize.small,
             color: DreamyColors.textSubColor(context),
             height: 1.4,
           ),
@@ -1508,7 +1837,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
             '定位開啟時不會覆寫你原本手動設定的所在地。',
             style: TextStyle(
               color: DreamyColors.textSubColor(context),
-              fontSize: 12,
+              fontSize: AppFontSize.small,
             ),
           ),
         ] else if (_isLoadingLocation)
@@ -1549,7 +1878,18 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
 
   @override
   void dispose() {
+    AppVoiceScopeRegistry.instance.unregister(this);
     _deviceLocationService.removeListener(_onDeviceLocationChanged);
+    for (final controller in <TextEditingController>[
+      _nameController,
+      _phoneController,
+      _ageController,
+      _userinfoController,
+      _locationCityController,
+      _locationDistrictController,
+    ]) {
+      controller.removeListener(_noteProfileManualEdit);
+    }
     _nameController.dispose();
     _phoneController.dispose();
     _ageController.dispose();
@@ -1681,49 +2021,38 @@ class ThemeSelectionPage extends StatelessWidget {
 class DriftSettingsPage extends StatelessWidget {
   final Map<String, dynamic>? userData;
   final String? userId;
-  final String proactiveFrequency;
-  final bool isSavingFrequency;
+  final bool proactiveCareEnabled;
+  final bool isSavingCare;
   final NotificationPreferences notificationPreferences;
   final PushHealth pushHealth;
   final bool isSavingNotifications;
-  final Function(String) onUpdateProactiveFrequency;
+  final ValueChanged<bool> onUpdateProactiveCare;
   final ValueChanged<bool> onUpdateGlobalNotifications;
   final VoidCallback onRepairNotifications;
   final DeviceLocationState deviceLocationState;
   final ValueChanged<bool> onDeviceLocationChanged;
   final VoidCallback onProfileUpdated;
   final VoidCallback onLogout;
+  final VoidCallback onShowOnboarding;
 
   const DriftSettingsPage({
     super.key,
     required this.userData,
     required this.userId,
-    required this.proactiveFrequency,
-    required this.isSavingFrequency,
+    required this.proactiveCareEnabled,
+    required this.isSavingCare,
     required this.notificationPreferences,
     required this.pushHealth,
     required this.isSavingNotifications,
-    required this.onUpdateProactiveFrequency,
+    required this.onUpdateProactiveCare,
     required this.onUpdateGlobalNotifications,
     required this.onRepairNotifications,
     required this.deviceLocationState,
     required this.onDeviceLocationChanged,
     required this.onProfileUpdated,
     required this.onLogout,
+    required this.onShowOnboarding,
   });
-
-  String _frequencyLabel(String value) {
-    switch (value) {
-      case '60':
-        return '1 分鐘';
-      case '3600':
-        return '1 小時';
-      case '86400':
-        return '每天';
-      default:
-        return '已暫停';
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -1803,7 +2132,7 @@ class DriftSettingsPage extends StatelessWidget {
         '設定',
         style: TextStyle(
           color: Colors.white,
-          fontSize: 22,
+          fontSize: AppFontSize.large,
           fontWeight: FontWeight.w700,
           letterSpacing: 1,
         ),
@@ -1850,7 +2179,7 @@ class DriftSettingsPage extends StatelessWidget {
                 '登出',
                 style: TextStyle(
                   color: subtleErrorText,
-                  fontSize: 14,
+                  fontSize: AppFontSize.medium,
                   fontWeight: FontWeight.w600,
                   letterSpacing: 0.3,
                 ),
@@ -1873,7 +2202,7 @@ class DriftSettingsPage extends StatelessWidget {
             context,
             icon: Icons.person_outline_rounded,
             title: '編輯個人資料',
-            subtitle: '讓 AI 看見更立體的你',
+            subtitle: '讓 阿月看見更立體的你',
             trailing: Icon(
               Icons.chevron_right_rounded,
               color: DreamyColors.brand(context),
@@ -1958,9 +2287,9 @@ class DriftSettingsPage extends StatelessWidget {
           _driftTile(
             context,
             icon: Icons.notifications_active_outlined,
-            title: 'AI 主動關心',
-            subtitle: 'AI 主動關心：${_frequencyLabel(proactiveFrequency)}',
-            trailing: isSavingFrequency
+            title: '阿月主動關心',
+            subtitle: '偶爾接著聊你分享的近況',
+            trailing: isSavingCare
                 ? SizedBox(
                     width: 20,
                     height: 20,
@@ -1969,21 +2298,35 @@ class DriftSettingsPage extends StatelessWidget {
                       color: DreamyColors.brand(context),
                     ),
                   )
-                : OtterDropdownField<String>(
-                    inline: true,
-                    value: proactiveFrequency,
-                    items: const [
-                      DropdownMenuItem(value: 'none', child: Text('已暫停')),
-                      DropdownMenuItem(value: '60', child: Text('1 分鐘')),
-                      DropdownMenuItem(value: '3600', child: Text('1 小時')),
-                      DropdownMenuItem(value: '86400', child: Text('每天')),
-                    ],
-                    onChanged: (value) {
-                      if (value != null) onUpdateProactiveFrequency(value);
-                    },
+                : Switch(
+                    value: proactiveCareEnabled,
+                    onChanged: onUpdateProactiveCare,
+                    activeThumbColor: DreamyColors.brand(context),
+                    activeTrackColor: DreamyColors.bubbleUser(context),
                   ),
           ),
           _driftDivider(context),
+          if (appVoicePlatformSupported()) ...[
+            _driftTile(
+              context,
+              icon: Icons.record_voice_over_outlined,
+              title: '阿月語音助理',
+              subtitle: '喊醒詞、功能權限、聲音與語言',
+              trailing: Icon(
+                Icons.chevron_right_rounded,
+                color: DreamyColors.brand(context),
+              ),
+              onTap: () => Navigator.push<void>(
+                context,
+                AppPageRoute<void>(
+                  builder: (_) => VoiceAssistantSettingsPage(
+                    proactiveCareEnabled: proactiveCareEnabled,
+                  ),
+                ),
+              ),
+            ),
+            _driftDivider(context),
+          ],
           _driftTile(
             context,
             icon: Icons.blur_on_outlined,
@@ -2011,6 +2354,23 @@ class DriftSettingsPage extends StatelessWidget {
               activeTrackColor: DreamyColors.bubbleUser(context),
             ),
           ),
+          if (isMatchTestAccountId(userId)) ...[
+            _driftDivider(context),
+            _driftTile(
+              context,
+              icon: Icons.science_outlined,
+              title: '測試工具',
+              subtitle: '查看配對對照表與測試帳號',
+              trailing: Icon(
+                Icons.chevron_right_rounded,
+                color: DreamyColors.brand(context),
+              ),
+              onTap: () => Navigator.push<void>(
+                context,
+                AppPageRoute(builder: (_) => MatchTestPage(userId: userId!)),
+              ),
+            ),
+          ],
           _driftDivider(context),
           _driftTile(
             context,
@@ -2035,19 +2395,19 @@ class DriftSettingsPage extends StatelessWidget {
             context,
             icon: Icons.help_outline_rounded,
             title: '使用說明',
-            subtitle: '了解 AI 如何校準推薦',
+            subtitle: '了解怎麼聊天、看牽線邀請與約會卡位置',
             trailing: Icon(
               Icons.chevron_right_rounded,
               color: DreamyColors.brand(context),
             ),
-            onTap: () {},
+            onTap: onShowOnboarding,
           ),
           _driftDivider(context),
           _driftTile(
             context,
             icon: Icons.info_outline_rounded,
             title: '關於 App',
-            subtitle: 'AI 深夜配對',
+            subtitle: '阿月深夜配對',
             trailing: Icon(
               Icons.chevron_right_rounded,
               color: DreamyColors.brand(context),
@@ -2092,7 +2452,7 @@ class DriftSettingsPage extends StatelessWidget {
                     title,
                     style: TextStyle(
                       color: DreamyColors.textPrimaryColor(context),
-                      fontSize: 13.5,
+                      fontSize: AppFontSize.medium,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -2101,7 +2461,7 @@ class DriftSettingsPage extends StatelessWidget {
                     subtitle,
                     style: TextStyle(
                       color: DreamyColors.textSubColor(context),
-                      fontSize: 11.5,
+                      fontSize: AppFontSize.small,
                     ),
                   ),
                 ],

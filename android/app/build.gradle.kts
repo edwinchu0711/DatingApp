@@ -83,4 +83,3 @@ dependencies {
     
     // Add other Firebase dependencies as needed
 }
-

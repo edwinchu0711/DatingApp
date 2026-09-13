@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
@@ -96,7 +97,7 @@ class OfflineNotice extends StatelessWidget {
                     Expanded(
                       child: Text(
                         '離線唯讀 · 顯示已儲存內容，連線後自動更新',
-                        style: TextStyle(fontSize: 12),
+                        style: TextStyle(fontSize: AppFontSize.small),
                       ),
                     ),
                   ],

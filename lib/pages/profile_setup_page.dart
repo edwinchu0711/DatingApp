@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../services/onboarding_access_controller.dart';
 import '../widgets/custom_widgets.dart';
 import 'personality_chat_page.dart';
 
@@ -92,6 +93,7 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
         userId: widget.userId,
         initialInterest: _interestController.text.trim(),
       );
+      OnboardingAccessController.instance.requireFor(widget.userId);
 
       if (mounted) {
         _showSnackBar('你的第一層資料已建立。');
@@ -143,7 +145,7 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                   ),
                   const SizedBox(height: 22),
                   Text(
-                    '先讓 AI 認識你',
+                    '先讓 阿月認識你',
                     style: Theme.of(context).textTheme.headlineSmall,
                   ),
                   const SizedBox(height: 8),

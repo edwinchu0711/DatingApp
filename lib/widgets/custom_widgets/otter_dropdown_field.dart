@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'package:flutter/material.dart';
 
 import '../../theme/ethereal_drift_tokens.dart';
@@ -25,6 +26,10 @@ class OtterDropdownField<T> extends StatefulWidget {
   final bool inline;
   final String? hintText;
   final String? Function(T?)? validator;
+  final Color? borderColor;
+  final double? borderWidth;
+  final Color? fillColor;
+  final List<BoxShadow>? boxShadow;
 
   const OtterDropdownField({
     super.key,
@@ -37,6 +42,10 @@ class OtterDropdownField<T> extends StatefulWidget {
     this.inline = false,
     this.hintText,
     this.validator,
+    this.borderColor,
+    this.borderWidth,
+    this.fillColor,
+    this.boxShadow,
   });
 
   @override
@@ -109,13 +118,17 @@ class _OtterDropdownFieldState<T> extends State<OtterDropdownField<T>> {
         if (menuLeft + menuWidth > screenWidth - horizontalMargin) {
           menuLeft = (screenWidth - horizontalMargin) - menuWidth;
         }
-        menuLeft = menuLeft.clamp(horizontalMargin, screenWidth - horizontalMargin - menuWidth);
+        menuLeft = menuLeft.clamp(
+          horizontalMargin,
+          screenWidth - horizontalMargin - menuWidth,
+        );
 
         // Top edge: prefer just below the field, but flip above if there's
         // not enough room below.
         final gap = 8.0;
         final belowTop = fieldBottom + gap;
-        final spaceBelow = screenHeight - fieldBottom - gap - screenPadding.bottom;
+        final spaceBelow =
+            screenHeight - fieldBottom - gap - screenPadding.bottom;
         final menuMaxHeight = (spaceBelow).clamp(80.0, 200.0);
         var menuTop = belowTop;
 
@@ -133,9 +146,7 @@ class _OtterDropdownFieldState<T> extends State<OtterDropdownField<T>> {
               child: Material(
                 type: MaterialType.transparency,
                 child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: menuMaxHeight,
-                  ),
+                  constraints: BoxConstraints(maxHeight: menuMaxHeight),
                   child: _OtterDropdownMenu<T>(
                     items: widget.items,
                     value: widget.value,
@@ -182,18 +193,37 @@ class _OtterDropdownFieldState<T> extends State<OtterDropdownField<T>> {
         behavior: HitTestBehavior.opaque,
         onTap: _toggleOverlay,
         child: Row(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisSize: widget.isExpanded ? MainAxisSize.max : MainAxisSize.min,
           children: [
-            Text(
-              currentLabel,
-              style: TextStyle(
-                color: hasValue
-                    ? tokens.onSurface
-                    : tokens.onSurfaceVariant,
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
+            if (widget.isExpanded)
+              Expanded(
+                child: Text(
+                  currentLabel,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                  style: TextStyle(
+                    color: hasValue
+                        ? tokens.onSurface
+                        : tokens.onSurfaceVariant,
+                    fontSize: AppFontSize.medium,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              )
+            else
+              Text(
+                currentLabel,
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: hasValue ? tokens.onSurface : tokens.onSurfaceVariant,
+                  fontSize: AppFontSize.medium,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-            ),
             const SizedBox(width: 4),
             Icon(
               _isOpen
@@ -224,13 +254,16 @@ class _OtterDropdownFieldState<T> extends State<OtterDropdownField<T>> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        color: tokens.surface,
+        color: widget.fillColor ?? tokens.surface,
         borderRadius: BorderRadius.circular(10),
+        boxShadow: widget.boxShadow,
         border: Border.all(
-          color: _isOpen
-              ? tokens.primary
-              : tokens.outlineVariant.withValues(alpha: 0.75),
-          width: 1.5,
+          color:
+              widget.borderColor ??
+              (_isOpen
+                  ? tokens.primary
+                  : tokens.outlineVariant.withValues(alpha: 0.75)),
+          width: widget.borderWidth ?? 1.5,
         ),
       ),
       child: Row(
@@ -244,7 +277,7 @@ class _OtterDropdownFieldState<T> extends State<OtterDropdownField<T>> {
               widget.labelText!,
               style: TextStyle(
                 color: tokens.onSurfaceVariant,
-                fontSize: 13,
+                fontSize: AppFontSize.medium,
                 fontWeight: FontWeight.w400,
               ),
             ),
@@ -257,7 +290,7 @@ class _OtterDropdownFieldState<T> extends State<OtterDropdownField<T>> {
                 color: hasValue
                     ? tokens.onSurface
                     : tokens.onSurfaceVariant.withValues(alpha: 0.6),
-                fontSize: 14,
+                fontSize: AppFontSize.medium,
                 fontWeight: FontWeight.w500,
               ),
               overflow: TextOverflow.ellipsis,
@@ -341,7 +374,8 @@ class _OtterActionMenuState extends State<OtterActionMenu> {
         menuLeft = menuLeft.clamp(16.0, screenWidth - menuWidth - 16.0);
 
         final gap = 6.0;
-        final spaceBelow = screenHeight - triggerBottom - gap - screenPadding.bottom;
+        final spaceBelow =
+            screenHeight - triggerBottom - gap - screenPadding.bottom;
         final menuMaxHeight = spaceBelow.clamp(80.0, 240.0);
         final menuTop = triggerBottom + gap;
 
@@ -510,7 +544,10 @@ class _OtterMenuActionCardState extends State<_OtterMenuActionCard>
                 onTap: () => widget.onSelect(action.value),
                 pressedScale: 0.98,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
                   child: Row(
                     children: [
                       if (action.icon != null) ...[
@@ -522,7 +559,7 @@ class _OtterMenuActionCardState extends State<_OtterMenuActionCard>
                           action.label,
                           style: TextStyle(
                             color: color,
-                            fontSize: 13,
+                            fontSize: AppFontSize.medium,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -599,6 +636,7 @@ class _OtterDropdownMenuState<T> extends State<_OtterDropdownMenu<T>>
         ),
         alignment: Alignment.topLeft,
         child: Container(
+          clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
             color: menuSurface,
             borderRadius: BorderRadius.circular(kDriftRadiusLg),
@@ -618,6 +656,8 @@ class _OtterDropdownMenuState<T> extends State<_OtterDropdownMenu<T>>
             separatorBuilder: (context, index) => Divider(
               height: 1,
               thickness: 1,
+              indent: 14,
+              endIndent: 14,
               color: t.primary.withValues(alpha: 0.45),
             ),
             itemBuilder: (context, index) {
@@ -634,7 +674,7 @@ class _OtterDropdownMenuState<T> extends State<_OtterDropdownMenu<T>>
                   child: DefaultTextStyle(
                     style: TextStyle(
                       color: t.onSurface,
-                      fontSize: 13,
+                      fontSize: AppFontSize.medium,
                       fontWeight: FontWeight.w500,
                     ),
                     child: IconTheme(

@@ -1,3 +1,10 @@
+import '../services/app_voice/app_voice_models.dart';
+import '../services/app_voice/app_voice_surface.dart';
+import 'package:dating_app/theme/app_typography.dart';
+import '../navigation/app_page_route.dart';
+import '../services/chat_image_prefetcher.dart';
+import '../services/pair_history_controller.dart';
+import '../services/visible_refresh_controller.dart';
 import '../widgets/cached_app_image.dart';
 import '../widgets/chat_composer_input.dart';
 import '../services/app_session.dart';
@@ -89,7 +96,7 @@ class BlockedSystemNotice extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: textColor,
-                    fontSize: 12.5,
+                    fontSize: AppFontSize.small,
                     height: 1.2,
                     fontWeight: FontWeight.w500,
                   ),
@@ -109,6 +116,9 @@ class ChatRoomPage extends StatefulWidget {
   final String otherUserName;
   final String? otherUserPhotoId;
   final int mediatorUnreadCount;
+  final ChatService? chatService;
+  final MatchmakingApiService? matchmakingService;
+  final DateTime Function()? now;
 
   const ChatRoomPage({
     super.key,
@@ -117,6 +127,9 @@ class ChatRoomPage extends StatefulWidget {
     required this.otherUserName,
     this.otherUserPhotoId,
     this.mediatorUnreadCount = 0,
+    this.chatService,
+    this.matchmakingService,
+    this.now,
   });
 
   @override
@@ -124,17 +137,40 @@ class ChatRoomPage extends StatefulWidget {
 }
 
 class _ChatRoomPageState extends State<ChatRoomPage>
-    with RoomCacheMixin<ChatRoomPage> {
-  final ChatService _chatService = ChatService();
-  final MatchmakingApiService _matchmakingService = MatchmakingApiService();
+    with RoomCacheMixin<ChatRoomPage>, WidgetsBindingObserver {
+  late final ChatService _chatService = widget.chatService ?? ChatService();
+  late final MatchmakingApiService _matchmakingService =
+      widget.matchmakingService ?? MatchmakingApiService();
+  late final PairHistoryController _history = PairHistoryController(
+    service: _chatService,
+    owner: widget.currentUserId,
+    contact: widget.otherUserId,
+  );
+  late final ChatImagePrefetcher _imagePrefetcher = ChatImagePrefetcher(
+    prefetch: (id) => ChatImageCacheService().prefetch(id),
+  );
+  late final VisibleRefreshController _historyPoll;
+  late final VisibleRefreshController _unreadPoll;
+  final int _sessionEpoch = AppSession.instance.epoch;
+  bool _roomCacheReady = false;
+  bool _appResumed = true;
+  bool _loadingOlder = false;
+  String? _olderError;
+  bool _unreadInFlight = false;
+  int _unreadFailures = 0;
+  DateTime? _unreadRetryAfter;
+  DateTime _now() => widget.now?.call() ?? DateTime.now();
+  bool get _currentSession =>
+      mounted &&
+      AppSession.instance.epoch == _sessionEpoch &&
+      AppSession.instance.userId == widget.currentUserId;
+
   final TextEditingController _messageController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final FocusNode _messageFocusNode = FocusNode();
   List<ChatMessage> _messages = [];
   bool _isLoading = true;
   bool _userScrolledAway = false;
-  Timer? _pollingTimer;
-  Timer? _mediatorUnreadTimer;
   bool _hasMediatorUnread = false;
   bool _isSendingImage = false;
   bool _isBlockingUser = false;
@@ -181,6 +217,13 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    AppSession.instance.addListener(_syncVisibility);
+    _appResumed =
+        WidgetsBinding.instance.lifecycleState == null ||
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    _startPolling();
+    _startMediatorUnreadPolling();
     unawaited(_activatePairChat());
     unawaited(_loadNotificationPreference());
     _hasMediatorUnread = widget.mediatorUnreadCount > 0;
@@ -195,8 +238,31 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       _cooldownCacheReady = true;
     }
     unawaited(_restoreCachedCooldownThenSync());
-    _startPolling();
-    _startMediatorUnreadPolling();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncVisibility();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appResumed = state == AppLifecycleState.resumed;
+    _syncVisibility();
+  }
+
+  void _syncVisibility() {
+    if (!mounted) return;
+    final visible =
+        _currentSession &&
+        _roomCacheReady &&
+        _appResumed &&
+        !AppSession.instance.readOnly &&
+        ModalRoute.of(context)?.isCurrent != false;
+    _historyPoll.setVisible(visible);
+    _unreadPoll.setVisible(visible);
+    _imagePrefetcher.setVisible(visible);
   }
 
   @override
@@ -249,12 +315,10 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     _receiverInterventions.markSeenAll(localState.feedbackByMessage.keys);
     _receiverInterventions.restoreLastPromptedAt(localState.lastPromptedAt);
     await bindRoomCache(widget.currentUserId, 'pair:$_conversationId');
-    if (!mounted) return;
-    if (AppSession.instance.readOnly) {
-      setState(() => _isLoading = false);
-      return;
-    }
-    await _loadMessages();
+    if (!_currentSession) return;
+    _roomCacheReady = true;
+    if (AppSession.instance.readOnly) setState(() => _isLoading = false);
+    _syncVisibility();
   }
 
   String get _conversationId =>
@@ -310,6 +374,12 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   void _onScrollChanged() {
     if (!_scrollController.hasClients) return;
     final current = _scrollController.offset;
+    if (_history.hasMore &&
+        !_loadingOlder &&
+        _olderError == null &&
+        current >= _scrollController.position.maxScrollExtent - 160) {
+      unawaited(_loadOlderMessages());
+    }
     if (current > 40) {
       _userScrolledAway = true;
     } else if (_userScrolledAway && current < 10) {
@@ -410,6 +480,8 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     } catch (e) {
       debugPrint('Failed to submit report: $e');
       _showInlineNotice('送出失敗，請稍後再試。', isError: true);
+      // 讓卡片知道這次沒送出去：ReceiverSafetyCard 依此保留卡片與已輸入的文字。
+      rethrow;
     }
   }
 
@@ -470,6 +542,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         _dismissReceiverCard();
         return;
       case 'leave_conversation':
+        _dismissReceiverCard();
         if (mounted) Navigator.of(context).pop();
         return;
       case 'block_user':
@@ -591,15 +664,18 @@ class _ChatRoomPageState extends State<ChatRoomPage>
 
   bool _historyInFlight = false;
   Future<void> _loadMessages() async {
-    if (_historyInFlight || AppSession.instance.readOnly) return;
+    if (_historyInFlight ||
+        !_currentSession ||
+        !_roomCacheReady ||
+        !_historyPoll.isVisible ||
+        AppSession.instance.readOnly) {
+      return;
+    }
     _historyInFlight = true;
     final restoreScroll = preserveChatScroll(_scrollController, reverse: true);
     try {
-      final messages = await _chatService.getMessages(
-        currentUserId: widget.currentUserId,
-        contactId: widget.otherUserId,
-      );
-      if (!mounted) return;
+      final messages = await _history.refresh();
+      if (!_currentSession) return;
       final push = PushNotificationService.instance;
       if (push.isExactChatActive(NotificationSurface.pair, _conversationId)) {
         unawaited(
@@ -610,7 +686,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
           ),
         );
       }
-      setState(markRoomSynced);
+      if (!roomActionsEnabled) setState(markRoomSynced);
       final reconciled = reconcileChatMessages(_messages, messages);
       final firstLiveHistory = !_receiverInterventions.historySeeded;
       if (firstLiveHistory) {
@@ -621,6 +697,19 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       }
       final changed = _isLoading || !_sameMessages(_messages, reconciled);
       if (!changed) return;
+      final previousById = {
+        for (final message in _messages) message.id: message,
+      };
+      final dateChanged =
+          !firstLiveHistory &&
+          reconciled.any((message) {
+            if (message.messageType != 'mediator_card' ||
+                message.metadata['coordination_id'] == null) {
+              return false;
+            }
+            final previous = previousById[message.id];
+            return previous == null || !_sameMessages([previous], [message]);
+          });
       unawaited(_prefetchRemoteImages(reconciled));
       setState(() {
         _messages = reconciled;
@@ -646,8 +735,20 @@ class _ChatRoomPageState extends State<ChatRoomPage>
           );
         }
       }
-      restoreScroll();
-      _scrollToBottomIfNear();
+      if (dateChanged) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_scrollController.hasClients) return;
+          _userScrolledAway = false;
+          _scrollController.animateTo(
+            0,
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeOut,
+          );
+        });
+      } else {
+        restoreScroll();
+        _scrollToBottomIfNear();
+      }
     } catch (e) {
       debugPrint('Error loading messages: $e');
       if (mounted) setState(() => _isLoading = false);
@@ -656,60 +757,109 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     }
   }
 
-  Future<void> _prefetchRemoteImages(List<ChatMessage> messages) async {
-    final cache = ChatImageCacheService();
-    final fileIds = <String>{
-      for (final message in messages)
-        if (message.media?.appwriteFileId != null &&
-            message.media!.appwriteFileId!.isNotEmpty)
-          message.media!.appwriteFileId!,
-    };
-    if (fileIds.isEmpty) return;
+  Future<void> _loadOlderMessages() async {
+    if (_historyInFlight ||
+        !_currentSession ||
+        !_historyPoll.isVisible ||
+        !_history.hasMore) {
+      return;
+    }
+    _historyInFlight = true;
+    setState(() {
+      _loadingOlder = true;
+      _olderError = null;
+    });
+    final previousIds = _messages.map((m) => m.id).toSet();
     try {
-      await Future.wait(
-        fileIds.map((id) => cache.prefetch(id).catchError((_) {})),
-      ).timeout(const Duration(seconds: 4), onTimeout: () => <void>[]);
+      final messages = await _history.loadOlder();
+      if (!_currentSession) return;
+      // Older pages are historical context, never fresh safety interventions.
+      _receiverInterventions.markSeenAll(
+        messages
+            .where((m) => !previousIds.contains(m.id))
+            .map((m) => m.triggeredByMsgId),
+      );
+      setState(() => _messages = reconcileChatMessages(_messages, messages));
+      // A reversed list appends older rows at its far end: its pixel offset
+      // stays unchanged. No jump by maxScrollExtent (that would skip history).
     } catch (_) {
-      // Never block showing the chat on image prefetch failures.
+      if (_currentSession) setState(() => _olderError = '較早的訊息讀取失敗');
+    } finally {
+      _historyInFlight = false;
+      if (mounted) setState(() => _loadingOlder = false);
     }
   }
 
+  Future<void> _prefetchRemoteImages(List<ChatMessage> messages) async {
+    _imagePrefetcher.schedule(
+      messages
+          .map((message) => message.media?.appwriteFileId)
+          .whereType<String>()
+          .where((id) => id.isNotEmpty)
+          .take(12),
+    );
+  }
+
   void _startPolling() {
-    _pollingTimer = Timer.periodic(
-      const Duration(seconds: 3),
-      (_) => _loadMessages(),
+    _historyPoll = VisibleRefreshController(
+      interval: const Duration(seconds: 3),
+      onRefresh: _loadMessages,
     );
   }
 
   void _startMediatorUnreadPolling() {
-    _refreshMediatorUnread();
-    _mediatorUnreadTimer = Timer.periodic(
-      const Duration(seconds: 5),
-      (_) => _refreshMediatorUnread(),
+    _unreadPoll = VisibleRefreshController(
+      interval: const Duration(seconds: 5),
+      onRefresh: _refreshMediatorUnread,
     );
   }
 
   Future<void> _refreshMediatorUnread() async {
+    if (_unreadInFlight ||
+        !_currentSession ||
+        !_unreadPoll.isVisible ||
+        (_unreadRetryAfter != null && _now().isBefore(_unreadRetryAfter!))) {
+      return;
+    }
+    _unreadInFlight = true;
     try {
-      final contacts = await _matchmakingService.getContacts(
+      final unreadCount = await _matchmakingService.getMediatorUnreadCount(
         widget.currentUserId,
+        widget.otherUserId,
       );
-      MatchContact? contact;
-      for (final item in contacts) {
-        if (item.id == widget.otherUserId) {
-          contact = item;
-          break;
-        }
-      }
-      if (!mounted || contact == null) return;
-      final hasUnread = contact.mediatorUnreadCount > 0;
+      if (!_currentSession) return;
+      _unreadFailures = 0;
+      _unreadRetryAfter = null;
+      final hasUnread = unreadCount > 0;
       if (hasUnread != _hasMediatorUnread) {
         setState(() => _hasMediatorUnread = hasUnread);
       }
-    } catch (e) {
-      debugPrint('Failed to refresh mediator unread: $e');
+    } catch (error) {
+      _unreadFailures = (_unreadFailures + 1).clamp(1, 4);
+      _unreadRetryAfter = _now().add(
+        Duration(seconds: (5 * (1 << _unreadFailures)).clamp(10, 60)),
+      );
+      debugPrint('Failed to refresh mediator unread: $error');
+    } finally {
+      _unreadInFlight = false;
     }
   }
+
+  Widget _buildOlderHistoryControl() => Center(
+    child: _loadingOlder
+        ? const Padding(
+            padding: EdgeInsets.all(12),
+            child: SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          )
+        : TextButton(
+            onPressed: _loadOlderMessages,
+            child: Text(_olderError == null ? '載入較早的訊息' : '$_olderError，重試'),
+          ),
+  );
 
   Future<void> _sendMessage() async {
     if (!roomActionsEnabled || _senderCooldown.isCooling) return;
@@ -1059,109 +1209,161 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       ),
     );
 
-    return Scaffold(
-      backgroundColor: isDrift
-          ? Colors.transparent
-          : Theme.of(context).scaffoldBackgroundColor,
-      extendBodyBehindAppBar: true,
-      appBar: PreferredSize(
-        preferredSize: Size.fromHeight(totalHeaderHeight),
-        child: kIsWeb
-            ? headerContent
-            : ClipRRect(
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                  child: headerContent,
+    return AppVoiceSurface(
+      ownerId: widget.currentUserId,
+      scope: 'chat',
+      ready: _currentSession && !AppSession.instance.readOnly,
+      autoSelectSingle: true,
+      actions: const [
+        'chat.open',
+        'chat.request_send',
+        'ayue.private_query',
+        'date.query',
+        'date.respond',
+        'date.update',
+        'date.confirm',
+        'ui.target.select',
+      ],
+      targets: [
+        AppVoiceTarget(
+          key: widget.otherUserId,
+          kind: 'contact',
+          label: widget.otherUserName,
+          localId: widget.otherUserId,
+          actions: const [
+            'chat.open',
+            'chat.request_send',
+            'ayue.private_query',
+            'date.query',
+            'date.respond',
+            'date.update',
+            'date.confirm',
+            'ui.target.select',
+          ],
+        ),
+      ],
+      child: Scaffold(
+        backgroundColor: isDrift
+            ? Colors.transparent
+            : Theme.of(context).scaffoldBackgroundColor,
+        extendBodyBehindAppBar: true,
+        appBar: PreferredSize(
+          preferredSize: Size.fromHeight(totalHeaderHeight),
+          child: kIsWeb
+              ? headerContent
+              : ClipRRect(
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                    child: headerContent,
+                  ),
                 ),
-              ),
-      ),
-      body: DreamyBackground(
-        imageAsset: kOtterBackground2Asset,
-        imageOpacity: 0.12,
-        child: Column(
-          children: [
-            SizedBox(height: totalHeaderHeight),
-            if (_receiverCardTarget?.receiverDirective != null)
-              TransientReceiverSafetyCard(
-                key: ValueKey<String>(
-                  'receiver-safety-${_receiverCardTarget!.triggeredByMsgId}',
+        ),
+        body: DreamyBackground(
+          imageAsset: kOtterBackground2Asset,
+          imageOpacity: 0.12,
+          child: Column(
+            children: [
+              SizedBox(height: totalHeaderHeight),
+              if (_receiverCardTarget?.receiverDirective != null)
+                TransientReceiverSafetyCard(
+                  key: ValueKey<String>(
+                    'receiver-safety-${_receiverCardTarget!.triggeredByMsgId}',
+                  ),
+                  interventionId: _receiverCardTarget!.triggeredByMsgId,
+                  directive: _receiverCardTarget!.receiverDirective!,
+                  onDismiss: _dismissReceiverCard,
+                  onSubmitFeedback: _submitReceiverFeedback,
+                  onSubmitReport: _submitReceiverReport,
+                  onAction: _handleReceiverAction,
                 ),
-                interventionId: _receiverCardTarget!.triggeredByMsgId,
-                directive: _receiverCardTarget!.receiverDirective!,
-                onDismiss: _dismissReceiverCard,
-                onSubmitFeedback: _submitReceiverFeedback,
-                onSubmitReport: _submitReceiverReport,
-                onAction: _handleReceiverAction,
-              ),
-            if (_receiverCardTarget == null) _buildAmbientSlot(),
-            Expanded(
-              child: _isLoading
-                  ? const Center(child: TypingIndicator(label: '正在打開聊天室'))
-                  : _messages.isEmpty
-                  ? const Center(
-                      child: Padding(
-                        padding: EdgeInsets.all(16),
-                        child: DreamyEmptyState(
-                          icon: Icons.favorite_border,
-                          title: '你們剛剛對上頻率',
-                          message: '不用想完美開場，說一句此刻真實的感覺就好。',
-                        ),
-                      ),
-                    )
-                  : NotificationListener<ScrollNotification>(
-                      onNotification: _onScrollNotification,
-                      child: ListView.builder(
-                        controller: _scrollController,
-                        reverse: true,
-                        padding: EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: isDrift ? 10 : 20,
-                        ),
-                        itemCount: _messages.length,
-                        itemBuilder: (context, index) {
-                          final msg = _messages[index];
-                          final isMe = msg.senderId == widget.currentUserId;
-                          final bool? isNextSameSender = index > 0
-                              ? (_messages[index - 1].senderId == msg.senderId)
-                              : null;
-                          return _buildChatBubble(
-                            msg,
-                            isMe,
-                            isNextSameSender: isNextSameSender,
-                            key: ValueKey(msg.id),
-                          );
-                        },
-                      ),
-                    ),
-            ),
-            if (_noticeMessage != null) _buildInlineNotice(),
-            _buildBottomInputArea(),
-            AnimatedSize(
-              duration: const Duration(milliseconds: 250),
-              curve: Curves.easeInOut,
-              child: _showImagePicker
-                  ? Container(
-                      decoration: BoxDecoration(
-                        color: DreamyColors.chatInputBackground(context),
-                        border: Border(
-                          top: BorderSide(
-                            color: DreamyColors.chatBarBorder(context),
-                            width: 0.5,
+              if (_receiverCardTarget == null) _buildAmbientSlot(),
+              Expanded(
+                child: _isLoading
+                    ? const Center(child: TypingIndicator(label: '正在打開聊天室'))
+                    : _messages.isEmpty && !_history.hasMore
+                    ? const Center(
+                        child: Padding(
+                          padding: EdgeInsets.all(16),
+                          child: DreamyEmptyState(
+                            icon: Icons.favorite_border,
+                            title: '你們剛剛對上頻率',
+                            message: '不用想完美開場，說一句此刻真實的感覺就好。',
                           ),
                         ),
+                      )
+                    : NotificationListener<ScrollNotification>(
+                        onNotification: _onScrollNotification,
+                        child: ListView.builder(
+                          controller: _scrollController,
+                          reverse: true,
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: isDrift ? 10 : 20,
+                          ),
+                          itemCount:
+                              _messages.length + (_history.hasMore ? 1 : 0),
+                          itemBuilder: (context, index) {
+                            if (index == _messages.length) {
+                              return _buildOlderHistoryControl();
+                            }
+                            final msg = _messages[index];
+                            final isMe = msg.senderId == widget.currentUserId;
+                            final bool? isNextSameSender = index > 0
+                                ? (_messages[index - 1].senderId ==
+                                      msg.senderId)
+                                : null;
+                            final showDateDivider =
+                                index == _messages.length - 1 ||
+                                !DateUtils.isSameDay(
+                                  msg.timestamp,
+                                  _messages[index + 1].timestamp,
+                                );
+                            return Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (showDateDivider)
+                                  _buildDateDivider(msg.timestamp),
+                                _buildChatBubble(
+                                  msg,
+                                  isMe,
+                                  isNextSameSender: isNextSameSender,
+                                  key: ValueKey(msg.id),
+                                ),
+                              ],
+                            );
+                          },
+                        ),
                       ),
-                      child: ChatImagePickerSheet(
-                        onImagePicked: _onImagePickedFromInline,
-                        onClose: () {
-                          setState(() {
-                            _showImagePicker = false;
-                          });
-                        },
-                      ),
-                    )
-                  : const SizedBox.shrink(),
-            ),
-          ],
+              ),
+              if (_noticeMessage != null) _buildInlineNotice(),
+              _buildBottomInputArea(),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 250),
+                curve: Curves.easeInOut,
+                child: _showImagePicker
+                    ? Container(
+                        decoration: BoxDecoration(
+                          color: DreamyColors.chatInputBackground(context),
+                          border: Border(
+                            top: BorderSide(
+                              color: DreamyColors.chatBarBorder(context),
+                              width: 0.5,
+                            ),
+                          ),
+                        ),
+                        child: ChatImagePickerSheet(
+                          onImagePicked: _onImagePickedFromInline,
+                          onClose: () {
+                            setState(() {
+                              _showImagePicker = false;
+                            });
+                          },
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1178,23 +1380,12 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     if (!mounted) return;
     await Navigator.push<void>(
       context,
-      PageRouteBuilder<void>(
-        pageBuilder: (context, animation, secondaryAnimation) =>
-            MediatorPrivateChatPage(
-              currentUserId: widget.currentUserId,
-              otherUserId: widget.otherUserId,
-              otherUserName: widget.otherUserName,
-            ),
-        transitionsBuilder: (context, animation, secondaryAnimation, child) {
-          final offset = Tween(
-            begin: const Offset(1, 0),
-            end: Offset.zero,
-          ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation);
-          return FadeTransition(
-            opacity: animation,
-            child: SlideTransition(position: offset, child: child),
-          );
-        },
+      AppPageRoute<void>(
+        builder: (context) => MediatorPrivateChatPage(
+          currentUserId: widget.currentUserId,
+          otherUserId: widget.otherUserId,
+          otherUserName: widget.otherUserName,
+        ),
       ),
     );
     if (mounted) await _activatePairChat();
@@ -1263,7 +1454,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: DreamyColors.textPrimaryColor(context),
-                      fontSize: isDrift ? 16 : 18,
+                      fontSize: AppFontSize.large,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -1417,7 +1608,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         timeStr,
         style: TextStyle(
           color: DreamyColors.textSubColor(context).withValues(alpha: 0.7),
-          fontSize: 11,
+          fontSize: AppFontSize.small,
           fontWeight: FontWeight.w400,
         ),
       ),
@@ -1477,8 +1668,9 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                   Flexible(
                     child: MarkdownMessageText(
                       text: text,
+                      assistant: message.senderId == 'ai_assistant',
                       color: textColor,
-                      fontSize: isDrift ? 15 : 16,
+                      fontSize: AppFontSize.medium,
                       height: isDrift ? 1.4 : 1.5,
                       decoration: isFailed ? TextDecoration.lineThrough : null,
                     ),
@@ -1533,12 +1725,46 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     return '$hour:$minute';
   }
 
+  Widget _buildDateDivider(DateTime timestamp) {
+    final dividerColor = DreamyColors.textSubColor(
+      context,
+    ).withValues(alpha: 0.24);
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 12),
+      child: Row(
+        children: [
+          Expanded(child: Divider(color: dividerColor, height: 1)),
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: DreamyColors.surface2(context).withValues(alpha: 0.72),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              _formatMessageDate(timestamp),
+              style: TextStyle(
+                color: DreamyColors.textSubColor(context),
+                fontSize: AppFontSize.small,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          Expanded(child: Divider(color: dividerColor, height: 1)),
+        ],
+      ),
+    );
+  }
+
+  String _formatMessageDate(DateTime dt) => '${dt.year}年${dt.month}月${dt.day}日';
+
   bool _sameMessages(List<ChatMessage> left, List<ChatMessage> right) {
     if (left.length != right.length) return false;
     for (var i = 0; i < left.length; i++) {
       final a = left[i];
       final b = right[i];
       if (a.id != b.id ||
+          a.timestamp != b.timestamp ||
           a.content != b.content ||
           a.isPending != b.isPending ||
           a.isFailed != b.isFailed ||
@@ -1629,7 +1855,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                 child: Text(
                   message,
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: AppFontSize.medium,
                     fontWeight: FontWeight.w500,
                     color: DreamyColors.textPrimaryColor(context),
                   ),
@@ -1760,7 +1986,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                                 Text(
                                   _senderCooldown.label,
                                   style: TextStyle(
-                                    fontSize: 12,
+                                    fontSize: AppFontSize.small,
                                     color: DreamyColors.textSubColor(context),
                                     fontFeatures: const [
                                       FontFeature.tabularFigures(),
@@ -1823,11 +2049,12 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                                 },
                                 onSubmitted: (_) => _sendMessage(),
                                 hint: cooling ? '冷卻中…' : '傳一點真實的你...',
-                                fontSize: isDrift ? 15 : 16,
-                                contentPadding: EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: isDrift ? 12 : 14,
-                                ),
+                                fontSize: AppFontSize.medium,
+                                contentPadding:
+                                    ChatComposerInput.adaptivePadding(
+                                      context,
+                                      isDrift: isDrift,
+                                    ),
                                 borderWidth: 2,
                                 borderColor: DreamyColors.border(context)
                                     .withValues(
@@ -1877,8 +2104,12 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     );
     _noticeTimer?.cancel();
     _realtimeSubscription?.close();
-    _pollingTimer?.cancel();
-    _mediatorUnreadTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    AppSession.instance.removeListener(_syncVisibility);
+    _historyPoll.dispose();
+    _unreadPoll.dispose();
+    _imagePrefetcher.dispose();
+    _chatService.dispose();
     _matchmakingService.dispose();
     _messageController.dispose();
     _messageFocusNode.dispose();
@@ -1889,18 +2120,6 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   }
 
   Route<T> _dreamRoute<T>(Widget page) {
-    return PageRouteBuilder<T>(
-      pageBuilder: (context, animation, secondaryAnimation) => page,
-      transitionsBuilder: (context, animation, secondaryAnimation, child) {
-        final offset = Tween(
-          begin: const Offset(1, 0),
-          end: Offset.zero,
-        ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation);
-        return FadeTransition(
-          opacity: animation,
-          child: SlideTransition(position: offset, child: child),
-        );
-      },
-    );
+    return AppPageRoute<T>(builder: (_) => page);
   }
 }

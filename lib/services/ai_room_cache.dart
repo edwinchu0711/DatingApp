@@ -13,6 +13,12 @@ class CachedAiRoom {
   final double latestMessage;
   final bool isNew;
   final int unreadCount;
+  final String roomKind;
+  final bool isPinned;
+  final bool canRename;
+  final bool canDelete;
+  final int pendingActionCount;
+  final int waitingOtherCount;
   final String assessmentState;
   final String assessmentKind;
   final int? assessmentRevision;
@@ -26,6 +32,12 @@ class CachedAiRoom {
     required this.latestMessage,
     this.isNew = false,
     this.unreadCount = 0,
+    this.roomKind = 'conversation',
+    this.isPinned = false,
+    this.canRename = true,
+    this.canDelete = true,
+    this.pendingActionCount = 0,
+    this.waitingOtherCount = 0,
     this.assessmentState = '',
     this.assessmentKind = '',
     this.assessmentRevision,
@@ -41,6 +53,14 @@ class CachedAiRoom {
       latestMessage: _doubleFrom(room['latest_message']),
       isNew: room['is_new'] == true,
       unreadCount: _intFrom(room['unread_count']),
+      roomKind: room['room_kind']?.toString() ?? 'conversation',
+      isPinned: room['is_pinned'] == true,
+      canRename: room['can_rename'] != false,
+      canDelete: room['can_delete'] != false,
+      pendingActionCount: _intFrom(
+        room['pending_action_count'] ?? room['pending_count'],
+      ),
+      waitingOtherCount: _intFrom(room['waiting_other_count']),
       assessmentState: room['assessment_state']?.toString() ?? '',
       assessmentKind: room['assessment_kind']?.toString() ?? '',
       assessmentRevision: _nullableInt(room['assessment_revision']),
@@ -56,6 +76,12 @@ class CachedAiRoom {
     'latest_message': latestMessage,
     'is_new': isNew,
     'unread_count': unreadCount,
+    'room_kind': roomKind,
+    'is_pinned': isPinned,
+    'can_rename': canRename,
+    'can_delete': canDelete,
+    'pending_action_count': pendingActionCount,
+    'waiting_other_count': waitingOtherCount,
     'assessment_state': assessmentState,
     'assessment_kind': assessmentKind,
     'assessment_revision': assessmentRevision,
@@ -72,6 +98,14 @@ class CachedAiRoom {
       latestMessage: _doubleFrom(json['latest_message']),
       isNew: json['is_new'] == true,
       unreadCount: _intFrom(json['unread_count']),
+      roomKind: json['room_kind']?.toString() ?? 'conversation',
+      isPinned: json['is_pinned'] == true,
+      canRename: json['can_rename'] != false,
+      canDelete: json['can_delete'] != false,
+      pendingActionCount: _intFrom(
+        json['pending_action_count'] ?? json['pending_count'],
+      ),
+      waitingOtherCount: _intFrom(json['waiting_other_count']),
       assessmentState: json['assessment_state']?.toString() ?? '',
       assessmentKind: json['assessment_kind']?.toString() ?? '',
       assessmentRevision: _nullableInt(json['assessment_revision']),

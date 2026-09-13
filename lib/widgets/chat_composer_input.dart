@@ -1,6 +1,9 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../theme/app_typography.dart';
 import 'package:flutter/services.dart';
 import '../services/app_session.dart';
+import 'custom_widgets/dreamy_colors.dart';
 import 'custom_widgets/glass_widgets.dart';
 
 /// Only chat composers opt into this keyboard policy. Other forms retain theirs.
@@ -16,6 +19,23 @@ class ChatComposerInput extends StatelessWidget {
   final double? borderWidth;
   final Color? borderColor;
   final BorderRadius? borderRadius;
+  final StrutStyle? strutStyle;
+  final double? minHeight;
+
+  static bool get isNativeMobile =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
+
+  static EdgeInsets adaptivePadding(BuildContext context, {bool isDrift = false}) {
+    return EdgeInsets.symmetric(
+      horizontal: 12,
+      vertical: isDrift
+          ? (isNativeMobile ? 11.5 : 12.0)
+          : (isNativeMobile ? 16.0 : 14.0),
+    );
+  }
+
   const ChatComposerInput({
     super.key,
     required this.controller,
@@ -29,11 +49,22 @@ class ChatComposerInput extends StatelessWidget {
     this.borderWidth,
     this.borderColor,
     this.borderRadius,
+    this.strutStyle,
+    this.minHeight,
   });
   bool get _canSend =>
       enabled &&
       !AppSession.instance.readOnly &&
       controller.text.trim().isNotEmpty;
+  StrutStyle? get _effectiveStrutStyle {
+    if (strutStyle != null) return strutStyle;
+    if (!isNativeMobile) return null;
+    return StrutStyle(
+      fontSize: AppFontSize.resolve(fontSize),
+      height: 1.0,
+      forceStrutHeight: true,
+    );
+  }
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: AppSession.instance,
@@ -56,21 +87,27 @@ class ChatComposerInput extends StatelessWidget {
         }
         return KeyEventResult.handled;
       },
-      child: SystemInputField(
-        controller: controller,
-        focusNode: focusNode,
-        onTap: onTap,
-        enabled: enabled && !AppSession.instance.readOnly,
-        minLines: 1,
-        maxLines: 5,
-        keyboardType: TextInputType.multiline,
-        textInputAction: TextInputAction.newline,
-        hint: hint,
-        fontSize: fontSize,
-        contentPadding: contentPadding,
-        borderWidth: borderWidth,
-        borderColor: borderColor,
-        borderRadius: borderRadius,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          minHeight: minHeight ?? (DreamyColors.isEtherealDrift(context) ? 38 : 48),
+        ),
+        child: SystemInputField(
+          controller: controller,
+          focusNode: focusNode,
+          onTap: onTap,
+          enabled: enabled && !AppSession.instance.readOnly,
+          minLines: 1,
+          maxLines: 5,
+          keyboardType: TextInputType.multiline,
+          textInputAction: TextInputAction.newline,
+          hint: hint,
+          fontSize: AppFontSize.resolve(fontSize),
+          contentPadding: contentPadding,
+          borderWidth: borderWidth,
+          borderColor: borderColor,
+          borderRadius: borderRadius,
+          strutStyle: _effectiveStrutStyle,
+        ),
       ),
     ),
   );

@@ -51,7 +51,7 @@ void main() {
     expect(result, ['近期情境：喜歡夜生活']);
   });
 
-  testWidgets('onboarding presents all three guide steps', (tester) async {
+  testWidgets('onboarding presents all five guide steps', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -67,18 +67,26 @@ void main() {
 
     await tester.tap(find.text('guide'));
     await tester.pumpAndSettle();
-    expect(find.text('先聊聊此刻的你'), findsOneWidget);
+    expect(find.text('聊天：回到聊天歷史'), findsOneWidget);
 
     await tester.tap(find.text('下一步'));
     await tester.pumpAndSettle();
-    expect(find.text('每次邀請都由你決定'), findsOneWidget);
+    expect(find.text('配對：和阿月聊聊'), findsOneWidget);
 
     await tester.tap(find.text('下一步'));
     await tester.pumpAndSettle();
-    expect(find.text('卡住時，私下問阿月'), findsOneWidget);
+    expect(find.text('越聊越懂你，遇到機會就幫你牽線'), findsOneWidget);
+
+    await tester.tap(find.text('下一步'));
+    await tester.pumpAndSettle();
+    expect(find.text('個人：更新你的資料'), findsOneWidget);
+
+    await tester.tap(find.text('下一步'));
+    await tester.pumpAndSettle();
+    expect(find.text('悄悄話：需要時，讓阿月陪你社交'), findsOneWidget);
 
     await tester.tap(find.text('開始使用'));
     await tester.pumpAndSettle();
-    expect(find.text('卡住時，私下問阿月'), findsNothing);
+    expect(find.text('悄悄話：需要時，讓阿月陪你社交'), findsNothing);
   });
 }

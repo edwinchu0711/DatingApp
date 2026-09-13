@@ -3,15 +3,60 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../services/app_session.dart';
-import '../services/auth_service.dart';
 import '../services/device_location_service.dart';
-import '../services/matchmaking_api_service.dart';
 import '../widgets/custom_widgets.dart';
-import '../widgets/app_onboarding_dialog.dart';
+import '../widgets/swipe_tab_view.dart';
 import 'chat_list_page.dart';
 import 'match_results_page.dart';
 import 'matching_page.dart';
 import 'settings_page.dart';
+
+class MainPageController extends ChangeNotifier {
+  MainPageController._();
+
+  static final MainPageController instance = MainPageController._();
+  int? _requestedIndex;
+  int? _selectionTarget;
+  Completer<void>? _selectionCompletion;
+
+  bool get ready => hasListeners;
+
+  int? takeRequestedIndex() {
+    final value = _requestedIndex;
+    _requestedIndex = null;
+    return value;
+  }
+
+  Future<void> select(int index) {
+    final target = index.clamp(0, 3);
+    _selectionCompletion?.complete();
+    final completion = Completer<void>();
+    _selectionCompletion = completion;
+    _selectionTarget = target;
+    _requestedIndex = target;
+    notifyListeners();
+    // A listener may complete the selection synchronously when the requested
+    // tab is already visible. Keep the local completer instead of reading the
+    // nullable field again after notifyListeners().
+    return completion.future.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () {
+        if (identical(_selectionCompletion, completion)) {
+          _selectionCompletion = null;
+          _selectionTarget = null;
+        }
+      },
+    );
+  }
+
+  void completeSelection(int index) {
+    if (_selectionTarget != index) return;
+    _selectionTarget = null;
+    final completion = _selectionCompletion;
+    _selectionCompletion = null;
+    if (completion != null && !completion.isCompleted) completion.complete();
+  }
+}
 
 class MainPage extends StatefulWidget {
   const MainPage({super.key});
@@ -21,12 +66,9 @@ class MainPage extends StatefulWidget {
 }
 
 class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
-  final AuthService _authService = AuthService();
-  final MatchmakingApiService _matchmakingService = MatchmakingApiService();
   final GlobalKey<ChatListPageState> _chatListKey = GlobalKey();
   final DeviceLocationService _deviceLocation = DeviceLocationService.instance;
   int _selectedIndex = 1;
-  bool _didCheckOnboarding = false;
 
   late final List<Widget> _pages = [
     ChatListPage(key: _chatListKey),
@@ -40,10 +82,13 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    MainPageController.instance.addListener(_handleExternalSelection);
     unawaited(_refreshLocationOnEntry());
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _showOnboardingIfNeeded();
-    });
+  }
+
+  void _handleExternalSelection() {
+    final index = MainPageController.instance.takeRequestedIndex();
+    if (index != null && mounted) _onItemTapped(index);
   }
 
   Future<void> _refreshLocationOnEntry() async {
@@ -61,29 +106,16 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    MainPageController.instance.removeListener(_handleExternalSelection);
     super.dispose();
   }
 
-  Future<void> _showOnboardingIfNeeded() async {
-    if (_didCheckOnboarding) return;
-    _didCheckOnboarding = true;
-    try {
-      final user = await _authService.getCurrentUser();
-      if (user == null) return;
-      final analysis = await _matchmakingService.getMatchingAnalysis(user.$id);
-      if (!mounted || analysis.onboardingCompleted) return;
-      await showAppOnboardingDialog(context);
-      if (!mounted) return;
-      await _matchmakingService.completeOnboarding(user.$id);
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('新手引導狀態暫時無法同步：$error')));
-    }
-  }
-
   void _onItemTapped(int index) {
+    if (_selectedIndex == index) {
+      if (index == 0) _chatListKey.currentState?.refreshFromParent();
+      MainPageController.instance.completeSelection(index);
+      return;
+    }
     setState(() {
       if (index == 0 && _selectedIndex != 0) {
         _chatListKey.currentState?.refreshFromParent();
@@ -103,48 +135,54 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       backgroundColor: isOtter
           ? Colors.transparent
           : Theme.of(context).scaffoldBackgroundColor,
-      body: Stack(
-        children: [
-          Positioned.fill(
-            child: IndexedStack(
-              index: _selectedIndex,
-              children: List.generate(
-                _pages.length,
-                (index) => TickerMode(
-                  enabled: index == _selectedIndex,
-                  child: _pages[index],
-                ),
+      body: ScrollConfiguration(
+        behavior: ScrollConfiguration.of(
+          context,
+        ).copyWith(overscroll: false, physics: const ClampingScrollPhysics()),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Positioned.fill(
+              child: SwipeTabView(
+                index: _selectedIndex,
+                onChanged: _onItemTapped,
+                onTransitionCompleted:
+                    MainPageController.instance.completeSelection,
+                children: _pages.take(4).toList(),
               ),
             ),
-          ),
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: FloatingNavBar(
-              selectedIndex: _selectedIndex,
-              onSelected: _onItemTapped,
-              items: const [
-                FloatingNavItem(
-                  assetPath: 'assets/images/NavBar 訊息-1.webp',
-                  label: '聊天',
-                ),
-                FloatingNavItem(
-                  assetPath: 'assets/images/NavBar 愛心.webp',
-                  label: '配對',
-                ),
-                FloatingNavItem(
-                  assetPath: 'assets/images/NavBar 使用者主頁.webp',
-                  label: '個人',
-                ),
-                FloatingNavItem(
-                  assetPath: 'assets/images/otter_mascot_2.webp',
-                  label: '設定',
-                ),
-              ],
+            // Preserve the existing non-navigation match-results controller;
+            // it must not become an extra page reachable by swiping.
+            Offstage(child: TickerMode(enabled: false, child: _pages[4])),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: FloatingNavBar(
+                selectedIndex: _selectedIndex,
+                onSelected: _onItemTapped,
+                items: const [
+                  FloatingNavItem(
+                    assetPath: 'assets/images/NavBar 訊息-1.webp',
+                    label: '聊天',
+                  ),
+                  FloatingNavItem(
+                    assetPath: 'assets/images/NavBar 愛心.webp',
+                    label: '配對',
+                  ),
+                  FloatingNavItem(
+                    assetPath: 'assets/images/NavBar 使用者主頁.webp',
+                    label: '個人',
+                  ),
+                  FloatingNavItem(
+                    assetPath: 'assets/images/otter_mascot_2.webp',
+                    label: '設定',
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

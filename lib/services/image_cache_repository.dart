@@ -32,7 +32,11 @@ class ImageResource {
 }
 
 class ImageCacheRepository {
-  static final instance = ImageCacheRepository();
+  static final _defaultInstance = ImageCacheRepository();
+  @visibleForTesting
+  static ImageCacheRepository? instanceForTesting;
+  static ImageCacheRepository get instance =>
+      instanceForTesting ?? _defaultInstance;
   static const diskLimit = 200 * 1024 * 1024;
   static const memoryLimit = 32 * 1024 * 1024;
   static const maxAge = Duration(days: 3);

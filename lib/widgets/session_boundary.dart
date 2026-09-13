@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../services/app_session.dart';
 import '../services/auth_service.dart';
+import '../services/onboarding_access_controller.dart';
 import '../services/push_notification_service.dart';
 import '../pages/login_page.dart';
 
@@ -44,6 +45,7 @@ class _SessionBoundaryState extends State<SessionBoundary>
   void _changed() {
     final id = AppSession.instance.userId;
     if (_previousUser != null && id == null) {
+      OnboardingAccessController.instance.reset();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         PushNotificationService.instance.navigatorKey.currentState
             ?.pushAndRemoveUntil(

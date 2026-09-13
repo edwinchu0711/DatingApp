@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -95,7 +96,7 @@ class SenderCooldownController extends ChangeNotifier {
 class ReceiverSafetyCard extends StatefulWidget {
   final InterventionDirective directive;
   final FutureOr<void> Function(String feedback)? onSubmitFeedback;
-  final void Function(String text)? onSubmitReport;
+  final FutureOr<void> Function(String text)? onSubmitReport;
   final FutureOr<void> Function(InterventionActionOption option)? onAction;
   final VoidCallback? onDismiss;
 
@@ -116,6 +117,7 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
   late bool _expanded;
   bool _submittingFeedback = false;
   bool _submittingReport = false;
+  bool _reportSubmitted = false;
   bool _feedbackSubmitted = false;
   String _feedbackChoice = '';
   final TextEditingController _reportController = TextEditingController();
@@ -163,8 +165,17 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
     if (handler == null || _submittingReport || text.isEmpty) return;
     setState(() => _submittingReport = true);
     try {
-      handler(text);
+      await handler(text);
       _reportController.clear();
+      final hasActionButtons = widget.directive.showOptions &&
+          widget.directive.actionOptions.isNotEmpty;
+      if (hasActionButtons) {
+        if (mounted) setState(() => _reportSubmitted = true);
+      } else {
+        widget.onDismiss?.call();
+      }
+    } catch (_) {
+      // 錯誤提示由 caller 顯示；這裡只負責保留卡片與已輸入的文字讓使用者重試。
     } finally {
       if (mounted) setState(() => _submittingReport = false);
     }
@@ -239,10 +250,27 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
                     ],
                   ),
                 ),
+                if (!d.showFeedbackButtons && widget.onDismiss != null)
+                  IconButton(
+                    tooltip: '關閉提示',
+                    onPressed: widget.onDismiss,
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 44,
+                      height: 44,
+                    ),
+                    color: DreamyColors.textSubColor(context),
+                  ),
               ],
             ),
             if (d.showFeedbackButtons && !_feedbackSubmitted) ...[
               const SizedBox(height: 8),
+              Text(
+                '這則訊息讓你不舒服嗎？',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
               Row(
                 children: [
                   _ChoiceChip(
@@ -322,46 +350,69 @@ class _ReceiverSafetyCardState extends State<ReceiverSafetyCard> {
               ],
               if (d.allowReportText) ...[
                 const SizedBox(height: 8),
-                Text(
-                  '想補充說明嗎？（選填）',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 4),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: SystemInputField(
-                        controller: _reportController,
-                        enabled: !_submittingReport,
-                        minLines: 1,
-                        maxLines: 3,
-                        maxLength: 2000,
-                        hint: '例如：他一直問我住哪…',
+                if (_reportSubmitted) ...[
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.check_circle_outline,
+                        size: 18,
+                        color: DreamyColors.brand(context),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: GlowButton(
-                        onPressed: _submittingReport ? null : _submitReport,
-                        height: 34,
-                        radius: 16,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        child: _submittingReport
-                            ? const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Colors.white,
+                      const SizedBox(width: 6),
+                      Text(
+                        '已送出',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: DreamyColors.textSubColor(context),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ] else ...[
+                  Text(
+                    '想補充說明嗎？（選填）',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: SystemInputField(
+                          controller: _reportController,
+                          enabled: !_submittingReport,
+                          minLines: 1,
+                          maxLines: 3,
+                          maxLength: 2000,
+                          hint: '例如：他一直問我住哪…',
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: GlowButton(
+                          onPressed: _submittingReport ? null : _submitReport,
+                          height: 34,
+                          radius: 16,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: _submittingReport
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Text(
+                                  '送出',
+                                  style: TextStyle(fontSize: AppFontSize.medium),
                                 ),
-                              )
-                            : const Text('送出', style: TextStyle(fontSize: 13)),
+                        ),
                       ),
-                    ),
-                  ],
-                ),
+                    ],
+                  ),
+                ],
               ],
             ],
           ],
@@ -378,7 +429,7 @@ class TransientReceiverSafetyCard extends StatefulWidget {
   final InterventionDirective directive;
   final VoidCallback onDismiss;
   final FutureOr<void> Function(String feedback)? onSubmitFeedback;
-  final void Function(String text)? onSubmitReport;
+  final FutureOr<void> Function(String text)? onSubmitReport;
   final FutureOr<void> Function(InterventionActionOption option)? onAction;
 
   const TransientReceiverSafetyCard({
@@ -469,7 +520,7 @@ class SenderReflectionBanner extends StatelessWidget {
             child: Text(
               text,
               style: TextStyle(
-                fontSize: 13,
+                fontSize: AppFontSize.medium,
                 color: DreamyColors.textPrimaryColor(context),
                 fontWeight: FontWeight.w500,
               ),
@@ -642,7 +693,7 @@ class AmbientSafetyIcon extends StatelessWidget {
             Text(
               text,
               style: TextStyle(
-                fontSize: 11,
+                fontSize: AppFontSize.small,
                 color: DreamyColors.textSubColor(context),
               ),
             ),
@@ -693,7 +744,7 @@ class _ChoiceChip extends StatelessWidget {
             Text(
               label,
               style: TextStyle(
-                fontSize: 13,
+                fontSize: AppFontSize.medium,
                 color: DreamyColors.textPrimaryColor(context),
                 fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
               ),
@@ -729,7 +780,7 @@ class _ActionChip extends StatelessWidget {
         child: Text(
           label,
           style: TextStyle(
-            fontSize: 13,
+            fontSize: AppFontSize.medium,
             color: DreamyColors.textPrimaryColor(context),
           ),
         ),

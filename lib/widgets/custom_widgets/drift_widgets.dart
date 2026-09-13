@@ -1,3 +1,4 @@
+import 'package:dating_app/theme/app_typography.dart';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
@@ -152,7 +153,7 @@ class DriftGlassButton extends StatelessWidget {
           child: DefaultTextStyle(
             style: TextStyle(
               color: filled ? tokens.onPrimaryContainer : tokens.primary,
-              fontSize: 18,
+              fontSize: AppFontSize.large,
               fontWeight: FontWeight.w600,
             ),
             child: IconTheme(
@@ -268,7 +269,7 @@ class DriftGlassChip extends StatelessWidget {
             label,
             style: TextStyle(
               color: filled ? tokens.onPrimaryContainer : tokens.onSurface,
-              fontSize: 12,
+              fontSize: AppFontSize.small,
               fontWeight: FontWeight.w700,
               letterSpacing: 0.05,
             ),
@@ -423,7 +424,7 @@ class DriftTile extends StatelessWidget {
                     title,
                     style: TextStyle(
                       color: tokens.onSurface,
-                      fontSize: 17,
+                      fontSize: AppFontSize.medium,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -432,7 +433,7 @@ class DriftTile extends StatelessWidget {
                     subtitle,
                     style: TextStyle(
                       color: tokens.onSurfaceVariant,
-                      fontSize: 14,
+                      fontSize: AppFontSize.medium,
                     ),
                   ),
                 ],
@@ -469,7 +470,7 @@ class DriftInterestChip extends StatelessWidget {
         label,
         style: TextStyle(
           color: tokens.onSurface,
-          fontSize: 12.5,
+          fontSize: AppFontSize.small,
           fontWeight: FontWeight.w400,
         ),
       ),

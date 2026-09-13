@@ -1,53 +1,41 @@
-import 'dart:async';
-import 'dart:collection';
+import 'package:flutter/scheduler.dart';
 
-import 'package:characters/characters.dart';
-
+/// Presents received model text together on the next frame, without imposing
+/// a character rate. Network bursts stay bursts and network gaps stay gaps.
 class StreamingTextPacer {
   final void Function(String visibleText) onText;
-  final Duration interval;
-  final Queue<String> _pending = Queue<String>();
+  final StringBuffer _pending = StringBuffer();
   final StringBuffer _visible = StringBuffer();
 
-  Timer? _timer;
-  Completer<void>? _drainCompleter;
+  int? _frameCallbackId;
   bool _disposed = false;
 
-  StreamingTextPacer({
-    required this.onText,
-    this.interval = const Duration(milliseconds: 25),
-  });
+  StreamingTextPacer({required this.onText});
 
   String get visibleText => _visible.toString();
   bool get hasVisibleText => _visible.isNotEmpty;
 
   void add(String fragment) {
     if (_disposed || fragment.isEmpty) return;
-    _pending.addAll(fragment.characters);
-    if (_timer == null) {
-      // The first grapheme is rendered in the same event turn as the first
-      // network token; only the remainder is paced.
-      _emitNext();
-      _ensureTimer();
-    }
+    _pending.write(fragment);
+    _frameCallbackId ??= SchedulerBinding.instance.scheduleFrameCallback((_) {
+      _frameCallbackId = null;
+      _flushReceived();
+    });
   }
 
   Future<void> drain() {
-    if (_disposed || _pending.isEmpty) return Future<void>.value();
-    _drainCompleter ??= Completer<void>();
-    _ensureTimer();
-    return _drainCompleter!.future;
+    // A final response never waits for an artificial typing queue. Flush now
+    // and cancel the scheduled frame so it cannot overwrite canonical text.
+    _cancelFrame();
+    _flushReceived();
+    return Future<void>.value();
   }
 
   void reset() {
-    _timer?.cancel();
-    _timer = null;
+    _cancelFrame();
     _pending.clear();
     _visible.clear();
-    if (_drainCompleter case final completer? when !completer.isCompleted) {
-      completer.complete();
-    }
-    _drainCompleter = null;
   }
 
   void dispose() {
@@ -55,26 +43,18 @@ class StreamingTextPacer {
     _disposed = true;
   }
 
-  void _ensureTimer() {
-    if (_disposed || _pending.isEmpty || _timer != null) return;
-    _timer = Timer.periodic(interval, (_) => _emitNext());
-  }
-
-  void _emitNext() {
-    if (_disposed || _pending.isEmpty) {
-      _completeDrainIfNeeded();
-      return;
-    }
-    _visible.write(_pending.removeFirst());
+  void _flushReceived() {
+    if (_disposed || _pending.isEmpty) return;
+    _visible.write(_pending.toString());
+    _pending.clear();
     onText(_visible.toString());
-    if (_pending.isEmpty) _completeDrainIfNeeded();
   }
 
-  void _completeDrainIfNeeded() {
-    _timer?.cancel();
-    _timer = null;
-    final completer = _drainCompleter;
-    if (completer != null && !completer.isCompleted) completer.complete();
-    _drainCompleter = null;
+  void _cancelFrame() {
+    final callbackId = _frameCallbackId;
+    _frameCallbackId = null;
+    if (callbackId != null) {
+      SchedulerBinding.instance.cancelFrameCallbackWithId(callbackId);
+    }
   }
 }

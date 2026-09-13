@@ -1,7 +1,9 @@
+import 'package:dating_app/theme/app_typography.dart';
 import '../services/cache/app_cache.dart';
 import '../widgets/chat_composer_input.dart';
 import '../services/app_session.dart';
 import '../services/cache/room_cache_mixin.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ui';
 
@@ -11,6 +13,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/auth_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../services/onboarding_access_controller.dart';
+import '../services/push_notification_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import 'main_page.dart';
@@ -44,11 +48,15 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
   String? _userId;
   bool _isLoading = true;
   bool _isSending = false;
+  bool _isWaitingForReply = false;
   bool _isComplete = false;
   bool _hasShownBigFiveCompletion = false;
   String? _interest;
   String _chatState = 'big_five';
   List<String> _answerTemplates = const [];
+  String? _retryText;
+  String? _retryMessageId;
+  String? _requestError;
 
   @override
   void initState() {
@@ -110,7 +118,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
     if (!mounted) return;
     if (user == null) {
       setState(() => _isLoading = false);
-      _showError('需要先登入，AI 才能幫你建立個性分析。');
+      _showError('需要先登入，阿月才能幫你建立個性分析。');
       return;
     }
     _userId = user.$id;
@@ -157,16 +165,11 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
           ),
         );
         _discardUnusedLegacyOpening();
-        if (_messages.isEmpty &&
-            !(_chatState == 'big_five' && interest?.isNotEmpty == true)) {
-          _messages.add(_PersonalityMessage(text: _openingLine, isMe: false));
-        }
         _isLoading = false;
       });
       _scrollToEnd();
       await _startFromInterestIfNeeded(user.$id);
       await _startDeepProfileIfNeeded(user.$id);
-      await _addDeepProfileFollowUpIfNeeded(user.$id);
     } catch (e) {
       if (!mounted) return;
       setState(() => _isLoading = false);
@@ -290,14 +293,13 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
   Future<void> _startFromInterestIfNeeded(String userId) async {
     if (_chatState != 'big_five') return;
     final interest = _interest?.trim();
-    if (interest == null || interest.isEmpty) return;
     if (_messages.isNotEmpty || _isSending) return;
 
     await _sendPersonalityMessage(
-      overrideText:
-          '我平常的興趣與休閒活動是「$interest」。請從這個興趣出發，像朋友聊天一樣，只問一個具體、好回答的 Big Five 情境問題。',
+      overrideText: '',
       initialInterest: interest,
       showUserMessage: false,
+      initialize: true,
     );
   }
 
@@ -306,33 +308,15 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
     bool force = false,
   }) async {
     if (_chatState != 'deep_profile') return;
-    final hasMessages = _messages.any((message) => message.isMe);
+    final hasMessages = _messages.isNotEmpty;
     if ((!force && hasMessages) || _isSending) return;
 
     await _sendPersonalityMessage(
-      overrideText:
-          '我們用更像朋友的方式聊聊深層偏好。請主動問我一個具體、好回答的問題，幫我更新 deep profile，回覆最後一定要用問句收尾。',
+      overrideText: '',
       showUserMessage: false,
+      initialize: true,
+      initialInterest: _interest,
     );
-  }
-
-  Future<void> _addDeepProfileFollowUpIfNeeded(String userId) async {
-    if (_chatState != 'deep_profile' || _isSending || _messages.isEmpty) {
-      return;
-    }
-    final last = _messages.last;
-    if (last.isMe || !_looksLikeQuestion(last.text)) {
-      setState(() {
-        _messages.add(
-          const _PersonalityMessage(
-            text: '我想再多懂你一點。最近有沒有哪個瞬間，讓你覺得「這就是我想要的相處方式」？',
-            isMe: false,
-          ),
-        );
-      });
-      await _saveLocalMessages(userId, _chatState, _messages);
-      _scrollToEnd();
-    }
   }
 
   Future<void> _sendCurrentMessage() async {
@@ -343,17 +327,25 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
     String? overrideText,
     String? initialInterest,
     bool showUserMessage = true,
+    bool initialize = false,
   }) async {
     final userId = _userId;
     if (!roomActionsEnabled) return;
     final text = overrideText ?? _controller.text.trim();
-    if (userId == null || text.isEmpty || _isSending) return;
+    if (userId == null || (!initialize && text.isEmpty) || _isSending) return;
+    final messageId =
+        !initialize && text == _retryText && _retryMessageId != null
+        ? _retryMessageId!
+        : 'assessment:${DateTime.now().microsecondsSinceEpoch}:${identityHashCode(this)}';
+    final userMessage = showUserMessage
+        ? _PersonalityMessage(text: text, isMe: true)
+        : null;
     if (overrideText == null) _controller.clear();
     setState(() {
-      if (showUserMessage) {
-        _messages.add(_PersonalityMessage(text: text, isMe: true));
-      }
+      if (userMessage != null) _messages.add(userMessage);
+      _requestError = null;
       _isSending = true;
+      _isWaitingForReply = true;
     });
     _scrollToEnd();
     try {
@@ -362,12 +354,19 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
         message: text,
         initialInterest: initialInterest,
         state: _chatState,
+        initialize: initialize,
+        clientMessageId: initialize ? null : messageId,
       );
       if (!mounted) return;
-      await _appendAiReplyTyping(_softenAiCopy(response.reply));
-      if (_chatState == 'deep_profile' && !_looksLikeQuestion(response.reply)) {
-        await _appendAiReplyTyping('我想接著問一個比較具體的：在一段關係裡，什麼樣的小事會讓你覺得很被理解？');
+      if (response.hasProviderError || response.reply.trim().isEmpty) {
+        throw MatchmakingApiException(
+          response.hasProviderError ? response.reply : '阿月暫時未能產生回覆，請稍後重試。',
+        );
       }
+      _retryText = null;
+      _retryMessageId = null;
+      setState(() => _isWaitingForReply = false);
+      await _appendAiReplyTyping(_softenAiCopy(response.reply));
       if (!mounted) return;
       setState(() {
         _isComplete = response.isComplete;
@@ -389,9 +388,29 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
       }
       _scrollToEnd();
     } catch (e) {
-      if (mounted) _showError(e.toString());
+      if (!mounted) return;
+      setState(() {
+        if (userMessage != null) _messages.remove(userMessage);
+        if (!initialize) {
+          _retryText = text;
+          _retryMessageId = messageId;
+          _controller.text = text;
+        }
+        _requestError = e is MatchmakingApiException
+            ? e.message
+            : '暫時無法取得阿月的回覆，請稍後重試。';
+        _isWaitingForReply = false;
+      });
+      // A service error is UI state, never an assistant chat bubble or a
+      // locally cached conversation turn. Reuse the ID after a lost response.
+      await _saveLocalMessages(userId, _chatState, _messages);
     } finally {
-      if (mounted) setState(() => _isSending = false);
+      if (mounted) {
+        setState(() {
+          _isSending = false;
+          _isWaitingForReply = false;
+        });
+      }
     }
   }
 
@@ -406,16 +425,19 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
         return AlertDialog(
           title: const Text(
             '你的第一版個性分析完成了',
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+            style: TextStyle(
+              fontSize: AppFontSize.medium,
+              fontWeight: FontWeight.bold,
+            ),
           ),
           content: const Text(
-            'AI 已經抓到你的基本偏好。你可以繼續聊深一點，或先回到配對頁看看。',
-            style: TextStyle(fontSize: 14, height: 1.4),
+            '阿月已經抓到你的基本偏好。你可以繼續聊深一點，或先回到配對頁看看。',
+            style: TextStyle(fontSize: AppFontSize.medium, height: 1.4),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, 'deep_profile'),
-              child: const Text('繼續讓 AI 更懂我'),
+              child: const Text('繼續讓 阿月更懂我'),
             ),
             ElevatedButton(
               onPressed: () => Navigator.pop(dialogContext, 'main'),
@@ -427,29 +449,43 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
     );
 
     if (!mounted) return;
+    final userId = _userId;
+    if (userId == null || action == null) return;
+    final navigator = Navigator.of(context);
     if (action == 'main') {
-      Navigator.pushAndRemoveUntil(
-        context,
+      navigator.pushAndRemoveUntil(
         MaterialPageRoute(builder: (context) => const MainPage()),
         (route) => false,
       );
+      OnboardingAccessController.instance.completeFor(userId);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(
+          PushNotificationService.instance
+              .replayPendingOnboardingNotification(),
+        );
+      });
       return;
     }
 
-    setState(() {
-      _chatState = 'deep_profile';
-      _isComplete = true;
-      _isSending = false;
-      _answerTemplates = const [];
-      _messages.clear();
-      _messages.add(
-        const _PersonalityMessage(
-          text: '好，我們往更深一點聊。不用像填問卷，說一個你真的會被打動的瞬間就好。',
-          isMe: false,
+    final interest = _interest;
+    navigator.pushAndRemoveUntil(
+      MaterialPageRoute(builder: (context) => const MainPage()),
+      (route) => false,
+    );
+    OnboardingAccessController.instance.completeFor(userId);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      navigator.push<void>(
+        MaterialPageRoute(
+          builder: (_) => PersonalityChatPage(initialInterest: interest),
         ),
       );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(
+          PushNotificationService.instance
+              .replayPendingOnboardingNotification(),
+        );
+      });
     });
-    await _startDeepProfileIfNeeded(_userId!, force: true);
   }
 
   Future<void> _appendAiReplyTyping(String text) async {
@@ -472,36 +508,16 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
     }
   }
 
-  String get _openingLine {
-    if (_chatState == 'deep_profile') {
-      return '我想更懂你一點。那種讓你突然覺得「欸，生活其實還蠻值得」的瞬間，通常會是什麼？';
-    }
-    return '平常有空的時候，你最喜歡做什麼？';
-  }
-
   String _softenAiCopy(String text) {
     if (text.contains('感覺你是一位很懂得品味生活細節的人')) {
       return '我感覺你不是那種隨便被打動的人。那種讓你突然覺得「欸，生活其實還蠻值得」的瞬間，通常會是什麼？';
     }
-    return text
-        .replaceAll('問卷', '聊天')
-        .replaceAll('推薦理由', 'AI 覺得你們很適合聊聊')
-        .trim();
-  }
-
-  bool _looksLikeQuestion(String text) {
-    final trimmed = text.trim();
-    return trimmed.endsWith('?') ||
-        trimmed.endsWith('？') ||
-        trimmed.contains('嗎') ||
-        trimmed.contains('什麼') ||
-        trimmed.contains('哪') ||
-        trimmed.contains('怎麼');
+    return text.replaceAll('問卷', '聊天').replaceAll('推薦理由', '阿月覺得你們很適合聊聊').trim();
   }
 
   @override
   Widget build(BuildContext context) {
-    final title = _chatState == 'deep_profile' ? '深夜 AI 對話' : '讓阿月更懂你';
+    final title = _chatState == 'deep_profile' ? '深夜 阿月對話' : '讓阿月更懂你';
     final topPadding = MediaQuery.of(context).padding.top;
     final totalHeaderHeight = topPadding + 60.0;
     final isDrift = DreamyColors.isEtherealDrift(context);
@@ -555,7 +571,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
                         '像懂你的朋友，不像問卷',
                         style: TextStyle(
                           color: DreamyColors.textSubColor(context),
-                          fontSize: 12,
+                          fontSize: AppFontSize.small,
                         ),
                       ),
                     ],
@@ -613,7 +629,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
                       vertical: 10,
                     ),
                     child: Text(
-                      '完成這段對話後，AI 會開始替你調整推薦。',
+                      '完成這段對話後，阿月會開始替你調整推薦。',
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
@@ -621,7 +637,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
                 ),
               Expanded(
                 child: _isLoading
-                    ? const Center(child: TypingIndicator(label: 'AI 正在讀取你的資料'))
+                    ? const Center(child: TypingIndicator(label: '阿月正在讀取你的資料'))
                     : _messages.isEmpty && !_isSending && roomActionsEnabled
                     ? Center(
                         child: TextButton.icon(
@@ -636,7 +652,8 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
                     : ListView.builder(
                         controller: _scrollController,
                         padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
-                        itemCount: _messages.length + (_isSending ? 1 : 0),
+                        itemCount:
+                            _messages.length + (_isWaitingForReply ? 1 : 0),
                         itemBuilder: (context, index) {
                           if (index == _messages.length) {
                             return const _ThinkingBubble();
@@ -644,7 +661,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
                           final message = _messages[index];
                           final bool? nextIsMe = (index + 1 < _messages.length)
                               ? _messages[index + 1].isMe
-                              : (_isSending ? false : null);
+                              : (_isWaitingForReply ? false : null);
                           final bool? isNextSameSender = nextIsMe != null
                               ? (nextIsMe == message.isMe)
                               : null;
@@ -676,7 +693,13 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
       child: ClipRRect(
         borderRadius: BorderRadius.vertical(top: Radius.circular(radius)),
         child: Container(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          key: const Key('personality_input_area'),
+          padding: EdgeInsets.fromLTRB(
+            12,
+            isDrift ? 6 : 10,
+            12,
+            isDrift ? 6 : 10,
+          ),
           decoration: BoxDecoration(
             color: DreamyColors.chatInputBackground(
               context,
@@ -697,6 +720,22 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (_requestError != null) ...[
+                  Text(
+                    _requestError!,
+                    key: const Key('assessment_request_error'),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  if (_retryText != null)
+                    TextButton.icon(
+                      key: const Key('assessment_retry'),
+                      onPressed: _isSending || !roomActionsEnabled
+                          ? null
+                          : _sendCurrentMessage,
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('重試這個回答'),
+                    ),
+                ],
                 if (_chatState == 'big_five' &&
                     !_isComplete &&
                     _answerTemplates.isNotEmpty) ...[
@@ -734,6 +773,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
                   children: [
                     Expanded(
                       child: ChatComposerInput(
+                        key: const Key('personality_composer_input'),
                         controller: _controller,
                         enabled:
                             roomActionsEnabled &&
@@ -742,11 +782,20 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
                             _messages.isNotEmpty,
                         onSubmitted: (_) => _sendCurrentMessage(),
                         hint: '慢慢說，我在聽...',
-                        fontSize: isDrift ? 15 : 16,
+                        fontSize: AppFontSize.medium,
+                        contentPadding: ChatComposerInput.adaptivePadding(
+                          context,
+                          isDrift: isDrift,
+                        ),
+                        borderWidth: 2,
+                        borderColor: DreamyColors.border(context).withValues(
+                          alpha: DreamyColors.isLight(context) ? 0.9 : 1.0,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 8),
                     GlowButton(
+                      key: const Key('personality_send_button'),
                       onPressed:
                           !roomActionsEnabled ||
                               _isLoading ||
@@ -878,10 +927,11 @@ class _AnimatedBubble extends StatelessWidget {
                 ),
                 child: MarkdownMessageText(
                   text: text,
+                  assistant: !isMe,
                   color: isMe
                       ? DreamyColors.userBubbleText(context)
                       : DreamyColors.aiBubbleText(context),
-                  fontSize: isDrift ? 15 : 16,
+                  fontSize: AppFontSize.medium,
                   height: isDrift ? 1.4 : 1.5,
                 ),
               ),
@@ -914,7 +964,7 @@ class _ThinkingBubble extends StatelessWidget {
             child: GlassCard(
               padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
               radius: 18,
-              child: TypingIndicator(label: 'AI 正在想怎麼更貼近你'),
+              child: TypingIndicator(label: '阿月正在想怎麼更貼近你'),
             ),
           ),
         ],

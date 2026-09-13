@@ -81,12 +81,15 @@
 
 - **與阿月聊聊此刻感受**：使用者可隨意談論最近的心情、偏好，阿月會軟化 AI 語氣（`_softenAiCopy`）後回覆。
 - **可持久化配對進度**：開始搜尋後輪詢 canonical `/api/match/status`，同頁更新 queued/running step；不必離開頁面再進來才看到進度。
-- **Namespaced 配對推薦卡片（Mediator Card）**：一般 `relationship_match` 與活動 `event_invitation` 各有獨立 live slot，可同時存在而不互相覆蓋。
+- **阿月牽線收件匣（MatchHubPage）**：一般 `relationship_match` 與活動 `event_invitation` 名額政策分開，可同時呈現多張人物／主題／活動邀請。一般聊天顯示搜尋進度與進入 Hub 的入口，不以聊天文字代替卡片決策。
 - 卡片由 `/api/match/state` hydration；新卡與歷史卡都可顯示 viewer-bound 對方暱稱與配對理由。Event 卡另保留公開活動、場地、台灣時間、來源及 `chat_reused`。
 - 決策成功後立即套用 canonical 狀態：第一方接受顯示等待對方／取消邀請，不需切頁；只有雙方接受且後端回傳授權對象才開啟聊天室。
 - 婉拒可選「只婉拒，不記錄」或勾選 server 提供的原因後「記錄原因並婉拒」；只有後者會送 `explicit_reasons`，交由後端寫成 owner 的 `AVOIDS -> Concept`。
 - 歷史／持久快取會過濾舊版缺少 namespace、沒有理由的 `incoming_match_intro` 重複卡，不影響正常文字與正式可操作提案。
-- **三句自動開門**：當使用者在同一對話中發送滿三則訊息後，自動開啟配對結果頁，引導查看推薦。
+- **搜尋先確認**：一般認識與找活動伴都預設先看人選／推薦說明，再決定邀請；只有明確要求找到就代送，確認按鈕才是「開始找並送出邀請」。不因聊天滿三句就自動搜尋或導航。
+- **拒絕原因**：Hub 的「先不用」先開既有理由視窗；「先不拒絕」不送請求，opt-out 不寫偏好，opt-in 只傳勾選項目，保留 status/revision CAS。
+- **記憶頁**：以 stance 顯示 prefer／avoid，不顯示 Concept.kind 作為方向；interest／activity／partner_trait 仍是後端分類。
+- **更新方式**：Flutter 開發版需 hot restart（終端大寫 R）；舊 APK 需重新建置安裝，Server 重啟不會更新手機程式。API 固定使用 https://service.misproject.us.ci/。
 - **訊息類型區分**：支援一般文字訊息與 `mediator_card` 類型卡片訊息。
 
 ### 5. 配對推薦與邀請
@@ -102,7 +105,7 @@
 **配對結果頁（MatchResultsPage）：**
 - 向後端請求配對（`/api/match`），回傳 `MatchCandidate` 列表。
 - 每位候選人附帶：顯示名稱、對比標籤（contrast_label）、推薦理由、特色標籤。
-- 舊式結果頁仍保留 `/api/match/accept`、`/api/match/decline` 相容流程；阿月聊天室內的新提案統一使用帶 expected status/revision 的 `/api/match/decision`。
+- 舊式結果頁仍保留 `/api/match/accept`、`/api/match/decline` 相容流程；現行 Hub 新提案統一使用帶 namespace 與 expected status/revision 的 `/api/match/decision`。
 - 支援接受、婉拒與等待中的取消邀請；409 只刷新 canonical state，不自動重送原決策。
 - Event invitation 雙方接受後沿用或建立 canonical pair room，並以 match-scoped key 顯示一次 `event_invitation_accepted` 活動介紹卡；既有配對也會看到本次活動開場，不建立第二段關係。
 
