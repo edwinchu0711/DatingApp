@@ -91,6 +91,7 @@ class AyueV3FinalResponse {
   final String matchReadinessState;
   final num? matchReadinessScore;
   final String agentVersion;
+  final List<Map<String, dynamic>> interactionBlocksV1;
   final AyueChatChoice? choicePrompt;
   final AyueChatChoice? choiceResolution;
 
@@ -112,6 +113,7 @@ class AyueV3FinalResponse {
     required this.matchReadinessState,
     required this.matchReadinessScore,
     required this.agentVersion,
+    this.interactionBlocksV1 = const <Map<String, dynamic>>[],
     this.choicePrompt,
     this.choiceResolution,
   });
@@ -143,6 +145,7 @@ class AyueV3FinalResponse {
           ? json['match_readiness_score'] as num
           : null,
       agentVersion: json['agent_version']?.toString() ?? '',
+      interactionBlocksV1: _mapList(json['interaction_blocks_v1']),
       choicePrompt: AyueChatChoice.tryParse(json['choice_prompt']),
       choiceResolution: AyueChatChoice.tryParse(json['choice_resolution']),
     );
@@ -157,6 +160,7 @@ class AyueChatChoice {
   final String confirmLabel;
   final String cancelLabel;
   final bool hubOnly;
+  final Map<String, String>? display;
 
   const AyueChatChoice({
     required this.id,
@@ -166,6 +170,7 @@ class AyueChatChoice {
     this.confirmLabel = '確認',
     this.cancelLabel = '取消',
     this.hubOnly = false,
+    this.display,
   });
 
   bool get isExpired =>
@@ -182,6 +187,7 @@ class AyueChatChoice {
     if (confirmLabel != '確認') 'confirm_label': confirmLabel,
     if (cancelLabel != '取消') 'cancel_label': cancelLabel,
     if (hubOnly) 'hub_only': true,
+    if (display != null) 'display': display,
   };
 
   static String _label(Object? value, String fallback) {
@@ -197,6 +203,14 @@ class AyueChatChoice {
     if (id.isEmpty) return null;
     final expires = json['expires_at'];
     final confirmLabel = _label(json['confirm_label'], '確認');
+    final rawDisplay = json['display'];
+    final display = rawDisplay is Map
+        ? <String, String>{
+            for (final key in const <String>['title', 'summary', 'consequence'])
+              if (rawDisplay[key]?.toString().trim().isNotEmpty == true)
+                key: rawDisplay[key].toString().trim(),
+          }
+        : null;
     return AyueChatChoice(
       id: id,
       state: json['state']?.toString() ?? 'failed',
@@ -206,6 +220,7 @@ class AyueChatChoice {
       hubOnly:
           json['hub_only'] == true ||
           <String>['接受', '撤回', '放棄'].any(confirmLabel.contains),
+      display: display == null || display.isEmpty ? null : display,
       expiresAt: expires is num
           ? expires.toDouble()
           : double.tryParse(expires?.toString() ?? '') ?? 0,
@@ -328,6 +343,38 @@ class AyueProfileMemory {
       label: json['label']?.toString() ?? '',
       stance: json['stance']?.toString() ?? '',
       category: json['category']?.toString() ?? '',
+    );
+  }
+}
+
+class AyueRelationshipMemory {
+  final String memoryId;
+  final String otherUserId;
+  final String otherDisplayName;
+  final String topic;
+  final String statement;
+  final int version;
+  final double updatedAt;
+
+  const AyueRelationshipMemory({
+    required this.memoryId,
+    required this.otherUserId,
+    required this.otherDisplayName,
+    required this.topic,
+    required this.statement,
+    required this.version,
+    required this.updatedAt,
+  });
+
+  factory AyueRelationshipMemory.fromJson(Map<String, dynamic> json) {
+    return AyueRelationshipMemory(
+      memoryId: json['memory_id']?.toString() ?? '',
+      otherUserId: json['other_user_id']?.toString() ?? '',
+      otherDisplayName: json['other_display_name']?.toString() ?? '對方',
+      topic: json['topic']?.toString() ?? '',
+      statement: json['statement']?.toString() ?? '',
+      version: _nullableInt(json['version']) ?? 1,
+      updatedAt: (json['updated_at'] as num?)?.toDouble() ?? 0,
     );
   }
 }
@@ -955,10 +1002,7 @@ class AyueV3ApiService {
     required String userId,
     required Map<String, dynamic> data,
   }) async {
-    await _patch('/api/profile', <String, dynamic>{
-      'user_id': userId,
-      ...data,
-    });
+    await _patch('/api/profile', <String, dynamic>{'user_id': userId, ...data});
   }
 
   Future<List<Map<String, dynamic>>> getContacts(String userId) async {
@@ -1067,6 +1111,66 @@ class AyueV3ApiService {
         .map(AyueProfileMemory.fromJson)
         .where((memory) => memory.key.isNotEmpty && memory.label.isNotEmpty)
         .toList();
+  }
+
+  Future<List<AyueRelationshipMemory>> getRelationshipMemories(
+    String userId, {
+    String? otherUserId,
+  }) async {
+    final parameters = <String, String>{
+      'user_id': userId,
+      if (otherUserId?.trim().isNotEmpty == true)
+        'other_id': otherUserId!.trim(),
+    };
+    final uri = Uri.parse(
+      '$baseUrl/api/relationship/memories',
+    ).replace(queryParameters: parameters);
+    final request = http.Request('GET', uri);
+    await _attachAgentAuthorization(request, userId);
+    final response = await _client
+        .send(request)
+        .then(http.Response.fromStream)
+        .timeout(const Duration(seconds: 45));
+    final json = _decodeResponse(response);
+    return _mapList(json['memories'])
+        .map(AyueRelationshipMemory.fromJson)
+        .where(
+          (memory) => memory.memoryId.isNotEmpty && memory.statement.isNotEmpty,
+        )
+        .toList();
+  }
+
+  Future<AyueRelationshipMemory> updateRelationshipMemory({
+    required String userId,
+    required String memoryId,
+    required int expectedVersion,
+    String? statement,
+    bool delete = false,
+  }) async {
+    final request =
+        http.Request(
+            'POST',
+            Uri.parse('$baseUrl/api/relationship/memories/action'),
+          )
+          ..headers['Content-Type'] = 'application/json'
+          ..body = jsonEncode(<String, dynamic>{
+            'user_id': userId,
+            'memory_id': memoryId,
+            'expected_version': expectedVersion,
+            'action': delete ? 'delete' : 'update',
+            if (!delete) 'statement': statement,
+          });
+    await _attachAgentAuthorization(request, userId);
+    final response = await _client
+        .send(request)
+        .then(http.Response.fromStream)
+        .timeout(const Duration(seconds: 45));
+    final json = _decodeResponse(response);
+    final raw = json['memory'];
+    if (raw is! Map) {
+      throw const AyueV3ApiException('Server 沒有回傳更新後的關係記憶。');
+    }
+    return AyueRelationshipMemory.fromJson(Map<String, dynamic>.from(raw));
   }
 
   Future<void> disableProfileMemory({

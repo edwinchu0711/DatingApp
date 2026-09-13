@@ -10,6 +10,7 @@ import 'package:dating_app/services/app_voice/app_voice_models.dart';
 import 'package:dating_app/services/app_voice/app_voice_platform.dart';
 import 'package:dating_app/services/app_voice/app_voice_preferences.dart';
 import 'package:dating_app/services/app_voice/app_voice_scope.dart';
+import 'package:dating_app/theme/app_typography.dart';
 import 'package:dating_app/services/app_voice/app_voice_speech.dart';
 import 'package:dating_app/services/app_voice/app_voice_visible_choice_registry.dart';
 import 'package:dating_app/widgets/app_voice_assistant_overlay.dart';
@@ -587,6 +588,57 @@ void main() {
       expect(client.supportsStructuredConfirmation, isTrue);
     },
   );
+
+  testWidgets('voice consent dialog is compact and grouped by purpose', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final previousUser = AppSession.instance.user;
+    final previousReady = AppSession.instance.profileReady;
+    final previousMode = AppSession.instance.mode;
+    final previousPlatform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    AppSession.instance.user = <String, dynamic>{r'$id': 'consent-owner'};
+    AppSession.instance.profileReady = true;
+    AppSession.instance.mode = SessionMode.online;
+    final navigatorKey = GlobalKey<NavigatorState>();
+    final coordinator = AppVoiceCoordinator(
+      navigatorKey: navigatorKey,
+      client: _FakeClient(),
+      speech: _FakeSpeech(),
+      profileNameLoader: (_) async => '測試者',
+    );
+    addTearDown(() {
+      coordinator.dispose();
+      AppSession.instance.user = previousUser;
+      AppSession.instance.profileReady = previousReady;
+      AppSession.instance.mode = previousMode;
+      debugDefaultTargetPlatformOverride = previousPlatform;
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigatorKey,
+        home: const Scaffold(body: SizedBox.shrink()),
+      ),
+    );
+
+    final starting = coordinator.toggle();
+    await tester.pumpAndSettle();
+
+    expect(find.text('開啟阿月語音助理'), findsOneWidget);
+    expect(find.byKey(const Key('app_voice_consent_audio')), findsOneWidget);
+    expect(find.byKey(const Key('app_voice_consent_summary')), findsOneWidget);
+    expect(find.byKey(const Key('app_voice_consent_notice')), findsOneWidget);
+    const summary = '系統只保存精簡的文字摘要，讓下次對話更連貫；不保存原始錄音。';
+    final summaryText = tester.widget<Text>(find.text(summary));
+    expect(summaryText.style?.fontSize, AppFontSize.small);
+    expect(find.textContaining('Ollama DeepSeek'), findsNothing);
+
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    await starting;
+    debugDefaultTargetPlatformOverride = previousPlatform;
+  });
 
   test('memory-enabled session sends a fresh Appwrite JWT', () async {
     var jwtCalls = 0;

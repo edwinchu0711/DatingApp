@@ -30,6 +30,7 @@ import '../widgets/custom_widgets.dart';
 import '../widgets/chat_choice_controls.dart';
 import '../widgets/decline_reason_dialog.dart';
 import '../widgets/event_proposal_details.dart';
+import '../widgets/ayue_sources_surface.dart';
 import 'ayue_calendar_page.dart';
 import 'chat_room_page.dart';
 import 'match_hub_page.dart';
@@ -47,7 +48,8 @@ String composeMentionedMessageText({
       orElse: () => null,
     );
     final name = usableContactName(contact?['name'], userId: id);
-    if (name != null && contact?['name_available'] != false) labels.add('@$name');
+    if (name != null && contact?['name_available'] != false)
+      labels.add('@$name');
   }
   return labels.isEmpty ? text : '${labels.join(' ')} $text';
 }
@@ -1150,6 +1152,9 @@ class _MatchChatPageState extends State<MatchChatPage>
         'match_state_changed': response.matchStateChanged,
         'match_readiness_state': response.matchReadinessState,
         'match_readiness_score': response.matchReadinessScore,
+        'interaction_blocks_v1': response.interactionBlocksV1,
+        if (response.messages.length > 1)
+          'presentation_messages': response.messages,
         if (response.choicePrompt != null)
           'choice_prompt': response.choicePrompt!.toJson(),
       };
@@ -1164,11 +1169,17 @@ class _MatchChatPageState extends State<MatchChatPage>
       // Ordinary streamed prose has one visible bubble already. Keep every
       // canonical paragraph there instead of splitting/replaying it at EOF.
       // Structured presentations retain their server-selected bubble layout.
-      final completedReplies =
-          canCompleteInPlace &&
-              response.presentationBlocks.isEmpty &&
-              response.placeCards.isEmpty &&
-              response.mediatorCard == null
+      final completedReplies = response.interactionBlocksV1.isNotEmpty
+          ? <String>[
+              replies
+                  .map((text) => text.trim())
+                  .where((text) => text.isNotEmpty)
+                  .join('\n\n'),
+            ]
+          : canCompleteInPlace &&
+                response.presentationBlocks.isEmpty &&
+                response.placeCards.isEmpty &&
+                response.mediatorCard == null
           ? <String>[
               replies
                   .map((text) => text.trim())
@@ -1457,15 +1468,25 @@ class _MatchChatPageState extends State<MatchChatPage>
                   contact['role']?.toString() == 'user' &&
                   contact['id']?.toString().isNotEmpty == true,
             )
-            .map((contact) => <String, dynamic>{
-              ...contact,
-              'name': contactNameForDisplay(
-                contact['name'], userId: contact['id']?.toString(),
-                nameAvailable: contact['name_available'] is bool ? contact['name_available'] as bool : null,
-              ),
-              'name_available': contact['name_available'] != false &&
-                  usableContactName(contact['name'], userId: contact['id']?.toString()) != null,
-            })
+            .map(
+              (contact) => <String, dynamic>{
+                ...contact,
+                'name': contactNameForDisplay(
+                  contact['name'],
+                  userId: contact['id']?.toString(),
+                  nameAvailable: contact['name_available'] is bool
+                      ? contact['name_available'] as bool
+                      : null,
+                ),
+                'name_available':
+                    contact['name_available'] != false &&
+                    usableContactName(
+                          contact['name'],
+                          userId: contact['id']?.toString(),
+                        ) !=
+                        null,
+              },
+            )
             .toList();
         _isLoadingMentionContacts = false;
       });
@@ -3267,9 +3288,14 @@ class _MatchChatPageState extends State<MatchChatPage>
                                 final id = contact['id']?.toString() ?? '';
                                 final alreadySelected = _selectedMentionIds
                                     .contains(id);
-                                final availableName = usableContactName(contact['name'], userId: id);
+                                final availableName = usableContactName(
+                                  contact['name'],
+                                  userId: id,
+                                );
                                 final enabled =
-                                    id.isNotEmpty && availableName != null && contact['name_available'] != false &&
+                                    id.isNotEmpty &&
+                                    availableName != null &&
+                                    contact['name_available'] != false &&
                                     !alreadySelected &&
                                     _selectedMentionIds.length < 3;
                                 return InkWell(
@@ -3297,7 +3323,10 @@ class _MatchChatPageState extends State<MatchChatPage>
                                         const SizedBox(width: 8),
                                         Expanded(
                                           child: Text(
-                                            contactNameForDisplay(contact['name'], userId: id),
+                                            contactNameForDisplay(
+                                              contact['name'],
+                                              userId: id,
+                                            ),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
@@ -3516,6 +3545,9 @@ class _ChatBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDrift = DreamyColors.isEtherealDrift(context);
+    final interactionContent = !isMe
+        ? _interactionContent(context, isDrift)
+        : null;
     final double bottomMargin = isNextSameSender == true
         ? (isDrift ? 4.0 : 6.0)
         : (isNextSameSender == false
@@ -3580,16 +3612,20 @@ class _ChatBubble extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    MarkdownMessageText(
-                      text: text,
-                      assistant: !isMe,
-                      color: isMe
-                          ? DreamyColors.userBubbleText(context)
-                          : DreamyColors.aiBubbleText(context),
-                      fontSize: AppFontSize.medium,
-                      height: isDrift ? 1.4 : 1.5,
-                    ),
-                    if (!isMe) ..._buildPresentationExtras(context),
+                    if (interactionContent != null)
+                      ...interactionContent
+                    else
+                      MarkdownMessageText(
+                        text: text,
+                        assistant: !isMe,
+                        color: isMe
+                            ? DreamyColors.userBubbleText(context)
+                            : DreamyColors.aiBubbleText(context),
+                        fontSize: AppFontSize.medium,
+                        height: isDrift ? 1.4 : 1.5,
+                      ),
+                    if (!isMe && interactionContent == null)
+                      ..._buildPresentationExtras(context),
                     if (!isMe && metadata['accepted_chat_cta'] == true)
                       Padding(
                         padding: const EdgeInsets.only(top: 10),
@@ -3629,7 +3665,7 @@ class _ChatBubble extends StatelessWidget {
                           label: const Text('查看這張邀請'),
                         ),
                       ),
-                    if (!isMe)
+                    if (!isMe && interactionContent == null)
                       _hubOnlyChoiceNoticeOrControls(
                         context,
                         metadata['choice_prompt'],
@@ -3639,6 +3675,114 @@ class _ChatBubble extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  List<Widget>? _interactionContent(BuildContext context, bool isDrift) {
+    final rawBlocks = metadata['interaction_blocks_v1'];
+    final choice = AyueChatChoice.tryParse(metadata['choice_prompt']);
+    if (rawBlocks is! List ||
+        rawBlocks.isEmpty ||
+        choice == null ||
+        choice.hubOnly) {
+      return null;
+    }
+    final rawMessages = metadata['presentation_messages'];
+    final messages = rawMessages is List
+        ? rawMessages
+              .map((item) => item.toString().trim())
+              .where((item) => item.isNotEmpty)
+              .toList()
+        : <String>[text];
+    final widgets = <Widget>[];
+    final textIndices = <int>[];
+    var confirmationCount = 0;
+    for (var position = 0; position < rawBlocks.length; position++) {
+      final raw = rawBlocks[position];
+      if (raw is! Map) return null;
+      final block = Map<String, dynamic>.from(raw);
+      switch (block['type']?.toString()) {
+        case 'text':
+          final index = block['message_index'];
+          if (index is! int || index < 0 || index >= messages.length) {
+            return null;
+          }
+          textIndices.add(index);
+          widgets.add(
+            MarkdownMessageText(
+              text: messages[index],
+              assistant: true,
+              color: DreamyColors.aiBubbleText(context),
+              fontSize: AppFontSize.medium,
+              height: isDrift ? 1.4 : 1.5,
+            ),
+          );
+          break;
+        case 'confirmation':
+          if (position == 0 || block['slot'] != 'primary_write_confirmation') {
+            return null;
+          }
+          confirmationCount++;
+          widgets.addAll(_buildPresentationExtras(context));
+          widgets.add(_buildInlineConfirmation(context, choice));
+          break;
+        default:
+          return null;
+      }
+    }
+    if (confirmationCount != 1 ||
+        textIndices.length != messages.length ||
+        textIndices.asMap().entries.any((entry) => entry.key != entry.value)) {
+      return null;
+    }
+    return widgets;
+  }
+
+  Widget _buildInlineConfirmation(BuildContext context, AyueChatChoice choice) {
+    final display = choice.display ?? const <String, String>{};
+    return Padding(
+      padding: const EdgeInsets.only(top: 10, bottom: 2),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: DreamyColors.brand(context).withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: DreamyColors.brand(context).withValues(alpha: 0.25),
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if ((display['title'] ?? '').isNotEmpty)
+                Text(
+                  display['title']!,
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+              if ((display['summary'] ?? '').isNotEmpty) ...[
+                const SizedBox(height: 5),
+                Text(display['summary']!),
+              ],
+              if ((display['consequence'] ?? '').isNotEmpty) ...[
+                const SizedBox(height: 5),
+                Text(
+                  display['consequence']!,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: DreamyColors.textSubColor(context),
+                  ),
+                ),
+              ],
+              ChatChoiceControls(
+                rawChoice: choice.toJson(),
+                processing: choice.id == processingChoiceId,
+                onSelected: onChoiceAction,
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -3717,21 +3861,7 @@ class _ChatBubble extends StatelessWidget {
     }
 
     if (sources is List && sources.isNotEmpty) {
-      final labels = sources
-          .whereType<Map>()
-          .map((raw) => raw['title']?.toString().trim() ?? '')
-          .where((label) => label.isNotEmpty)
-          .take(3)
-          .toList();
-      if (labels.isNotEmpty) {
-        extras.add(
-          _InfoSurface(
-            icon: Icons.link_rounded,
-            title: '參考來源',
-            body: labels.join('\n'),
-          ),
-        );
-      }
+      extras.add(AyueSourcesSurface(sources: sources));
     }
 
     if (metadata['context_confirmation_needed'] == true) {

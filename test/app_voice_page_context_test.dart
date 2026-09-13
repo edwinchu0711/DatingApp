@@ -9,6 +9,7 @@ import 'package:dating_app/services/app_session.dart';
 import 'package:dating_app/services/app_voice/app_voice_scope.dart';
 import 'package:dating_app/services/ayue_v3_api_service.dart';
 import 'package:dating_app/services/cache/app_cache.dart';
+import 'package:dating_app/services/google_calendar_connection_controller.dart';
 import 'package:dating_app/services/chat_service.dart';
 import 'package:dating_app/services/matchmaking_api_service.dart';
 import 'package:dating_app/services/push_notification_service.dart';
@@ -18,6 +19,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'support/memory_cache_store.dart';
+import 'support/fake_google_calendar_gateway.dart';
 
 http.Response jsonResponse(Object value) => http.Response(
   jsonEncode(value),
@@ -67,10 +69,15 @@ void main() {
       'targets': <dynamic>[],
     };
     AppSession.instance.mode = SessionMode.online;
+    GoogleCalendarConnectionController.instanceForTesting =
+        GoogleCalendarConnectionController(
+          gateway: FakeGoogleCalendarGateway(),
+        );
   });
   tearDown(() {
     AppCache.instanceForTesting = null;
     AppSession.instance.user = null;
+    GoogleCalendarConnectionController.instanceForTesting = null;
   });
 
   testWidgets('actual calendar publishes loaded order and touch selection', (

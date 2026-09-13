@@ -21,6 +21,8 @@ import 'app_voice_visible_choice_registry.dart';
 import '../device_location_service.dart';
 import '../push_notification_service.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/app_typography.dart';
+import '../../widgets/custom_widgets/dreamy_colors.dart';
 
 bool isAppVoiceCloseCommand(String value) {
   final compact = value.toLowerCase().replaceAll(RegExp(r'[\s，,。.!！?？、]'), '');
@@ -116,6 +118,67 @@ String canonicalizeAppVoiceConfirmation(String value, String? expected) {
     '儲存個人資料': <String>{'儲存個人資料', '保存個人資料'},
   };
   return aliases[expectedAction]?.contains(action) == true ? target : spoken;
+}
+
+class _VoiceConsentSection extends StatelessWidget {
+  const _VoiceConsentSection({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.body,
+  });
+
+  final IconData icon;
+  final String title;
+  final String body;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 30,
+          height: 30,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: Theme.of(
+              context,
+            ).colorScheme.primary.withValues(alpha: 0.10),
+          ),
+          child: Icon(
+            icon,
+            size: 16,
+            color: Theme.of(context).colorScheme.primary,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: const TextStyle(
+                  fontSize: AppFontSize.medium,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                body,
+                style: TextStyle(
+                  height: 1.45,
+                  fontSize: AppFontSize.small,
+                  color: DreamyColors.textSubColor(context),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 bool isLikelyAppVoiceAssistantEcho(String heard, String assistantText) {
@@ -682,22 +745,47 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     final accepted = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('開啟阿月語音助理'),
-        content: const SingleChildScrollView(
-          child: Text(
-            'Android 全雙工模式會在浮動氣泡開啟期間，持續將麥克風音訊'
-            '送到 Folks Server 與 Google Gemini Live，用來即時辨識、回覆與語音打斷。'
-            '離開前景、關閉氣泡或登出時會立即停止收音。'
-            'Web 則使用瀏覽器提供的語音辨識。'
-            '所有助理語音回覆會由 Gemini 產生。'
-            '免費服務內容可能用於改善 Google 產品。\n\n'
-            '每次語音結束後，Folks Server 會把本次文字轉錄與上一份摘要送到 '
-            'Ollama DeepSeek，整理成最多 200 字的兩層近期對話摘要，並透過內網寫入 '
-            'Appwrite。每個帳號只保存一份；顯示名稱會依帳號同步，只用來辨識並移除摘要中的本人姓名。'
-            '下一次語音會將摘要作為可能過期的對話背景。'
-            '不保存原始錄音，也不會把摘要當成操作權限或行事曆、配對狀態的真相。\n\n'
-            '目前使用免費 Gemini 示範服務，請只使用專題測試或非敏感資料，'
-            '不要說出密碼或真實敏感個資。',
+        insetPadding: const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
+        titlePadding: const EdgeInsets.fromLTRB(22, 20, 22, 8),
+        contentPadding: const EdgeInsets.fromLTRB(22, 6, 22, 4),
+        actionsPadding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+        title: const Row(
+          children: [
+            Icon(Icons.graphic_eq_rounded, size: 22),
+            SizedBox(width: 9),
+            Expanded(child: Text('開啟阿月語音助理')),
+          ],
+        ),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: SingleChildScrollView(
+            child: const Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _VoiceConsentSection(
+                  key: Key('app_voice_consent_audio'),
+                  icon: Icons.mic_none_rounded,
+                  title: '語音如何處理',
+                  body:
+                      '開啟期間，麥克風音訊會送到 Folks Server 與 Google Gemini Live，用於辨識、回覆與語音打斷。關閉語音、離開前景或登出後會停止收音。',
+                ),
+                SizedBox(height: 15),
+                _VoiceConsentSection(
+                  key: Key('app_voice_consent_summary'),
+                  icon: Icons.notes_rounded,
+                  title: '每次語音結束後',
+                  body: '系統只保存精簡的文字摘要，讓下次對話更連貫；不保存原始錄音。',
+                ),
+                SizedBox(height: 15),
+                _VoiceConsentSection(
+                  key: Key('app_voice_consent_notice'),
+                  icon: Icons.shield_outlined,
+                  title: '使用提醒',
+                  body:
+                      '語音回覆由 Gemini 產生；免費服務內容可能依 Google 政策用於改善產品。請勿說出密碼或敏感個資。',
+                ),
+              ],
+            ),
           ),
         ),
         actions: [

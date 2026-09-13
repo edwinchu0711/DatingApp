@@ -52,4 +52,16 @@ void main() {
       expect(source, contains('_isSending?null:'));
     }
   });
+
+  test(
+    'public Ayue supports versioned inline confirmation layout with legacy fallback',
+    () {
+      final source = File('lib/pages/match_chat_page.dart').readAsStringSync();
+      expect(source, contains("metadata['interaction_blocks_v1']"));
+      expect(source, contains("'primary_write_confirmation'"));
+      expect(source, contains('_buildInlineConfirmation'));
+      expect(source, contains('interactionContent == null'));
+      expect(source, contains('_hubOnlyChoiceNoticeOrControls'));
+    },
+  );
 }

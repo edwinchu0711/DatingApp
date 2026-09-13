@@ -23,6 +23,7 @@ import '../widgets/chat_gif_content.dart';
 import '../widgets/chat_choice_controls.dart';
 import '../widgets/custom_widgets.dart';
 import 'ayue_calendar_page.dart';
+import 'ayue_memory_page.dart';
 
 const String kMediatorDateCoordinationQuickAction = '幫我問對方要不要一起安排約會';
 
@@ -773,6 +774,20 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
                   icon: Icons.more_vert_rounded,
                   iconColor: DreamyColors.textSubColor(context),
                   actions: [
+                    OtterActionMenuAction(
+                      value: 'relationship_memories',
+                      label: '查看關係記憶',
+                      icon: Icons.psychology_alt_outlined,
+                      onTap: () => Navigator.of(context).push<void>(
+                        AppPageRoute<void>(
+                          builder: (_) => AyueMemoryPage(
+                            userId: widget.currentUserId,
+                            otherUserId: widget.otherUserId,
+                            otherUserName: widget.otherUserName,
+                          ),
+                        ),
+                      ),
+                    ),
                     OtterActionMenuAction(
                       value: 'notifications',
                       label: _notificationsEnabled ? '關閉通知' : '開啟通知',

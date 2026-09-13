@@ -270,7 +270,7 @@ class _AuthenticatedEntryGateState extends State<AuthenticatedEntryGate> {
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: const DreamyBackground(
-        child: Center(child: AppLoadingIndicator(showQuotes: false)),
+        child: Center(child: AppLoadingIndicator(size: 148, showQuotes: false)),
       ),
     );
   }
