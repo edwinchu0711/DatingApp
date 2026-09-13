@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
 import '../services/matchmaking_api_service.dart';
+import '../services/onboarding_access_controller.dart';
 import '../services/registration_voice_service.dart';
 import '../widgets/custom_widgets.dart';
 import 'personality_chat_page.dart';
@@ -599,6 +600,7 @@ class _RegisterPageState extends State<RegisterPage>
         userId: userId,
         initialInterest: _interestController.text.trim(),
       );
+      OnboardingAccessController.instance.requireFor(userId);
 
       if (mounted) {
         _showSnackBar('帳號建立完成，接著讓阿月更懂你。');

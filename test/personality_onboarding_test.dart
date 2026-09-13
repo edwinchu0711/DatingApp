@@ -9,11 +9,16 @@ import 'package:dating_app/services/app_session.dart';
 import 'package:dating_app/services/auth_service.dart';
 import 'package:dating_app/services/cache/app_cache.dart';
 import 'package:dating_app/services/matchmaking_api_service.dart';
+import 'package:dating_app/services/onboarding_access_controller.dart';
+import 'package:dating_app/theme/app_theme.dart';
+import 'package:dating_app/widgets/chat_composer_input.dart';
+import 'package:dating_app/widgets/custom_widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/memory_cache_store.dart';
@@ -92,11 +97,14 @@ Future<void> mountProfile(
   AppSession.instance.mode = SessionMode.online;
   AppCache.instance.allow(auth.userId);
   await tester.pumpWidget(
-    MaterialApp(
-      home: PersonalityChatPage(
-        forceOnboarding: true,
-        authService: auth,
-        apiService: api,
+    ChangeNotifierProvider(
+      create: (_) => ThemeProvider(),
+      child: MaterialApp(
+        home: PersonalityChatPage(
+          forceOnboarding: true,
+          authService: auth,
+          apiService: api,
+        ),
       ),
     ),
   );
@@ -170,6 +178,95 @@ void main() {
       expect(find.textContaining('你通常會被什麼樣的人'), findsNothing);
       expect(find.textContaining('我平常的興趣與休閒活動是'), findsNothing);
       expect(calls, 1);
+      await closeProfile(tester);
+    },
+  );
+
+  testWidgets(
+    'thinking bubble disappears as soon as the AI reply starts typing',
+    (tester) async {
+      final response = Completer<http.Response>();
+      final api = profileApi((_) => response.future);
+
+      await mountProfile(tester, ProfileAuth('thinking-to-typing'), api);
+      expect(find.text('AI 正在想怎麼更貼近你'), findsOneWidget);
+
+      response.complete(reply({'reply': customQuestion, 'is_complete': false}));
+      await tester.pump();
+
+      expect(find.text('AI 正在想怎麼更貼近你'), findsNothing);
+      expect(find.byType(ChatComposerInput), findsOneWidget);
+      await closeProfile(tester);
+    },
+  );
+
+  testWidgets('onboarding composer matches the regular chat sizing contract', (
+    tester,
+  ) async {
+    final api = profileApi(
+      (_) async => reply({'reply': customQuestion, 'is_complete': false}),
+    );
+    await mountProfile(tester, ProfileAuth('composer-parity'), api);
+    await finishTyping(tester);
+
+    final composerFinder = find.byKey(const Key('personality_composer_input'));
+    final composer = tester.widget<ChatComposerInput>(composerFinder);
+    final composerContext = tester.element(composerFinder);
+    expect(
+      composer.contentPadding,
+      ChatComposerInput.adaptivePadding(composerContext, isDrift: true),
+    );
+    expect(composer.borderWidth, 2);
+    expect(composer.borderColor, isNotNull);
+
+    final inputArea = tester.widget<Container>(
+      find.byKey(const Key('personality_input_area')),
+    );
+    expect(inputArea.padding, const EdgeInsets.fromLTRB(12, 6, 12, 6));
+
+    final sendButton = tester.widget<GlowButton>(
+      find.byKey(const Key('personality_send_button')),
+    );
+    expect(sendButton.height, 38);
+    expect(sendButton.radius, 18);
+    expect(sendButton.padding, const EdgeInsets.symmetric(horizontal: 10));
+    await closeProfile(tester);
+  });
+
+  testWidgets(
+    'forced onboarding unlocks only after a committed response and destination choice',
+    (tester) async {
+      const owner = 'committed-onboarding';
+      OnboardingAccessController.instance.requireFor(owner);
+      addTearDown(OnboardingAccessController.instance.reset);
+      final api = profileApi((request) async {
+        final body = jsonDecode(request.body) as Map;
+        if (body['initialize'] == true) {
+          return reply({'reply': customQuestion, 'is_complete': false});
+        }
+        expect(body['message'], '確認');
+        return reply({'reply': '好，新的探索結果已套用。', 'is_complete': true});
+      });
+
+      await mountProfile(tester, ProfileAuth(owner), api);
+      await finishTyping(tester);
+      await tester.enterText(find.byType(TextField), '確認');
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await finishTyping(tester);
+
+      expect(find.text('你的第一版個性分析完成了'), findsOneWidget);
+      expect(
+        OnboardingAccessController.instance.normalNavigationAllowed,
+        isFalse,
+      );
+
+      await tester.tap(find.text('回到配對頁'));
+      await tester.pump();
+
+      expect(
+        OnboardingAccessController.instance.normalNavigationAllowed,
+        isTrue,
+      );
       await closeProfile(tester);
     },
   );

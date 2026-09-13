@@ -15,6 +15,7 @@ import '../pages/mediator_private_chat_page.dart';
 import 'appwrite_config.dart';
 import 'auth_service.dart';
 import 'notification_api_service.dart';
+import 'onboarding_access_controller.dart';
 import 'web_push_bridge.dart';
 
 /// Keep the invitation identity on notification taps, including legacy rooms.
@@ -114,10 +115,20 @@ class PushNotificationService extends ChangeNotifier
   bool _initialized = false;
   bool _visible = true;
   String? _sessionId;
+  Map<String, dynamic>? _pendingOnboardingNotification;
+  String? _pendingOnboardingUserId;
 
   PushHealth get health => _health;
   NotificationPreferences get preferences => _preferences;
   ActiveNotificationContext? get activeContext => _activeContext;
+
+  @visibleForTesting
+  bool get hasPendingOnboardingNotification =>
+      _pendingOnboardingNotification != null;
+
+  @visibleForTesting
+  Future<void> handleNotificationTapForTesting(Map<String, dynamic> data) =>
+      _handleNotificationTap(data);
 
   bool get isSupported {
     if (kIsWeb) return true;
@@ -639,8 +650,16 @@ class PushNotificationService extends ChangeNotifier
     final conversationId = data['chat_conversation_id']?.toString() ?? '';
     final focusMatchId = data['focus_match_id']?.toString() ?? '';
     final user = await _authService.getCurrentUser();
+    if (user == null) return;
+    final access = OnboardingAccessController.instance;
+    if (access.enforcementActive &&
+        (!access.normalNavigationAllowed || access.userId != user.$id)) {
+      _pendingOnboardingNotification = Map<String, dynamic>.from(data);
+      _pendingOnboardingUserId = user.$id;
+      return;
+    }
     final navigator = navigatorKey.currentState;
-    if (user == null || navigator == null) return;
+    if (navigator == null) return;
     final previous = _activeContext;
 
     Widget? page;
@@ -675,6 +694,22 @@ class PushNotificationService extends ChangeNotifier
         otherUserId: previous.otherUserId,
       );
     }
+  }
+
+  /// Replays the latest notification tap only after the same account has
+  /// passed the live onboarding completion gate.
+  Future<void> replayPendingOnboardingNotification() async {
+    final access = OnboardingAccessController.instance;
+    final data = _pendingOnboardingNotification;
+    if (!access.normalNavigationAllowed || data == null) return;
+    if (_pendingOnboardingUserId != access.userId) {
+      _pendingOnboardingNotification = null;
+      _pendingOnboardingUserId = null;
+      return;
+    }
+    _pendingOnboardingNotification = null;
+    _pendingOnboardingUserId = null;
+    await _handleNotificationTap(data);
   }
 
   @override

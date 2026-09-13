@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../services/app_session.dart';
+import '../services/onboarding_access_controller.dart';
 import '../services/app_voice/app_voice_coordinator.dart';
 import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_preferences.dart';
@@ -65,6 +66,12 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
   }
 
   bool get _visible {
+    final access = OnboardingAccessController.instance;
+    if (access.enforcementActive &&
+        (!access.normalNavigationAllowed ||
+            access.userId != AppSession.instance.userId)) {
+      return false;
+    }
     if (!_preferences.mascotVisible) return false;
     if (widget.debugForceVisible) return true;
     return appVoicePlatformSupported() &&
@@ -125,6 +132,7 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
           _coordinator,
           _preferences,
           AppSession.instance,
+          OnboardingAccessController.instance,
         ]),
         builder: (context, _) {
           if (!_visible) return widget.child;
