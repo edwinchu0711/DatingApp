@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import '../services/auth_service.dart';
 import '../services/chat_list_cache.dart';
 import '../services/matchmaking_api_service.dart';
+import '../services/public_display_name.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import 'ayue_calendar_page.dart';
@@ -157,8 +158,12 @@ class ChatListPageState extends State<ChatListPage> {
     _ChatListContact? previous,
   ) => _ChatListContact(
     id: contact.id,
-    name:
-        previous?.name ?? (contact.name.isNotEmpty ? contact.name : contact.id),
+    name: contactNameForDisplay(
+      contact.name,
+      cached: previous?.name,
+      userId: contact.id,
+      nameAvailable: contact.nameAvailable,
+    ),
     photoId: previous?.photoId,
     latestMessage: contact.latestMessage.trim().isNotEmpty
         ? contact.latestMessage
@@ -201,7 +206,11 @@ class ChatListPageState extends State<ChatListPage> {
     final previous = _contacts[index];
     final name = profile.data['name']?.toString().trim();
     final photoId = profile.data['photo_id']?.toString();
-    final nextName = name?.isNotEmpty == true ? name! : previous.name;
+    final nextName = contactNameForDisplay(
+      name,
+      cached: previous.name,
+      userId: id,
+    );
     final nextPhoto = photoId?.isNotEmpty == true ? photoId : null;
     if (nextName == previous.name && nextPhoto == previous.photoId) return;
     setState(() {

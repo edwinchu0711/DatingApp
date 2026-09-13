@@ -652,6 +652,7 @@ class MatchContact {
   final String latestMessage;
   final bool unread;
   final int unreadCount;
+  final bool? nameAvailable;
 
   const MatchContact({
     required this.id,
@@ -663,12 +664,16 @@ class MatchContact {
     this.latestMessage = '',
     this.unread = false,
     this.unreadCount = 0,
+    this.nameAvailable,
   });
 
   factory MatchContact.fromJson(Map<String, dynamic> json) {
     return MatchContact(
       id: json['id']?.toString() ?? '',
       name: json['name']?.toString() ?? '',
+      nameAvailable: json['name_available'] is bool
+          ? json['name_available'] as bool
+          : null,
       role: json['role']?.toString() ?? '',
       context: json['context']?.toString() ?? '',
       isLocked: json['is_locked'] == true,

@@ -33,6 +33,7 @@ import '../widgets/event_proposal_details.dart';
 import 'ayue_calendar_page.dart';
 import 'chat_room_page.dart';
 import 'match_hub_page.dart';
+import '../services/public_display_name.dart';
 
 String composeMentionedMessageText({
   required String text,
@@ -45,8 +46,8 @@ String composeMentionedMessageText({
       (item) => item?['id']?.toString() == id,
       orElse: () => null,
     );
-    final name = contact?['name']?.toString().trim() ?? '';
-    if (name.isNotEmpty) labels.add('@$name');
+    final name = usableContactName(contact?['name'], userId: id);
+    if (name != null && contact?['name_available'] != false) labels.add('@$name');
   }
   return labels.isEmpty ? text : '${labels.join(' ')} $text';
 }
@@ -1448,7 +1449,7 @@ class _MatchChatPageState extends State<MatchChatPage>
     }
     try {
       final contacts = await _ayueV3Service.getContacts(userId);
-      if (!mounted) return;
+      if (!mounted || _userId != userId) return;
       setState(() {
         _mentionContacts = contacts
             .where(
@@ -1456,6 +1457,15 @@ class _MatchChatPageState extends State<MatchChatPage>
                   contact['role']?.toString() == 'user' &&
                   contact['id']?.toString().isNotEmpty == true,
             )
+            .map((contact) => <String, dynamic>{
+              ...contact,
+              'name': contactNameForDisplay(
+                contact['name'], userId: contact['id']?.toString(),
+                nameAvailable: contact['name_available'] is bool ? contact['name_available'] as bool : null,
+              ),
+              'name_available': contact['name_available'] != false &&
+                  usableContactName(contact['name'], userId: contact['id']?.toString()) != null,
+            })
             .toList();
         _isLoadingMentionContacts = false;
       });
@@ -3174,6 +3184,9 @@ class _MatchChatPageState extends State<MatchChatPage>
       _showError('正在載入可提及的聯絡人，請稍候。');
       return;
     }
+    final userId = _userId;
+    if (userId != null) await _loadMentionContacts(userId);
+    if (!mounted) return;
     if (_mentionContacts.isEmpty) {
       _showError('目前沒有可提及的已接受聯絡人。');
       return;
@@ -3254,8 +3267,9 @@ class _MatchChatPageState extends State<MatchChatPage>
                                 final id = contact['id']?.toString() ?? '';
                                 final alreadySelected = _selectedMentionIds
                                     .contains(id);
+                                final availableName = usableContactName(contact['name'], userId: id);
                                 final enabled =
-                                    id.isNotEmpty &&
+                                    id.isNotEmpty && availableName != null && contact['name_available'] != false &&
                                     !alreadySelected &&
                                     _selectedMentionIds.length < 3;
                                 return InkWell(
@@ -3283,8 +3297,7 @@ class _MatchChatPageState extends State<MatchChatPage>
                                         const SizedBox(width: 8),
                                         Expanded(
                                           child: Text(
-                                            contact['name']?.toString() ??
-                                                '聯絡人',
+                                            contactNameForDisplay(contact['name'], userId: id),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
