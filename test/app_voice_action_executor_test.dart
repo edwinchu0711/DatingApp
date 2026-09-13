@@ -1092,6 +1092,87 @@ void main() {
     },
   );
 
+  test('calendar query supports an explicit past or future interval', () async {
+    final previousUser = AppSession.instance.user;
+    AppSession.instance.user = <String, dynamic>{r'$id': 'voice-owner'};
+    addTearDown(() => AppSession.instance.user = previousUser);
+    Uri? requestedUri;
+    final client = MockClient((request) async {
+      requestedUri = request.url;
+      return http.Response(
+        jsonEncode(<String, dynamic>{
+          'events': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'event_id': 'event-past-start',
+              'source_type': 'personal',
+              'status': 'confirmed',
+              'title': '旅程開始',
+              'start_at': '2021-01-03T09:00:00+08:00',
+              'end_at': '2021-01-03T10:00:00+08:00',
+              'timezone': 'Asia/Taipei',
+              'location': '',
+              'notes': '',
+              'revision': 1,
+            },
+            <String, dynamic>{
+              'event_id': 'event-past-end',
+              'source_type': 'personal',
+              'status': 'confirmed',
+              'title': '旅程結束',
+              'start_at': '2021-04-27T20:00:00+08:00',
+              'end_at': '2021-04-27T21:00:00+08:00',
+              'timezone': 'Asia/Taipei',
+              'location': '',
+              'notes': '',
+              'revision': 1,
+            },
+            <String, dynamic>{
+              'event_id': 'event-outside',
+              'source_type': 'personal',
+              'status': 'confirmed',
+              'title': '不應出現',
+              'start_at': '2021-04-28T09:00:00+08:00',
+              'end_at': '2021-04-28T10:00:00+08:00',
+              'timezone': 'Asia/Taipei',
+              'location': '',
+              'notes': '',
+              'revision': 1,
+            },
+          ],
+        }),
+        200,
+        headers: const <String, String>{
+          'content-type': 'application/json; charset=utf-8',
+        },
+      );
+    });
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    final executor = AppVoiceActionExecutor(
+      GlobalKey<NavigatorState>(),
+      auth: _FailingAuth(),
+      ayueV3: AyueV3ApiService(client: client),
+      preferences: preferences,
+      now: () => DateTime(2026, 9, 11, 9),
+    );
+
+    final result = await executor.execute(
+      _action('calendar.query', <String, dynamic>{
+        'start_date': '2021-01-03',
+        'end_date': '2021-04-27',
+      }),
+    );
+
+    expect(result.success, isTrue, reason: result.message);
+    expect(requestedUri?.path, '/api/calendar/events');
+    expect(requestedUri?.queryParameters['from'], '2021-01-03');
+    expect(requestedUri?.queryParameters['to'], '2021-04-27');
+    expect(result.message, contains('2021-01-03 至 2021-04-27'));
+    expect(result.message, contains('旅程開始'));
+    expect(result.message, contains('旅程結束'));
+    expect(result.message, isNot(contains('不應出現')));
+  });
+
   test(
     'calendar create update and cancel call direct canonical APIs',
     () async {

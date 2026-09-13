@@ -129,6 +129,27 @@ class _FakeClient implements AppVoiceClient {
   void updateContext(AppVoicePageContext context) => lastContext = context;
 }
 
+class _BlockingConnectClient extends _FakeClient {
+  final Completer<void> connectEntered = Completer<void>();
+  final Completer<void> allowConnect = Completer<void>();
+
+  @override
+  Future<void> connect({
+    required String userId,
+    required AppVoicePageContext context,
+    required String inputMode,
+    required String outputMode,
+  }) async {
+    connectCount++;
+    lastContext = context;
+    lastInputMode = inputMode;
+    lastOutputMode = outputMode;
+    if (!connectEntered.isCompleted) connectEntered.complete();
+    await allowConnect.future;
+    _connected = true;
+  }
+}
+
 class _Scope implements AppVoicePageScope {
   final String name;
   _Scope(this.name);
@@ -438,6 +459,56 @@ void main() {
     },
   );
 
+  test('stopping while socket connects closes the late session', () async {
+    SharedPreferences.setMockInitialValues({
+      'app_voice_consent_demo-free-gemini-live-v2': true,
+    });
+    final previousUser = AppSession.instance.user;
+    final previousReady = AppSession.instance.profileReady;
+    final previousMode = AppSession.instance.mode;
+    AppSession.instance.user = {r'$id': 'late-connect-owner', 'name': 'a'};
+    AppSession.instance.profileReady = true;
+    AppSession.instance.mode = SessionMode.online;
+    addTearDown(() {
+      AppSession.instance.user = previousUser;
+      AppSession.instance.profileReady = previousReady;
+      AppSession.instance.mode = previousMode;
+    });
+    final client = _BlockingConnectClient();
+    final speech = _FakeSpeech();
+    final coordinator = AppVoiceCoordinator(
+      navigatorKey: GlobalKey<NavigatorState>(),
+      client: client,
+      speech: speech,
+      profileNameLoader: (_) async => 'candy',
+    );
+    addTearDown(coordinator.dispose);
+
+    final starting = coordinator.toggle();
+    await client.connectEntered.future;
+    await coordinator.stopAndCollapse();
+    client.allowConnect.complete();
+    await starting;
+    client.controller.add(
+      const AppVoiceEvent('assistant_reply', <String, dynamic>{
+        'response_id': 'late-reply',
+        'text': '不應在背景出現',
+      }),
+    );
+    client.controller.add(
+      const AppVoiceEvent('state', <String, dynamic>{'state': 'duplex_ready'}),
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    expect(client.connected, isFalse);
+    expect(client.closeCount, greaterThanOrEqualTo(2));
+    expect(speech.startCount, 0);
+    expect(coordinator.voiceModeActive, isFalse);
+    expect(coordinator.expanded, isFalse);
+    expect(coordinator.conversation, isEmpty);
+    expect(coordinator.phase, AppVoicePhase.idle);
+  });
+
   test(
     'input language preference persists separately from output language',
     () async {
@@ -516,6 +587,57 @@ void main() {
       expect(client.supportsStructuredConfirmation, isTrue);
     },
   );
+
+  test('memory-enabled session sends a fresh Appwrite JWT', () async {
+    var jwtCalls = 0;
+    http.Request? sessionRequest;
+    final client = AppVoiceSocketClient(
+      jwtProvider: () async {
+        jwtCalls++;
+        return 'appwrite-jwt';
+      },
+      httpClient: MockClient((request) async {
+        if (request.url.path == '/api/app-voice/capability') {
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'enabled': true,
+              'demo_only': false,
+              'consent_version': 'memory-v1',
+              'protocol_version': 3,
+              'gemini_live_audio': true,
+              'full_duplex_live': true,
+              'structured_confirmation': true,
+              'session_memory': true,
+            }),
+            200,
+          );
+        }
+        sessionRequest = request;
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'ticket': 'ticket',
+            'websocket_url': 'https://invalid.example/socket',
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(client.dispose);
+
+    await expectLater(
+      client.connect(
+        userId: 'owner',
+        context: const AppVoicePageContext(),
+        inputMode: 'gemini_live_audio',
+        outputMode: 'gemini_live_duplex',
+      ),
+      throwsA(isA<StateError>()),
+    );
+
+    expect(jwtCalls, 1);
+    expect(sessionRequest?.headers['authorization'], 'Bearer appwrite-jwt');
+    expect(jsonDecode(sessionRequest!.body)['user_id'], 'owner');
+  });
 
   test('scope registry restores the previous page scope', () {
     final first = _Scope('profile');
@@ -1508,6 +1630,67 @@ void main() {
     expect(find.text('本機聲音'), findsNothing);
   });
 
+  testWidgets(
+    'second mascot tap cancels startup before a late socket can listen',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'app_voice_consent_demo-free-gemini-live-v2': true,
+      });
+      final previousUser = AppSession.instance.user;
+      final previousReady = AppSession.instance.profileReady;
+      final previousMode = AppSession.instance.mode;
+      final previousPlatform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      AppSession.instance.user = {r'$id': 'double-tap-owner', 'name': 'a'};
+      AppSession.instance.profileReady = true;
+      AppSession.instance.mode = SessionMode.online;
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = previousPlatform;
+        AppSession.instance.user = previousUser;
+        AppSession.instance.profileReady = previousReady;
+        AppSession.instance.mode = previousMode;
+      });
+      final navigatorKey = GlobalKey<NavigatorState>();
+      final client = _BlockingConnectClient();
+      final speech = _FakeSpeech();
+      final coordinator = AppVoiceCoordinator(
+        profileNameLoader: (_) async => 'Sunny',
+        navigatorKey: navigatorKey,
+        client: client,
+        speech: speech,
+      );
+      addTearDown(coordinator.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navigatorKey,
+          home: AppVoiceAssistantOverlay(
+            navigatorKey: navigatorKey,
+            coordinator: coordinator,
+            debugForceVisible: true,
+            child: const Scaffold(body: SizedBox.expand()),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const Key('app_voice_mascot')));
+      await tester.pump();
+      await client.connectEntered.future;
+      expect(find.byKey(const Key('app_voice_bubble')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('app_voice_mascot')));
+      await tester.pump();
+      expect(find.byKey(const Key('app_voice_bubble')), findsNothing);
+      client.allowConnect.complete();
+      await tester.pumpAndSettle();
+      debugDefaultTargetPlatformOverride = previousPlatform;
+
+      expect(client.connected, isFalse);
+      expect(speech.listening, isFalse);
+      expect(coordinator.voiceModeActive, isFalse);
+      expect(coordinator.expanded, isFalse);
+    },
+  );
+
   testWidgets('fullscreen outside Navigator uses small neutral status text', (
     tester,
   ) async {
@@ -1545,6 +1728,14 @@ void main() {
       find.byKey(const Key('app_voice_fullscreen_status')),
     );
     expect(status.style?.color, Theme.of(context).colorScheme.onSurfaceVariant);
+    final statusSurface = tester.widget<Material>(
+      find.byKey(const Key('app_voice_fullscreen_status_surface')),
+    );
+    expect(
+      statusSurface.color,
+      Theme.of(context).colorScheme.surface.withValues(alpha: .94),
+    );
+    expect(statusSurface.borderRadius, BorderRadius.circular(14));
     expect(find.byKey(const Key('app_voice_mascot')), findsNothing);
     expect(find.text('原頁面'), findsOneWidget);
     expect(tester.takeException(), isNull);

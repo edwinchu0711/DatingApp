@@ -388,6 +388,25 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     await _beginListening();
   }
 
+  bool _voiceStartIsCurrent(int generation, int sessionEpoch, String userId) =>
+      generation == _identityLoadGeneration &&
+      sessionEpoch == AppSession.instance.epoch &&
+      userId == AppSession.instance.userId &&
+      _voiceModeActive &&
+      expanded &&
+      !_disposed;
+
+  Future<bool> _continueVoiceStart(
+    int generation,
+    int sessionEpoch,
+    String userId,
+  ) async {
+    if (_voiceStartIsCurrent(generation, sessionEpoch, userId)) return true;
+    await speech.stopAll();
+    await client.close();
+    return false;
+  }
+
   Future<void> _beginListening() async {
     if (!appVoicePlatformSupported()) {
       await stopAndCollapse();
@@ -401,6 +420,8 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         !AppSession.instance.profileReady) {
       return;
     }
+    final generation = _identityLoadGeneration;
+    final sessionEpoch = AppSession.instance.epoch;
     _resumeListeningTimer?.cancel();
     _reconnectTimer?.cancel();
     _submittedForTurn = false;
@@ -410,35 +431,28 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
     try {
       await client.prepare();
-      if (!await _ensureConsent(client.consentVersion)) {
+      if (!await _continueVoiceStart(generation, sessionEpoch, userId)) return;
+      final consented = await _ensureConsent(client.consentVersion);
+      if (!await _continueVoiceStart(generation, sessionEpoch, userId)) return;
+      if (!consented) {
         phase = AppVoicePhase.idle;
         notifyListeners();
         return;
       }
       if (!client.connected) {
-        final epoch = AppSession.instance.epoch;
-        final generation = _identityLoadGeneration;
         _profileDisplayName = '';
         _profileOwnerId = userId;
         try {
           final name = await _profileNameLoader(
             userId,
           ).timeout(const Duration(seconds: 2));
-          if (generation == _identityLoadGeneration &&
-              epoch == AppSession.instance.epoch &&
-              userId == AppSession.instance.userId &&
-              _voiceModeActive &&
-              !_disposed) {
+          if (_voiceStartIsCurrent(generation, sessionEpoch, userId)) {
             _profileDisplayName = name.trim();
           }
         } catch (_) {
           // A neutral greeting is safer than the unrelated Appwrite login name.
         }
-        if (generation != _identityLoadGeneration ||
-            _disposed ||
-            !_voiceModeActive ||
-            epoch != AppSession.instance.epoch ||
-            userId != AppSession.instance.userId) {
+        if (!await _continueVoiceStart(generation, sessionEpoch, userId)) {
           return;
         }
         _duplexMode =
@@ -457,6 +471,9 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
           inputMode: inputMode,
           outputMode: outputMode,
         );
+        if (!await _continueVoiceStart(generation, sessionEpoch, userId)) {
+          return;
+        }
       }
       if (_duplexMode) {
         final started = await speech.startLiveDuplex(
@@ -471,6 +488,9 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
             notifyListeners();
           },
         );
+        if (!await _continueVoiceStart(generation, sessionEpoch, userId)) {
+          return;
+        }
         if (!started) throw StateError('microphone_permission_denied');
         _startMicrophoneWatchdog();
         _reconnectAttempts = 0;
@@ -488,6 +508,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         onError: (error) => unawaited(_handleOnDeviceError(error)),
         onListeningEnded: () => unawaited(_handleOnDeviceListeningEnded()),
       );
+      if (!await _continueVoiceStart(generation, sessionEpoch, userId)) return;
       if (onDevice) {
         phase = AppVoicePhase.listening;
         message = '我在聽，說完停一下就會自動送出';
@@ -499,6 +520,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         onAudio: client.sendAudio,
         onSpeechEnd: () => unawaited(_stopCapture()),
       );
+      if (!await _continueVoiceStart(generation, sessionEpoch, userId)) return;
       if (!fallback) throw StateError('microphone_permission_denied');
       phase = AppVoicePhase.listening;
       message = '此裝置改用 Gemini 示範辨識；說完停一下即可';
@@ -506,6 +528,11 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
       _fallbackStopTimer = Timer(const Duration(seconds: 15), _stopCapture);
       notifyListeners();
     } catch (error) {
+      if (!_voiceStartIsCurrent(generation, sessionEpoch, userId)) {
+        await speech.stopAll();
+        await client.close();
+        return;
+      }
       _duplexMode = false;
       final value = error.toString();
       final errorMessage = value.contains('demo_account_required')
@@ -664,6 +691,11 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
             'Web 則使用瀏覽器提供的語音辨識。'
             '所有助理語音回覆會由 Gemini 產生。'
             '免費服務內容可能用於改善 Google 產品。\n\n'
+            '每次語音結束後，Folks Server 會把本次文字轉錄與上一份摘要送到 '
+            'Ollama DeepSeek，整理成最多 200 字的兩層近期對話摘要，並透過內網寫入 '
+            'Appwrite。每個帳號只保存一份；顯示名稱會依帳號同步，只用來辨識並移除摘要中的本人姓名。'
+            '下一次語音會將摘要作為可能過期的對話背景。'
+            '不保存原始錄音，也不會把摘要當成操作權限或行事曆、配對狀態的真相。\n\n'
             '目前使用免費 Gemini 示範服務，請只使用專題測試或非敏感資料，'
             '不要說出密碼或真實敏感個資。',
           ),
@@ -906,7 +938,10 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _handleEvent(AppVoiceEvent event) {
-    if (_disposed) return;
+    if (_disposed ||
+        (_manualStop && !_voiceModeActive && event.type != 'closed')) {
+      return;
+    }
     switch (event.type) {
       case 'assistant_reply':
         _resumeListeningTimer?.cancel();

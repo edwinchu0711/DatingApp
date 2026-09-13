@@ -58,6 +58,14 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
     if (mounted) setState(() {});
   }
 
+  void _toggleFromMascot() {
+    if (_coordinator.expanded) {
+      unawaited(_coordinator.stopAndCollapse());
+    } else {
+      unawaited(_coordinator.toggle());
+    }
+  }
+
   @override
   void dispose() {
     _preferences.removeListener(_preferencesChanged);
@@ -205,7 +213,7 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
                         child: GestureDetector(
                           key: const Key('app_voice_mascot'),
                           behavior: HitTestBehavior.opaque,
-                          onTap: _coordinator.toggle,
+                          onTap: _toggleFromMascot,
                           onPanStart: (_) =>
                               setState(() => _dragPosition = position),
                           onPanUpdate: (details) => setState(
@@ -437,16 +445,30 @@ class _VoiceConversationSheetState extends State<_VoiceConversationSheet> {
                   Expanded(
                     child: entries.isEmpty
                         ? Center(
-                            child: Text(
-                              coordinator.message,
-                              key: const Key('app_voice_fullscreen_status'),
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: _fullScreenStatusFontSize,
-                                height: 1.5,
-                                fontWeight: FontWeight.w400,
-                                color: colors.onSurfaceVariant,
-                                decoration: TextDecoration.none,
+                            child: Material(
+                              key: const Key(
+                                'app_voice_fullscreen_status_surface',
+                              ),
+                              color: colors.surface.withValues(alpha: .94),
+                              elevation: 2,
+                              borderRadius: BorderRadius.circular(14),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 10,
+                                ),
+                                child: Text(
+                                  coordinator.message,
+                                  key: const Key('app_voice_fullscreen_status'),
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: _fullScreenStatusFontSize,
+                                    height: 1.5,
+                                    fontWeight: FontWeight.w400,
+                                    color: colors.onSurfaceVariant,
+                                    decoration: TextDecoration.none,
+                                  ),
+                                ),
                               ),
                             ),
                           )

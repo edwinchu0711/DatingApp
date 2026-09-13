@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:appwrite/appwrite.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/status.dart' as ws_status;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'app_voice_models.dart';
+import '../appwrite_config.dart';
 
 abstract interface class AppVoiceClient {
   Stream<AppVoiceEvent> get events;
@@ -43,11 +45,13 @@ abstract interface class AppVoiceClient {
 
 class AppVoiceSocketClient implements AppVoiceClient {
   static const String _baseUrl = 'https://service.misproject.us.ci';
-  static const String _defaultConsentVersion = 'demo-free-gemini-live-v2';
+  static const String _defaultConsentVersion =
+      'demo-free-gemini-live-ollama-memory-v1';
   static const String _installationKey = 'app_voice_installation_id_v1';
 
   final http.Client _http;
   final bool _ownsHttp;
+  final Future<String> Function() _jwtProvider;
   final StreamController<AppVoiceEvent> _events =
       StreamController<AppVoiceEvent>.broadcast();
 
@@ -60,11 +64,20 @@ class AppVoiceSocketClient implements AppVoiceClient {
   bool _supportsLiveAudio = false;
   bool _supportsFullDuplex = false;
   bool _supportsStructuredConfirmation = false;
+  bool _requiresAuthenticatedSession = false;
   String _consentVersion = _defaultConsentVersion;
 
-  AppVoiceSocketClient({http.Client? httpClient})
-    : _http = httpClient ?? http.Client(),
-      _ownsHttp = httpClient == null;
+  AppVoiceSocketClient({
+    http.Client? httpClient,
+    Future<String> Function()? jwtProvider,
+  }) : _http = httpClient ?? http.Client(),
+       _ownsHttp = httpClient == null,
+       _jwtProvider = jwtProvider ?? _createAppwriteJwt;
+
+  static Future<String> _createAppwriteJwt() async {
+    final token = await Account(AppwriteConfig.getClient()).createJWT();
+    return token.jwt;
+  }
 
   @override
   Stream<AppVoiceEvent> get events => _events.stream;
@@ -107,6 +120,7 @@ class AppVoiceSocketClient implements AppVoiceClient {
         protocolVersion >= 3 && payload['full_duplex_live'] == true;
     _supportsStructuredConfirmation =
         protocolVersion >= 2 && payload['structured_confirmation'] == true;
+    _requiresAuthenticatedSession = payload['session_memory'] == true;
     _capabilityLoaded = true;
   }
 
@@ -132,10 +146,19 @@ class AppVoiceSocketClient implements AppVoiceClient {
   }) async {
     if (_disposed || connected) return;
     await prepare();
+    final jwt = _requiresAuthenticatedSession
+        ? await _jwtProvider().timeout(const Duration(seconds: 5))
+        : '';
+    if (_requiresAuthenticatedSession && jwt.trim().isEmpty) {
+      throw StateError('app_voice_authenticated_session_required');
+    }
     final response = await _http
         .post(
           Uri.parse('$_baseUrl/api/app-voice/session'),
-          headers: const <String, String>{'Content-Type': 'application/json'},
+          headers: <String, String>{
+            'Content-Type': 'application/json',
+            if (jwt.isNotEmpty) 'Authorization': 'Bearer $jwt',
+          },
           body: jsonEncode(<String, dynamic>{
             'installation_id': await _installationId(),
             'user_id': userId,

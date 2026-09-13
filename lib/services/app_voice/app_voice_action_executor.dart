@@ -243,6 +243,8 @@ class AppVoiceActionExecutor {
         ),
         'calendar.query' => await _queryCalendar(
           action.arguments['range']?.toString() ?? 'upcoming',
+          startDate: action.arguments['start_date']?.toString(),
+          endDate: action.arguments['end_date']?.toString(),
         ),
         'calendar.create' => await _createCalendarEvent(action.arguments),
         'calendar.update' => await _updateCalendarEvent(
@@ -1474,19 +1476,45 @@ class AppVoiceActionExecutor {
     await Future<void>.delayed(const Duration(milliseconds: 240));
   }
 
-  Future<AppVoiceActionResult> _queryCalendar(String requestedRange) async {
+  Future<AppVoiceActionResult> _queryCalendar(
+    String requestedRange, {
+    String? startDate,
+    String? endDate,
+  }) async {
     final userId = await _currentUserId();
     if (userId == null) {
       return const AppVoiceActionResult.failure('需要先登入才能查詢行事曆。');
     }
     final now = _now().toLocal();
     final today = DateTime(now.year, now.month, now.day);
-    final (from, to, rangeLabel) = _calendarRange(requestedRange, today);
+    final requestedStart = startDate?.trim() ?? '';
+    final requestedEnd = endDate?.trim() ?? '';
+    late final DateTime from;
+    late final DateTime to;
+    late final String rangeLabel;
+    if (requestedStart.isNotEmpty || requestedEnd.isNotEmpty) {
+      final parsedStart = _parseCalendarDate(requestedStart);
+      final parsedEnd = _parseCalendarDate(requestedEnd);
+      if (parsedStart == null ||
+          parsedEnd == null ||
+          parsedEnd.isBefore(parsedStart)) {
+        return const AppVoiceActionResult.failure('行事曆查詢需要有效的起訖日期。');
+      }
+      from = parsedStart;
+      to = parsedEnd.add(const Duration(days: 1));
+      rangeLabel = requestedStart == requestedEnd
+          ? '$requestedStart '
+          : '$requestedStart 至 $requestedEnd ';
+    } else {
+      (from, to, rangeLabel) = _calendarRange(requestedRange, today);
+    }
     try {
       final events = await _ayueV3.getCalendarEvents(
         userId: userId,
         from: from,
-        to: to,
+        // The calendar API treats `to` as inclusive while this executor uses
+        // an exclusive upper bound for filtering.
+        to: to.subtract(const Duration(days: 1)),
       );
       final visible =
           events.where((event) {
@@ -1788,6 +1816,13 @@ class AppVoiceActionExecutor {
   String _calendarClock(DateTime value) =>
       '${value.hour.toString().padLeft(2, '0')}:'
       '${value.minute.toString().padLeft(2, '0')}';
+
+  DateTime? _parseCalendarDate(String value) {
+    if (!_validCalendarDate(value)) return null;
+    final parsed = DateTime.tryParse(value);
+    if (parsed == null || _calendarDate(parsed) != value) return null;
+    return DateTime(parsed.year, parsed.month, parsed.day);
+  }
 
   (DateTime, DateTime, String) _calendarRange(
     String requestedRange,
