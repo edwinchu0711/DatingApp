@@ -17,6 +17,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/ai_room_cache.dart';
+import '../services/agent_activity_feed.dart';
 import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/device_location_service.dart';
@@ -139,7 +140,7 @@ class _MatchChatPageState extends State<MatchChatPage>
   bool _notificationsEnabled = true;
   bool _isUpdatingNotifications = false;
   bool _showProgress = false;
-  String _progressText = '阿月正在理解你的需求…';
+  AgentActivityFeed _activityFeed = AgentActivityFeed.start();
   AyueMatchSearchState? _matchSearch;
   int _proposalHydrationGeneration = 0;
   bool _proactiveCheckInFlight = false;
@@ -1064,7 +1065,7 @@ class _MatchChatPageState extends State<MatchChatPage>
       _isSending = true;
       _processingChoiceId = isChoiceAction ? choiceId : null;
       _showProgress = false;
-      _progressText = '阿月正在理解你的需求…';
+      _activityFeed = AgentActivityFeed.start();
     });
     _progressTimer?.cancel();
     _progressTimer = Timer(const Duration(milliseconds: 250), () {
@@ -1101,7 +1102,7 @@ class _MatchChatPageState extends State<MatchChatPage>
       )) {
         if (!mounted) return;
         if (event.type == 'run_started') {
-          _updateProgress('阿月正在理解你的需求…');
+          _updateProgress(AgentActivityFeed.openingText);
         } else if (event.type == 'stage') {
           _updateProgress(
             event.text?.trim().isNotEmpty == true
@@ -1114,6 +1115,8 @@ class _MatchChatPageState extends State<MatchChatPage>
                 ? event.text!.trim()
                 : '我確認一下…',
           );
+        } else if (event.type == 'tool_finished') {
+          _finishProgressTool(succeeded: event.outcome == 'ok');
         } else if (event.type == 'token') {
           _appendStreamingToken(event.text ?? '');
         } else if (event.type == 'final') {
@@ -1601,7 +1604,15 @@ class _MatchChatPageState extends State<MatchChatPage>
 
   void _updateProgress(String text) {
     if (!mounted) return;
-    setState(() => _progressText = text);
+    setState(() => _activityFeed = _activityFeed.advance(text));
+    if (_showProgress) _scrollToEnd();
+  }
+
+  void _finishProgressTool({required bool succeeded}) {
+    if (!mounted) return;
+    setState(() {
+      _activityFeed = _activityFeed.finishTool(succeeded: succeeded);
+    });
     if (_showProgress) _scrollToEnd();
   }
 
@@ -3016,7 +3027,7 @@ class _MatchChatPageState extends State<MatchChatPage>
 
                         if (_showProgress) {
                           if (currentIndex == 0) {
-                            return _ThinkingBubble(label: _progressText);
+                            return _ThinkingBubble(feed: _activityFeed);
                           }
                           currentIndex -= 1;
                         }
@@ -4123,30 +4134,149 @@ class _InfoSurface extends StatelessWidget {
   }
 }
 
-class _ThinkingBubble extends StatelessWidget {
-  final String label;
+class _ThinkingBubble extends StatefulWidget {
+  final AgentActivityFeed feed;
 
-  const _ThinkingBubble({required this.label});
+  const _ThinkingBubble({required this.feed});
+
+  @override
+  State<_ThinkingBubble> createState() => _ThinkingBubbleState();
+}
+
+class _ThinkingBubbleState extends State<_ThinkingBubble> {
+  late final Timer _clock;
+  int _elapsedSeconds = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _clock = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (mounted) setState(() => _elapsedSeconds = timer.tick);
+    });
+  }
+
+  @override
+  void dispose() {
+    _clock.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final isDrift = DreamyColors.isEtherealDrift(context);
+    final ink = DreamyColors.aiBubbleText(context);
+    final muted = ink.withValues(alpha: 0.62);
+    final entries = widget.feed.entries;
     return Padding(
-      padding: const EdgeInsets.only(left: 0, bottom: 14),
+      padding: const EdgeInsets.only(bottom: 12),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           GlowAvatar(
-            size: isDrift ? 32 : 36,
+            size: isDrift ? 32 : 40,
             fallbackIcon: Icons.auto_awesome,
             glowColor: DreamyColors.accent,
           ),
           const SizedBox(width: 8),
           Flexible(
-            child: GlassCard(
-              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
-              radius: 18,
-              child: TypingIndicator(label: label),
+            child: Container(
+              key: const ValueKey<String>('ayue_activity_log'),
+              constraints: BoxConstraints(
+                maxWidth: (MediaQuery.sizeOf(context).width * 0.75).clamp(
+                  0.0,
+                  320.0,
+                ),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              decoration: BoxDecoration(
+                color: DreamyColors.bubbleAI(context),
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(18),
+                  topRight: Radius.circular(18),
+                  bottomRight: Radius.circular(18),
+                  bottomLeft: Radius.circular(4),
+                ),
+                border: Border.all(
+                  color: ink.withValues(alpha: 0.08),
+                  width: 0.5,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.05),
+                    blurRadius: 4,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 7,
+                    children: [
+                      Text(
+                        '阿月正在處理',
+                        style: TextStyle(
+                          color: ink,
+                          fontSize: AppFontSize.small,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      ExcludeSemantics(
+                        child: Text(
+                          '· $_elapsedSeconds 秒',
+                          style: TextStyle(
+                            color: muted,
+                            fontSize: AppFontSize.small,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                      if (!MediaQuery.disableAnimationsOf(context))
+                        const TypingIndicator(),
+                    ],
+                  ),
+                  const SizedBox(height: 7),
+                  if (entries.length > 1)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 5),
+                      child: Text(
+                        entries[entries.length - 2].text,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: muted,
+                          fontSize: AppFontSize.small,
+                          height: 1.3,
+                        ),
+                      ),
+                    ),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      entries.last.text,
+                      style: TextStyle(
+                        color: ink,
+                        fontSize: AppFontSize.medium,
+                        height: 1.4,
+                      ),
+                    ),
+                  ),
+                  if (_elapsedSeconds >= 15) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      '還在等下一段回覆，收到就接著顯示。',
+                      style: TextStyle(
+                        color: muted,
+                        fontSize: AppFontSize.small,
+                        height: 1.3,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
         ],

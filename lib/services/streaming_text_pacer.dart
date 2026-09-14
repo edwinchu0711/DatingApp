@@ -1,60 +1,99 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'package:characters/characters.dart';
 import 'package:flutter/scheduler.dart';
 
-/// Presents received model text together on the next frame, without imposing
-/// a character rate. Network bursts stay bursts and network gaps stay gaps.
+/// Smoothly reveals received text; transport chunks need not be single letters.
+/// Grapheme boundaries keep emoji and combining characters intact.
 class StreamingTextPacer {
   final void Function(String visibleText) onText;
-  final StringBuffer _pending = StringBuffer();
-  final StringBuffer _visible = StringBuffer();
-
+  final StringBuffer _received = StringBuffer();
+  String _visible = '';
   int? _frameCallbackId;
+  Duration? _lastFrame;
+  double _credit = 0;
+  double _drainRate = 60;
+  Completer<void>? _drained;
   bool _disposed = false;
 
   StreamingTextPacer({required this.onText});
 
-  String get visibleText => _visible.toString();
+  String get visibleText => _visible;
   bool get hasVisibleText => _visible.isNotEmpty;
 
   void add(String fragment) {
     if (_disposed || fragment.isEmpty) return;
-    _pending.write(fragment);
-    _frameCallbackId ??= SchedulerBinding.instance.scheduleFrameCallback((_) {
-      _frameCallbackId = null;
-      _flushReceived();
-    });
+    _received.write(fragment);
+    _schedule();
   }
 
   Future<void> drain() {
-    // A final response never waits for an artificial typing queue. Flush now
-    // and cancel the scheduled frame so it cannot overwrite canonical text.
-    _cancelFrame();
-    _flushReceived();
-    return Future<void>.value();
+    if (_disposed || _visible == _received.toString()) {
+      return Future<void>.value();
+    }
+    // Keep the final event smooth too, with at most ~1.2s of animated tail.
+    _drained ??= Completer<void>();
+    _drainRate = math.max(60, _remaining.characters.length / 1.2);
+    _schedule();
+    return _drained!.future;
+  }
+
+  String get _remaining => _received.toString().substring(_visible.length);
+
+  void _schedule() {
+    _frameCallbackId ??= SchedulerBinding.instance.scheduleFrameCallback(_tick);
+  }
+
+  void _tick(Duration timestamp) {
+    _frameCallbackId = null;
+    if (_disposed) return;
+    final remaining = _remaining.characters;
+    if (remaining.isEmpty) {
+      _finish();
+      return;
+    }
+    final elapsed = _lastFrame == null
+        ? 1 / 60
+        : (timestamp - _lastFrame!).inMicroseconds / 1000000;
+    _lastFrame = timestamp;
+    final rate = _drained != null
+        ? _drainRate
+        : math.max(60.0, remaining.length / 1.8);
+    _credit += elapsed.clamp(0.0, 0.1) * rate;
+    final count = math.min(remaining.length, _credit.floor());
+    if (count > 0) {
+      _credit -= count;
+      _visible += remaining.take(count).toString();
+      onText(_visible);
+    }
+    if (_disposed || _visible == _received.toString()) {
+      _finish();
+    } else {
+      _schedule();
+    }
+  }
+
+  void _finish() {
+    _lastFrame = null;
+    _credit = 0;
+    final completion = _drained;
+    _drained = null;
+    if (completion != null && !completion.isCompleted) completion.complete();
   }
 
   void reset() {
-    _cancelFrame();
-    _pending.clear();
-    _visible.clear();
-  }
-
-  void dispose() {
-    reset();
-    _disposed = true;
-  }
-
-  void _flushReceived() {
-    if (_disposed || _pending.isEmpty) return;
-    _visible.write(_pending.toString());
-    _pending.clear();
-    onText(_visible.toString());
-  }
-
-  void _cancelFrame() {
     final callbackId = _frameCallbackId;
     _frameCallbackId = null;
     if (callbackId != null) {
       SchedulerBinding.instance.cancelFrameCallbackWithId(callbackId);
     }
+    _received.clear();
+    _visible = '';
+    _finish();
+  }
+
+  void dispose() {
+    _disposed = true;
+    reset();
   }
 }

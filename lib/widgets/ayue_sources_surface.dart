@@ -94,7 +94,6 @@ class _AyueSourcesSurfaceState extends State<AyueSourcesSurface> {
   Widget build(BuildContext context) {
     final sources = parseAyueSources(widget.sources);
     if (sources.isEmpty) return const SizedBox.shrink();
-    final visible = _expanded ? sources : sources.take(3).toList();
     final foreground = DreamyColors.textPrimaryColor(context);
     final secondary = DreamyColors.textSubColor(context);
     return Container(
@@ -109,67 +108,81 @@ class _AyueSourcesSurfaceState extends State<AyueSourcesSurface> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(Icons.link_rounded, size: 17, color: foreground),
-              const SizedBox(width: 8),
-              Text('參考來源', style: Theme.of(context).textTheme.labelLarge),
-            ],
-          ),
-          const SizedBox(height: 4),
-          for (final source in visible)
-            InkWell(
-              borderRadius: BorderRadius.circular(8),
-              onTap: () => _open(source.uri),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            source.title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodyMedium
-                                ?.copyWith(
-                                  color: foreground,
-                                  decoration: TextDecoration.underline,
-                                  decorationColor: foreground.withValues(
-                                    alpha: 0.45,
-                                  ),
-                                ),
-                          ),
-                          Text(
-                            source.uri.host,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(
-                              context,
-                            ).textTheme.bodySmall?.copyWith(color: secondary),
-                          ),
-                        ],
-                      ),
+          InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => setState(() => _expanded = !_expanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Row(
+                children: [
+                  Icon(Icons.link_rounded, size: 17, color: foreground),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '參考來源 · ${sources.length}',
+                      style: Theme.of(context).textTheme.labelLarge,
                     ),
-                    const SizedBox(width: 8),
-                    Icon(Icons.open_in_new_rounded, size: 16, color: secondary),
-                  ],
-                ),
+                  ),
+                  Icon(
+                    _expanded
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    size: 20,
+                    color: secondary,
+                  ),
+                ],
               ),
             ),
-          if (sources.length > 3)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton(
-                onPressed: () => setState(() => _expanded = !_expanded),
-                child: Text(
-                  _expanded ? '收起來源' : '顯示其他 ${sources.length - 3} 個來源',
+          ),
+          if (_expanded) const SizedBox(height: 4),
+          if (_expanded)
+            for (final source in sources)
+              InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => _open(source.uri),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              source.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodyMedium
+                                  ?.copyWith(
+                                    color: foreground,
+                                    decoration: TextDecoration.underline,
+                                    decorationColor: foreground.withValues(
+                                      alpha: 0.45,
+                                    ),
+                                  ),
+                            ),
+                            Text(
+                              source.uri.host,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(
+                                context,
+                              ).textTheme.bodySmall?.copyWith(color: secondary),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Icon(
+                        Icons.open_in_new_rounded,
+                        size: 16,
+                        color: secondary,
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
         ],
       ),
     );

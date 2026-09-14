@@ -18,6 +18,7 @@ import 'package:dating_app/theme/app_theme.dart';
 import 'package:dating_app/widgets/chat_composer_input.dart';
 import 'package:dating_app/widgets/custom_widgets.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -121,6 +122,12 @@ Future<void> _pump(WidgetTester tester) async {
   }
 }
 
+Future<void> _reveal(WidgetTester tester) async {
+  for (var i = 0; i < 30; i++) {
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+}
+
 Finder _assistantText() => find.byWidgetPredicate(
   (widget) =>
       widget is MarkdownMessageText &&
@@ -142,11 +149,31 @@ Key _bubbleKey(WidgetTester tester) => tester
     .key!;
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  if (const bool.fromEnvironment('ACTIVITY_GOLDENS')) {
+    setUpAll(() async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            (_) async => '/tmp',
+          );
+      await (FontLoader(
+        'NotoSansTC',
+      )..addFont(rootBundle.load('assets/fonts/NotoSansTC.ttf'))).load();
+      await (FontLoader(
+        'MaterialIcons',
+      )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
+    });
+  }
   for (final private in [false, true]) {
     for (final corrected in [false, true]) {
       testWidgets(
         '${private ? 'private' : 'public'} stream completes ${corrected ? 'corrected' : 'identical'} canonical text in the same bubble and renderer',
         (tester) async {
+          tester.view.physicalSize = const Size(390, 844);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
           prepareCacheBridgeFixture();
           SharedPreferences.setMockInitialValues({});
           final previousCache = AppCache.instanceForTesting;
@@ -176,7 +203,14 @@ void main() {
             final matchmaking = MatchmakingApiService(client: client);
             await tester.pumpWidget(
               MaterialApp(
-                theme: AppTheme.getThemeData(ThemeType.light),
+                theme:
+                    AppTheme.getThemeData(
+                      corrected ? ThemeType.etherealDrift : ThemeType.light,
+                    ).copyWith(
+                      textTheme: AppTheme.getThemeData(
+                        corrected ? ThemeType.etherealDrift : ThemeType.light,
+                      ).textTheme.apply(fontFamily: 'NotoSansTC'),
+                    ),
                 home: private
                     ? MediatorPrivateChatPage(
                         currentUserId: 'owner',
@@ -220,8 +254,83 @@ void main() {
             expect(client.sent, hasLength(1));
             expectOldRetained();
 
+            if (!private) {
+              client.event({
+                'type': 'run_started',
+                'agent_run_id': 'activity-run',
+              });
+              await tester.pump(const Duration(milliseconds: 350));
+              await _pump(tester);
+              expect(find.text('阿月正在處理'), findsOneWidget);
+              expect(find.text('我先把你的需求看清楚，免得答歪。'), findsOneWidget);
+              expect(
+                find.ancestor(
+                  of: find.byKey(const ValueKey<String>('ayue_activity_log')),
+                  matching: find.byType(GlassCard),
+                ),
+                findsNothing,
+              );
+
+              client.event({
+                'type': 'tool_started',
+                'agent_run_id': 'activity-run',
+                'text': '阿月正在確認你的行事曆…',
+              });
+              await _pump(tester);
+              expect(find.text('我正在確認你的行事曆…'), findsOneWidget);
+
+              client.event({
+                'type': 'tool_finished',
+                'agent_run_id': 'activity-run',
+                'outcome': 'ok',
+              });
+              await _pump(tester);
+              expect(find.text('線索拿到了，我正在把答案拼起來。'), findsOneWidget);
+              final activity = find.byKey(
+                const ValueKey<String>('ayue_activity_log'),
+              );
+              expect(tester.getSize(activity).width, lessThanOrEqualTo(320));
+              expect(tester.getSize(activity).height, lessThan(150));
+              final box =
+                  tester.widget<Container>(activity).decoration!
+                      as BoxDecoration;
+              expect(
+                box.color,
+                DreamyColors.bubbleAI(tester.element(activity)),
+              );
+              if (const bool.fromEnvironment('ACTIVITY_GOLDENS')) {
+                await tester.runAsync(() async {
+                  await precacheImage(
+                    const AssetImage(
+                      'assets/images/otter_background_light2.webp',
+                    ),
+                    tester.element(activity),
+                  );
+                });
+                await tester.pump();
+                await expectLater(
+                  find.byType(MatchChatPage),
+                  matchesGoldenFile(
+                    '../../artifacts/agent-activity-v3-${corrected ? 'drift' : 'light'}.png',
+                  ),
+                );
+              }
+            }
+
             client.event({'type': 'token', 'text': '你好，問卷可以'});
             await _pump(tester);
+            final earlyText = find.byWidgetPredicate(
+              (widget) =>
+                  widget is MarkdownMessageText &&
+                  widget.assistant &&
+                  widget.text.startsWith('你'),
+            );
+            expect(earlyText, findsOneWidget);
+            expect(
+              tester.widget<MarkdownMessageText>(earlyText).text.length,
+              lessThan('你好，問卷可以'.length),
+            );
+            await _reveal(tester);
             expect(_assistantText(), findsOneWidget);
             expectOldRetained();
             final textElement = tester.element(_assistantText());
@@ -245,6 +354,7 @@ void main() {
             expect(find.byType(TypingIndicator), findsNothing);
             client.event({'type': 'token', 'text': '慢慢聊。\n\n**第二段**'});
             await _pump(tester);
+            if (!corrected) await _reveal(tester);
             expect(tester.element(_assistantText()), same(textElement));
             expect(tester.element(rendererFinder), same(rendererElement));
 
@@ -270,6 +380,7 @@ void main() {
               await Future<void>.delayed(Duration.zero);
             });
             await _pump(tester);
+            await _reveal(tester);
             expect(_assistantText(), findsOneWidget);
             expect(
               tester.widget<MarkdownMessageText>(_assistantText()).text,

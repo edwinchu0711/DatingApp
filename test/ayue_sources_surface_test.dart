@@ -22,7 +22,7 @@ void main() {
     expect(parsed.map((item) => item.uri.host), isNot(contains('localhost')));
   });
 
-  testWidgets('sources show three, expand to five, and open exact url', (
+  testWidgets('sources stay compact, expand to five, and open exact url', (
     tester,
   ) async {
     Uri? opened;
@@ -47,10 +47,11 @@ void main() {
       ),
     );
 
-    expect(find.text('活動來源 1'), findsOneWidget);
-    expect(find.text('活動來源 4'), findsNothing);
-    await tester.tap(find.text('顯示其他 2 個來源'));
+    expect(find.text('參考來源 · 5'), findsOneWidget);
+    expect(find.text('活動來源 1'), findsNothing);
+    await tester.tap(find.text('參考來源 · 5'));
     await tester.pump();
+    expect(find.text('活動來源 1'), findsOneWidget);
     expect(find.text('活動來源 5'), findsOneWidget);
 
     await tester.tap(find.text('活動來源 4'));
@@ -72,6 +73,8 @@ void main() {
       ),
     );
 
+    await tester.tap(find.text('參考來源 · 1'));
+    await tester.pump();
     await tester.tap(find.text('來源'));
     await tester.pump();
     expect(find.text('目前無法開啟這個參考來源，請稍後再試。'), findsOneWidget);
