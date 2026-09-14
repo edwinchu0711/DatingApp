@@ -1258,19 +1258,34 @@ class AyueV3ApiService {
               'device_location': deviceLocation.toRequestJson(),
           });
     await _attachAgentAuthorization(request, userId);
-    final response = await _client
-        .send(request)
-        .timeout(const Duration(seconds: 15));
+    late http.StreamedResponse response;
+    try {
+      response = await _client
+          .send(request)
+          .timeout(const Duration(seconds: 30));
+    } on TimeoutException {
+      throw const AyueV3ApiException('連線回應較慢，已送出的請求可能仍在處理。請重新整理查看結果，避免重複送出。');
+    }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final body = await response.stream.bytesToString();
       throw _exceptionFromBody(response.statusCode, body);
     }
     final decoder = AyueNdjsonDecoder();
+    final iterator = StreamIterator<List<int>>(response.stream);
+    final deadlineReached = Completer<bool>();
+    final deadlineTimer = Timer(const Duration(seconds: 150), () {
+      deadlineReached.completeError(TimeoutException('public turn deadline'));
+    });
     try {
-      await for (final chunk in response.stream.timeout(
-        const Duration(minutes: 2),
-      )) {
-        for (final event in decoder.add(chunk)) {
+      // A heartbeat keeps the transport alive, but cannot extend this overall
+      // wait forever. Server reasoning retains its own 90/120-second budget.
+      while (true) {
+        final hasNext = await Future.any<bool>([
+          iterator.moveNext().timeout(const Duration(minutes: 2)),
+          deadlineReached.future,
+        ]);
+        if (!hasNext) break;
+        for (final event in decoder.add(iterator.current)) {
           yield event;
         }
       }
@@ -1278,9 +1293,14 @@ class AyueV3ApiService {
         yield event;
       }
     } on TimeoutException {
-      throw const AyueV3ApiException('模型等待超過 120 秒，這次已停止，請稍後再試。');
+      throw const AyueV3ApiException('等待回覆逾時，後端可能仍在處理。請重新整理查看結果，避免重複送出。');
     } on FormatException {
       throw const AyueV3ApiException('阿月回傳的串流格式不完整，請稍後再試。');
+    } finally {
+      deadlineTimer.cancel();
+      // Cancellation starts synchronously. A slow transport cleanup must not
+      // delay delivery of the timeout error to the UI.
+      unawaited(iterator.cancel().catchError((Object _) {}));
     }
   }
 

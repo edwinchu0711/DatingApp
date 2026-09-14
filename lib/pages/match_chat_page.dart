@@ -28,6 +28,7 @@ import '../services/streaming_text_pacer.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import '../widgets/chat_choice_controls.dart';
+import '../widgets/contact_selection_card.dart';
 import '../widgets/decline_reason_dialog.dart';
 import '../widgets/event_proposal_details.dart';
 import '../widgets/ayue_sources_surface.dart';
@@ -48,8 +49,9 @@ String composeMentionedMessageText({
       orElse: () => null,
     );
     final name = usableContactName(contact?['name'], userId: id);
-    if (name != null && contact?['name_available'] != false)
+    if (name != null && contact?['name_available'] != false) {
       labels.add('@$name');
+    }
   }
   return labels.isEmpty ? text : '${labels.join(' ')} $text';
 }
@@ -1245,6 +1247,7 @@ class _MatchChatPageState extends State<MatchChatPage>
         });
         _scrollToEnd();
       }
+      unawaited(_refreshChoiceStates());
     } catch (e) {
       await _streamingTextPacer.drain();
       final streamingIndex = _streamingEntryIndex;
@@ -1306,15 +1309,37 @@ class _MatchChatPageState extends State<MatchChatPage>
       final message = _messages[index];
       if (message.isMe || message.isMediatorCard) continue;
       final choice = AyueChatChoice.tryParse(message.metadata['choice_prompt']);
-      if (choice == null || choice.state != 'pending' || choice.isExpired) {
-        continue;
-      }
       final metadata = Map<String, dynamic>.from(message.metadata);
-      metadata['choice_prompt'] = <String, dynamic>{
-        ...choice.toJson(),
-        'state': 'auto_cancelled',
-        'selected': 'cancel',
-      };
+      var changed = false;
+      if (choice != null && choice.state == 'pending' && !choice.isExpired) {
+        metadata['choice_prompt'] = <String, dynamic>{
+          ...choice.toJson(),
+          'state': 'auto_cancelled',
+          'selected': 'cancel',
+        };
+        changed = true;
+      }
+      final rawBlocks = metadata['interaction_blocks_v1'];
+      if (rawBlocks is List) {
+        metadata['interaction_blocks_v1'] = rawBlocks.map((raw) {
+          if (raw is! Map) return raw;
+          final block = Map<String, dynamic>.from(raw);
+          final selection = block['selection'];
+          if (block['type'] != 'contact_selection' || selection is! Map) {
+            return block;
+          }
+          final projected = Map<String, dynamic>.from(selection);
+          if (projected['state'] == 'pending') {
+            changed = true;
+            block['selection'] = <String, dynamic>{
+              ...projected,
+              'state': 'superseded',
+            };
+          }
+          return block;
+        }).toList();
+      }
+      if (!changed) continue;
       _messages[index] = _ChatEntry(
         id: message.id,
         presentationIdentity: message.presentationIdentity,
@@ -1375,23 +1400,60 @@ class _MatchChatPageState extends State<MatchChatPage>
         )).messages;
       }
       final projections = <String, AyueChatChoice>{};
+      final contactSelections = <String, Map<String, dynamic>>{};
       for (final item in latest) {
         final metadata = item['metadata'];
         if (metadata is! Map) continue;
         final choice = AyueChatChoice.tryParse(metadata['choice_prompt']);
         if (choice != null) projections[choice.id] = choice;
+        final blocks = metadata['interaction_blocks_v1'];
+        if (blocks is List) {
+          for (final raw in blocks.whereType<Map>()) {
+            final block = Map<String, dynamic>.from(raw);
+            final selection = block['selection'];
+            if (block['type'] != 'contact_selection' || selection is! Map) {
+              continue;
+            }
+            final value = Map<String, dynamic>.from(selection);
+            final id = value['id']?.toString().trim() ?? '';
+            if (id.isNotEmpty) contactSelections[id] = value;
+          }
+        }
       }
-      if (!mounted || projections.isEmpty) return;
+      if (!mounted || (projections.isEmpty && contactSelections.isEmpty)) {
+        return;
+      }
       setState(() {
         for (var index = 0; index < _messages.length; index++) {
           final message = _messages[index];
           final existing = AyueChatChoice.tryParse(
             message.metadata['choice_prompt'],
           );
-          final projection = existing == null ? null : projections[existing.id];
-          if (projection == null) continue;
           final metadata = Map<String, dynamic>.from(message.metadata);
-          metadata['choice_prompt'] = projection.toJson();
+          var changed = false;
+          final projection = existing == null ? null : projections[existing.id];
+          if (projection != null) {
+            metadata['choice_prompt'] = projection.toJson();
+            changed = true;
+          }
+          final rawBlocks = metadata['interaction_blocks_v1'];
+          if (rawBlocks is List) {
+            metadata['interaction_blocks_v1'] = rawBlocks.map((raw) {
+              if (raw is! Map) return raw;
+              final block = Map<String, dynamic>.from(raw);
+              final selection = block['selection'];
+              final id = selection is Map
+                  ? selection['id']?.toString().trim() ?? ''
+                  : '';
+              final refreshed = contactSelections[id];
+              if (block['type'] == 'contact_selection' && refreshed != null) {
+                changed = true;
+                block['selection'] = refreshed;
+              }
+              return block;
+            }).toList();
+          }
+          if (!changed) continue;
           _messages[index] = _ChatEntry(
             id: message.id,
             presentationIdentity: message.presentationIdentity,
@@ -3683,10 +3745,7 @@ class _ChatBubble extends StatelessWidget {
   List<Widget>? _interactionContent(BuildContext context, bool isDrift) {
     final rawBlocks = metadata['interaction_blocks_v1'];
     final choice = AyueChatChoice.tryParse(metadata['choice_prompt']);
-    if (rawBlocks is! List ||
-        rawBlocks.isEmpty ||
-        choice == null ||
-        choice.hubOnly) {
+    if (rawBlocks is! List || rawBlocks.isEmpty || choice?.hubOnly == true) {
       return null;
     }
     final rawMessages = metadata['presentation_messages'];
@@ -3699,6 +3758,7 @@ class _ChatBubble extends StatelessWidget {
     final widgets = <Widget>[];
     final textIndices = <int>[];
     var confirmationCount = 0;
+    var contactSelectionCount = 0;
     for (var position = 0; position < rawBlocks.length; position++) {
       final raw = rawBlocks[position];
       if (raw is! Map) return null;
@@ -3721,18 +3781,31 @@ class _ChatBubble extends StatelessWidget {
           );
           break;
         case 'confirmation':
-          if (position == 0 || block['slot'] != 'primary_write_confirmation') {
+          if (position == 0 ||
+              choice == null ||
+              block['slot'] != 'primary_write_confirmation') {
             return null;
           }
           confirmationCount++;
           widgets.addAll(_buildPresentationExtras(context));
           widgets.add(_buildInlineConfirmation(context, choice));
           break;
+        case 'contact_selection':
+          if (position == 0 || block['selection'] is! Map) return null;
+          contactSelectionCount++;
+          widgets.add(
+            ContactSelectionCard(
+              rawSelection: block['selection'],
+              processingActionId: processingChoiceId,
+              onSelected: onChoiceAction,
+            ),
+          );
+          break;
         default:
           return null;
       }
     }
-    if (confirmationCount != 1 ||
+    if (confirmationCount + contactSelectionCount != 1 ||
         textIndices.length != messages.length ||
         textIndices.asMap().entries.any((entry) => entry.key != entry.value)) {
       return null;

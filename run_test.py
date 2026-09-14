@@ -51,7 +51,9 @@ def main():
                     flutter_cmd,
                     "build",
                     "linux",
-                    "--dart-define=MATCHMAKER_API_URL=http://127.0.0.1:8000",
+                    # Owner JWTs are intentionally sent only to this HTTPS origin.
+                    # A localhost override breaks Pi authentication even after login.
+                    "--dart-define=MATCHMAKER_API_URL=https://service.misproject.us.ci/",
                 ],
                 check=True,
             )
