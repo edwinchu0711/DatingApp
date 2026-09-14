@@ -168,7 +168,7 @@ void main() {
   for (final private in [false, true]) {
     for (final corrected in [false, true]) {
       testWidgets(
-        '${private ? 'private' : 'public'} stream completes ${corrected ? 'corrected' : 'identical'} canonical text in the same bubble and renderer',
+        '${private ? 'private stream stays in one bubble' : 'public stream keeps activity visible until final'} with ${corrected ? 'corrected' : 'identical'} canonical text',
         (tester) async {
           tester.view.physicalSize = const Size(390, 844);
           tester.view.devicePixelRatio = 1;
@@ -261,8 +261,8 @@ void main() {
               });
               await tester.pump(const Duration(milliseconds: 350));
               await _pump(tester);
-              expect(find.text('阿月正在處理'), findsOneWidget);
-              expect(find.text('我先把你的需求看清楚，免得答歪。'), findsOneWidget);
+              expect(find.text('阿月的小腦袋轉轉中'), findsOneWidget);
+              expect(find.text('收到～讓我轉一下小腦袋。'), findsOneWidget);
               expect(
                 find.ancestor(
                   of: find.byKey(const ValueKey<String>('ayue_activity_log')),
@@ -285,7 +285,7 @@ void main() {
                 'outcome': 'ok',
               });
               await _pump(tester);
-              expect(find.text('線索拿到了，我正在把答案拼起來。'), findsOneWidget);
+              expect(find.text('這一步查完啦，我整理一下～'), findsOneWidget);
               final activity = find.byKey(
                 const ValueKey<String>('ayue_activity_log'),
               );
@@ -345,13 +345,37 @@ void main() {
               tester.widget<MarkdownMessageText>(_assistantText()).text,
               private ? '你好，問卷可以' : '你好，聊天可以',
             );
+            expect(
+              find.text('阿月的小腦袋轉轉中'),
+              private ? findsNothing : findsOneWidget,
+            );
+            if (!private) {
+              expect(
+                find.descendant(
+                  of: find.byKey(const ValueKey<String>('ayue_activity_log')),
+                  matching: _assistantText(),
+                ),
+                findsOneWidget,
+              );
+              if (const bool.fromEnvironment('ACTIVITY_GOLDENS')) {
+                await expectLater(
+                  find.byType(MatchChatPage),
+                  matchesGoldenFile(
+                    '../../artifacts/agent-active-answer-v4-${corrected ? 'drift' : 'light'}.png',
+                  ),
+                );
+              }
+            }
 
             await tester.pump(const Duration(milliseconds: 350));
             expect(
               tester.widget<MarkdownMessageText>(_assistantText()).text,
               private ? '你好，問卷可以' : '你好，聊天可以',
             );
-            expect(find.byType(TypingIndicator), findsNothing);
+            expect(
+              find.byType(TypingIndicator),
+              private ? findsNothing : findsOneWidget,
+            );
             client.event({'type': 'token', 'text': '慢慢聊。\n\n**第二段**'});
             await _pump(tester);
             if (!corrected) await _reveal(tester);
@@ -386,9 +410,20 @@ void main() {
               tester.widget<MarkdownMessageText>(_assistantText()).text,
               private ? canonical : canonical.replaceAll('問卷', '聊天'),
             );
-            expect(tester.element(_assistantText()), same(textElement));
-            expect(tester.element(rendererFinder), same(rendererElement));
-            expect(_bubbleKey(tester), bubbleKey);
+            final completedTextElement = tester.element(_assistantText());
+            final completedRendererElement = tester.element(rendererFinder);
+            final completedBubbleKey = _bubbleKey(tester);
+            if (private) {
+              expect(completedTextElement, same(textElement));
+              expect(completedRendererElement, same(rendererElement));
+              expect(completedBubbleKey, bubbleKey);
+            } else {
+              expect(completedTextElement, isNot(same(textElement)));
+              expect(completedRendererElement, isNot(same(rendererElement)));
+              expect(completedBubbleKey, isNot(bubbleKey));
+              expect(find.text('阿月的小腦袋轉轉中'), findsNothing);
+              expect(find.byType(TypingIndicator), findsNothing);
+            }
             expectOldRetained();
             expect(find.text('確認安排'), findsOneWidget);
             expect(find.text('先不套用'), findsOneWidget);
@@ -403,8 +438,11 @@ void main() {
             expect(client.sent.last['choice_id'], 'choice-1');
             expect(client.sent.last['choice_action'], 'confirm');
             expect(find.text('已選擇：確認安排'), findsOneWidget);
-            expect(tester.element(_assistantText()), same(textElement));
-            expect(_bubbleKey(tester), bubbleKey);
+            expect(
+              tester.element(_assistantText()),
+              same(completedTextElement),
+            );
+            expect(_bubbleKey(tester), completedBubbleKey);
             expectOldRetained();
             await tester.pumpWidget(const SizedBox.shrink());
             PushNotificationService.instance.didChangeAppLifecycleState(

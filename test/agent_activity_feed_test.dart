@@ -18,7 +18,7 @@ void main() {
       feed.entries[feed.entries.length - 2].status,
       AgentActivityStatus.completed,
     );
-    expect(feed.entries.last.text, '線索拿到了，我正在把答案拼起來。');
+    expect(feed.entries.last.text, '這一步查完啦，我整理一下～');
   });
 
   test(

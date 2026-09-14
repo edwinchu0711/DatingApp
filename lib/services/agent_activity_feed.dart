@@ -15,7 +15,7 @@ class AgentActivityEntry {
 /// This never asks the model for extra narration. It only turns real runtime
 /// events into a short, user-facing activity feed while the answer is pending.
 class AgentActivityFeed {
-  static const String openingText = '我先把你的需求看清楚，免得答歪。';
+  static const String openingText = '收到～讓我轉一下小腦袋。';
   static const int maxVisibleEntries = 3;
 
   final List<AgentActivityEntry> entries;
@@ -52,7 +52,7 @@ class AgentActivityFeed {
     }
     next.add(
       AgentActivityEntry(
-        text: succeeded ? '線索拿到了，我正在把答案拼起來。' : '這條線索沒接上，我換個方向繼續找。',
+        text: succeeded ? '這一步查完啦，我整理一下～' : '這一步碰壁了，先看看手上的線索。',
         status: AgentActivityStatus.active,
       ),
     );

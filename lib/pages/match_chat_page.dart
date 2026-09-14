@@ -160,7 +160,7 @@ class _MatchChatPageState extends State<MatchChatPage>
   String _recentContext = '';
   int _recentContextRevision = 0;
   int _contextPollGeneration = 0;
-  int? _streamingEntryIndex;
+  String _streamingVisibleText = '';
   late final StreamingTextPacer _streamingTextPacer;
   String? _processingChoiceId;
   Completer<(AyueV3FinalResponse?, String?)>? _voiceChoiceOutcome;
@@ -1066,6 +1066,7 @@ class _MatchChatPageState extends State<MatchChatPage>
       _processingChoiceId = isChoiceAction ? choiceId : null;
       _showProgress = false;
       _activityFeed = AgentActivityFeed.start();
+      _streamingVisibleText = '';
     });
     _progressTimer?.cancel();
     _progressTimer = Timer(const Duration(milliseconds: 250), () {
@@ -1074,7 +1075,6 @@ class _MatchChatPageState extends State<MatchChatPage>
       _scrollToEnd();
     });
     _scrollToEnd();
-    _streamingEntryIndex = null;
     _streamingTextPacer.reset();
 
     try {
@@ -1107,13 +1107,13 @@ class _MatchChatPageState extends State<MatchChatPage>
           _updateProgress(
             event.text?.trim().isNotEmpty == true
                 ? event.text!.trim()
-                : '阿月正在處理…',
+                : '我先抓一下重點，免得聊歪～',
           );
         } else if (event.type == 'tool_started') {
           _updateProgress(
             event.text?.trim().isNotEmpty == true
                 ? event.text!.trim()
-                : '我確認一下…',
+                : '我去找找線索，馬上回來～',
           );
         } else if (event.type == 'tool_finished') {
           _finishProgressTool(succeeded: event.outcome == 'ok');
@@ -1166,14 +1166,7 @@ class _MatchChatPageState extends State<MatchChatPage>
       final replies = response.messages.isNotEmpty
           ? response.messages
           : <String>[response.reply];
-      final streamingIndex = _streamingEntryIndex;
-      final canCompleteInPlace =
-          streamingIndex != null &&
-          streamingIndex < _messages.length &&
-          !_messages[streamingIndex].isMe;
-      // Ordinary streamed prose has one visible bubble already. Keep every
-      // canonical paragraph there instead of splitting/replaying it at EOF.
-      // Structured presentations retain their server-selected bubble layout.
+      final streamedReplyWasVisible = _streamingVisibleText.isNotEmpty;
       final completedReplies = response.interactionBlocksV1.isNotEmpty
           ? <String>[
               replies
@@ -1181,7 +1174,7 @@ class _MatchChatPageState extends State<MatchChatPage>
                   .where((text) => text.isNotEmpty)
                   .join('\n\n'),
             ]
-          : canCompleteInPlace &&
+          : streamedReplyWasVisible &&
                 response.presentationBlocks.isEmpty &&
                 response.placeCards.isEmpty &&
                 response.mediatorCard == null
@@ -1197,41 +1190,27 @@ class _MatchChatPageState extends State<MatchChatPage>
           .where((item) => item.isNotEmpty)
           .join('\n\n');
       setState(() {
-        var firstReplyHandled = false;
         for (var index = 0; index < completedReplies.length; index++) {
           final reply = completedReplies[index].trim();
-          if (reply.isEmpty && !canCompleteInPlace) continue;
+          if (reply.isEmpty) continue;
           final metadata = index == completedReplies.length - 1
               ? presentationMetadata
               : const <String, dynamic>{};
-          if (!firstReplyHandled && canCompleteInPlace) {
-            final previous = _messages[streamingIndex];
-            _messages[streamingIndex] = _ChatEntry(
-              id: previous.id,
-              presentationIdentity: previous.presentationIdentity,
+          _messages.add(
+            _ChatEntry(
               text: _softenAiCopy(reply),
               isMe: false,
               metadata: metadata,
-              timestamp: previous.timestamp,
-            );
-            firstReplyHandled = true;
-          } else {
-            _messages.add(
-              _ChatEntry(
-                text: _softenAiCopy(reply),
-                isMe: false,
-                metadata: metadata,
-              ),
-            );
-          }
+            ),
+          );
         }
+        _streamingVisibleText = '';
       });
       if (voiceReply.isNotEmpty) {
         onReply?.call(voiceReply);
       } else {
         onError?.call('配對阿月這次沒有文字回覆。');
       }
-      _streamingEntryIndex = null;
       _streamingTextPacer.reset();
       final mediatorCard = response.mediatorCard;
       if (mediatorCard != null) {
@@ -1253,20 +1232,17 @@ class _MatchChatPageState extends State<MatchChatPage>
       unawaited(_refreshChoiceStates());
     } catch (e) {
       await _streamingTextPacer.drain();
-      final streamingIndex = _streamingEntryIndex;
-      if (mounted &&
-          _streamingTextPacer.hasVisibleText &&
-          streamingIndex != null &&
-          streamingIndex < _messages.length) {
+      if (mounted && _streamingTextPacer.hasVisibleText) {
         setState(() {
-          _messages[streamingIndex] = _ChatEntry(
-            id: _messages[streamingIndex].id,
-            presentationIdentity:
-                _messages[streamingIndex].presentationIdentity,
-            text: _softenAiCopy('${_streamingTextPacer.visibleText}\n\n（回覆中斷）'),
-            isMe: false,
-            timestamp: _messages[streamingIndex].timestamp,
+          _messages.add(
+            _ChatEntry(
+              text: _softenAiCopy(
+                '${_streamingTextPacer.visibleText}\n\n（回覆中斷）',
+              ),
+              isMe: false,
+            ),
           );
+          _streamingVisibleText = '';
         });
       }
       if (mounted) _showError(e.toString());
@@ -1275,12 +1251,12 @@ class _MatchChatPageState extends State<MatchChatPage>
       unawaited(_refreshChoiceStates());
     } finally {
       _clearProgress();
-      _streamingEntryIndex = null;
       _streamingTextPacer.reset();
       if (mounted) {
         setState(() {
           _isSending = false;
           _processingChoiceId = null;
+          _streamingVisibleText = '';
         });
       }
       // The backend generates the room title from the first message
@@ -1623,29 +1599,13 @@ class _MatchChatPageState extends State<MatchChatPage>
   void _renderStreamingText(String visibleText) {
     if (!mounted || visibleText.isEmpty) return;
     _progressTimer?.cancel();
-    final index = _streamingEntryIndex;
     setState(() {
-      if (index != null && index < _messages.length) {
-        _messages[index] = _ChatEntry(
-          id: _messages[index].id,
-          presentationIdentity: _messages[index].presentationIdentity,
-          text: _softenAiCopy(visibleText),
-          isMe: false,
-          timestamp: _messages[index].timestamp,
-        );
-      } else {
-        _messages.add(
-          _ChatEntry(
-            text: _softenAiCopy(visibleText),
-            isMe: false,
-            presentationIdentity: Object(),
-          ),
-        );
-        _streamingEntryIndex = _messages.length - 1;
+      if (_streamingVisibleText.isEmpty) {
+        _activityFeed = _activityFeed.advance('浮上來了，邊整理邊跟你說～');
       }
-      _showProgress = false;
+      _streamingVisibleText = _softenAiCopy(visibleText);
+      _showProgress = true;
     });
-    _scrollToEnd();
   }
 
   void _clearProgress() {
@@ -3027,7 +2987,10 @@ class _MatchChatPageState extends State<MatchChatPage>
 
                         if (_showProgress) {
                           if (currentIndex == 0) {
-                            return _ThinkingBubble(feed: _activityFeed);
+                            return _ThinkingBubble(
+                              feed: _activityFeed,
+                              streamingText: _streamingVisibleText,
+                            );
                           }
                           currentIndex -= 1;
                         }
@@ -4136,8 +4099,9 @@ class _InfoSurface extends StatelessWidget {
 
 class _ThinkingBubble extends StatefulWidget {
   final AgentActivityFeed feed;
+  final String streamingText;
 
-  const _ThinkingBubble({required this.feed});
+  const _ThinkingBubble({required this.feed, required this.streamingText});
 
   @override
   State<_ThinkingBubble> createState() => _ThinkingBubbleState();
@@ -4166,7 +4130,7 @@ class _ThinkingBubbleState extends State<_ThinkingBubble> {
     final isDrift = DreamyColors.isEtherealDrift(context);
     final ink = DreamyColors.aiBubbleText(context);
     final muted = ink.withValues(alpha: 0.62);
-    final entries = widget.feed.entries;
+    final currentEntry = widget.feed.entries.last;
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Row(
@@ -4217,7 +4181,7 @@ class _ThinkingBubbleState extends State<_ThinkingBubble> {
                     spacing: 7,
                     children: [
                       Text(
-                        '阿月正在處理',
+                        '阿月的小腦袋轉轉中',
                         style: TextStyle(
                           color: ink,
                           fontSize: AppFontSize.small,
@@ -4239,24 +4203,10 @@ class _ThinkingBubbleState extends State<_ThinkingBubble> {
                     ],
                   ),
                   const SizedBox(height: 7),
-                  if (entries.length > 1)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 5),
-                      child: Text(
-                        entries[entries.length - 2].text,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: muted,
-                          fontSize: AppFontSize.small,
-                          height: 1.3,
-                        ),
-                      ),
-                    ),
                   Semantics(
                     liveRegion: true,
                     child: Text(
-                      entries.last.text,
+                      currentEntry.text,
                       style: TextStyle(
                         color: ink,
                         fontSize: AppFontSize.medium,
@@ -4264,14 +4214,18 @@ class _ThinkingBubbleState extends State<_ThinkingBubble> {
                       ),
                     ),
                   ),
-                  if (_elapsedSeconds >= 15) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      '還在等下一段回覆，收到就接著顯示。',
-                      style: TextStyle(
-                        color: muted,
-                        fontSize: AppFontSize.small,
-                        height: 1.3,
+                  if (widget.streamingText.isNotEmpty) ...[
+                    const SizedBox(height: 9),
+                    Container(height: 0.5, color: ink.withValues(alpha: 0.12)),
+                    const SizedBox(height: 9),
+                    Semantics(
+                      label: '回答仍在產生',
+                      child: MarkdownMessageText(
+                        text: widget.streamingText,
+                        assistant: true,
+                        color: ink,
+                        fontSize: AppFontSize.medium,
+                        height: isDrift ? 1.4 : 1.5,
                       ),
                     ),
                   ],
