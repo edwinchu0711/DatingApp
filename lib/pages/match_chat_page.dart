@@ -171,6 +171,8 @@ class _MatchChatPageState extends State<MatchChatPage>
   List<Map<String, dynamic>> _aiRooms = const [];
   bool _isRoomMenuOpen = false;
   bool _isOpeningRoomMenu = false;
+  int _aiRoomListEpoch = 0;
+  int _aiRoomListRequest = 0;
   final Set<String> _handledProposalRooms = {};
   final AiRoomCacheService _roomCache = AiRoomCacheService();
   Future<AyuePublicOnboardingResult?>? _publicAyueOnboardingEnsure;
@@ -183,11 +185,53 @@ class _MatchChatPageState extends State<MatchChatPage>
   bool _isLoadingHistory = false;
   double? _oldestMessageTimestamp;
 
+  Map<String, dynamic> _voiceScreenContent() {
+    final readable = _messages
+        .where((message) => message.text.trim().isNotEmpty)
+        .toList(growable: false);
+    final visible = readable.length <= 20
+        ? readable
+        : readable.sublist(readable.length - 20);
+    return <String, dynamic>{
+      'kind': 'public_ayue_messages',
+      'content_permission': 'public_ayue',
+      'title': _currentRoomTitle,
+      'item_count': readable.length,
+      'truncated': readable.length > visible.length,
+      'items': [
+        for (final message in visible)
+          <String, dynamic>{
+            'role': message.isMe ? 'user' : 'ayue',
+            'text': message.text,
+            if (message.timestamp > 0)
+              'timestamp': DateTime.fromMillisecondsSinceEpoch(
+                (message.timestamp * 1000).round(),
+                isUtc: true,
+              ).toIso8601String(),
+          },
+      ],
+    };
+  }
+
   @override
   AppVoicePageContext get voiceContext => AppVoicePageContext(
     scope: widget.aiRoomId?.trim().isNotEmpty == true
         ? 'ayue_public_named'
         : 'ayue_public',
+    screen: <String, dynamic>{
+      'surface_id': widget.aiRoomId?.trim().isNotEmpty == true
+          ? 'public_ayue_named'
+          : 'public_ayue',
+      'ready': !_isInitializing && !_isSending,
+      'items': const <Map<String, dynamic>>[],
+      'selected_ref': '',
+      'available_actions': const [
+        'match.query',
+        'match.ayue_query',
+        'ayue.public_query',
+      ],
+      'content': _voiceScreenContent(),
+    },
   );
 
   @override
@@ -296,6 +340,7 @@ class _MatchChatPageState extends State<MatchChatPage>
         ? null
         : _messages.first.timestamp;
     _isInitializing = false;
+    AppVoiceScopeRegistry.instance.changed(this);
   }
 
   @override
@@ -502,6 +547,20 @@ class _MatchChatPageState extends State<MatchChatPage>
     return null;
   }
 
+  AyueChatChoice? _pendingChoiceForTypedAction(String text) {
+    final action = _voiceChoiceAction(text);
+    if (action == null) return null;
+    for (final message in _messages.reversed) {
+      if (message.isMe || message.isMediatorCard) continue;
+      final choice = AyueChatChoice.tryParse(message.metadata['choice_prompt']);
+      if (choice == null || choice.hubOnly || choice.state != 'pending') {
+        continue;
+      }
+      if (!choice.isExpired) return choice;
+    }
+    return null;
+  }
+
   String _legacyConversationId(String userId) {
     final ids = <String>[userId, 'ai_assistant']..sort();
     return ids.join('_');
@@ -673,6 +732,7 @@ class _MatchChatPageState extends State<MatchChatPage>
     );
     if (existingIndex < 0) {
       setState(() => _messages.add(incoming));
+      AppVoiceScopeRegistry.instance.changed(this);
       return true;
     }
     final existing = _messages[existingIndex];
@@ -696,6 +756,7 @@ class _MatchChatPageState extends State<MatchChatPage>
         updated.timestamp != existing.timestamp ||
         updated.metadata.toString() != existing.metadata.toString()) {
       setState(() => _messages[existingIndex] = updated);
+      AppVoiceScopeRegistry.instance.changed(this);
     }
     return true;
   }
@@ -826,6 +887,7 @@ class _MatchChatPageState extends State<MatchChatPage>
 
       _isInitializing = false;
     });
+    AppVoiceScopeRegistry.instance.changed(this);
     unawaited(_mergePublicAyueOnboarding(onboarding, userId));
     if (jumpAfterLoad) {
       _jumpToBottom();
@@ -927,6 +989,7 @@ class _MatchChatPageState extends State<MatchChatPage>
       }
     });
     if (!changed) return;
+    AppVoiceScopeRegistry.instance.changed(this);
     if (jumpAfterMerge) {
       _jumpToBottom();
     } else {
@@ -997,6 +1060,7 @@ class _MatchChatPageState extends State<MatchChatPage>
           : int.tryParse(json['assessment_revision']?.toString() ?? '');
       _isInitializing = false;
     });
+    AppVoiceScopeRegistry.instance.changed(this);
     if (onboarding != null) {
       unawaited(_mergePublicAyueOnboarding(onboarding, userId));
     }
@@ -1015,9 +1079,15 @@ class _MatchChatPageState extends State<MatchChatPage>
   Future<void> _loadAiRooms() async {
     final userId = _userId;
     if (userId == null) return;
+    final epoch = _aiRoomListEpoch;
+    final request = ++_aiRoomListRequest;
     try {
       final rooms = await _ayueV3Service.listAiRooms(userId);
-      if (!mounted) return;
+      if (!mounted ||
+          epoch != _aiRoomListEpoch ||
+          request != _aiRoomListRequest) {
+        return;
+      }
       setState(() => _aiRooms = rooms);
       unawaited(_roomCache.save(userId, rooms));
     } catch (_) {
@@ -1041,15 +1111,27 @@ class _MatchChatPageState extends State<MatchChatPage>
     }
     final userId = _userId;
     final text = (overrideText ?? _messageController.text).trim();
+    var effectiveChoiceId = choiceId;
+    var effectiveChoiceAction = choiceAction;
+    if (effectiveChoiceId?.isNotEmpty != true &&
+        effectiveChoiceAction?.isNotEmpty != true &&
+        overrideText == null) {
+      final typedChoice = _pendingChoiceForTypedAction(text);
+      if (typedChoice != null) {
+        effectiveChoiceId = typedChoice.id;
+        effectiveChoiceAction = _voiceChoiceAction(text);
+      }
+    }
     final isChoiceAction =
-        choiceId?.isNotEmpty == true && choiceAction?.isNotEmpty == true;
+        effectiveChoiceId?.isNotEmpty == true &&
+        effectiveChoiceAction?.isNotEmpty == true;
     if (userId == null || (!isChoiceAction && text.isEmpty) || _isSending) {
       _completeVoiceChoice(null, '配對阿月正忙碌或問題是空的。');
       onError?.call('配對阿月正忙碌或問題是空的。');
       return;
     }
 
-    if (!isChoiceAction && overrideText == null) _messageController.clear();
+    if (overrideText == null) _messageController.clear();
     final mentionedOtherIds = _selectedMentionIds.take(3).toList();
     final displayText = composeMentionedMessageText(
       text: text,
@@ -1063,7 +1145,7 @@ class _MatchChatPageState extends State<MatchChatPage>
         _selectedMentionIds.clear();
       }
       _isSending = true;
-      _processingChoiceId = isChoiceAction ? choiceId : null;
+      _processingChoiceId = isChoiceAction ? effectiveChoiceId : null;
       _showProgress = false;
       _activityFeed = AgentActivityFeed.start();
       _streamingVisibleText = '';
@@ -1087,12 +1169,12 @@ class _MatchChatPageState extends State<MatchChatPage>
       AyueV3FinalResponse? response;
       await for (final event in _ayueV3Service.streamPublicMessage(
         userId: userId,
-        message: text,
+        message: isChoiceAction ? '' : text,
         mentionedOtherIds: mentionedOtherIds,
         assessmentAction: assessmentAction,
         aiRoomId: widget.aiRoomId,
-        choiceId: choiceId,
-        choiceAction: choiceAction,
+        choiceId: effectiveChoiceId,
+        choiceAction: effectiveChoiceAction,
         focusedMatchId: widget.focusedMatchId,
         focusedMatchNamespace: widget.focusedMatchNamespace,
         focusedMatchRevision: widget.focusedMatchRevision,
@@ -1206,6 +1288,7 @@ class _MatchChatPageState extends State<MatchChatPage>
         }
         _streamingVisibleText = '';
       });
+      AppVoiceScopeRegistry.instance.changed(this);
       if (voiceReply.isNotEmpty) {
         onReply?.call(voiceReply);
       } else {
@@ -1227,6 +1310,7 @@ class _MatchChatPageState extends State<MatchChatPage>
             ),
           );
         });
+        AppVoiceScopeRegistry.instance.changed(this);
         _scrollToEnd();
       }
       unawaited(_refreshChoiceStates());
@@ -1353,6 +1437,7 @@ class _MatchChatPageState extends State<MatchChatPage>
         );
       }
     });
+    AppVoiceScopeRegistry.instance.changed(this);
   }
 
   Future<void> _refreshChoiceStates() async {
@@ -1444,6 +1529,7 @@ class _MatchChatPageState extends State<MatchChatPage>
           );
         }
       });
+      AppVoiceScopeRegistry.instance.changed(this);
     } catch (_) {
       // Reconciliation is best-effort; the next history load retries it.
     }
@@ -2286,10 +2372,11 @@ class _MatchChatPageState extends State<MatchChatPage>
     final userId = _userId;
     if (userId == null || _isOpeningRoomMenu) return;
     _isOpeningRoomMenu = true;
+    final epoch = _aiRoomListEpoch;
     // Render instantly from the cached room list, then refresh in the
     // background so the sheet never waits on the network.
     _roomCache.load(userId).then((cached) {
-      if (!mounted) return;
+      if (!mounted || epoch != _aiRoomListEpoch) return;
       if (cached != null) {
         setState(() {
           _aiRooms = cached.map((room) => room.toApiJson()).toList();
@@ -2654,6 +2741,14 @@ class _MatchChatPageState extends State<MatchChatPage>
     if (confirmed != true) return;
     try {
       await _ayueV3Service.deleteAiRoom(roomId: roomId, userId: userId);
+      _aiRoomListEpoch++;
+      final remainingRooms = _aiRooms
+          .where((item) => item['room_id']?.toString() != roomId)
+          .toList(growable: false);
+      if (mounted) setState(() => _aiRooms = remainingRooms);
+      // Invalidate the local source before any refresh can return an older
+      // server response. This also makes the next menu open immediate.
+      await _roomCache.save(userId, remainingRooms);
       if (roomId == widget.aiRoomId) {
         await forgetRoomCache();
       } else {
@@ -2665,8 +2760,11 @@ class _MatchChatPageState extends State<MatchChatPage>
       }
       await _loadAiRooms();
       // If the deleted room was the active one, fall back to the legacy room.
-      if (roomId == widget.aiRoomId && mounted) {
-        _replaceWithRoom(null);
+      if (mounted) {
+        if (_isRoomMenuOpen) Navigator.of(context).pop();
+        if (roomId == widget.aiRoomId) {
+          _replaceWithRoom(null);
+        }
       }
     } catch (e) {
       _showError('無法刪除：$e');
@@ -2790,6 +2888,7 @@ class _MatchChatPageState extends State<MatchChatPage>
     // available response once instead of simulating another generation pass.
     if (!mounted || text.isEmpty) return;
     setState(() => _messages.add(_ChatEntry(text: text, isMe: false)));
+    AppVoiceScopeRegistry.instance.changed(this);
     _scrollToEnd();
   }
 

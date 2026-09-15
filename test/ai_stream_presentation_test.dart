@@ -631,7 +631,16 @@ void main() {
 
         client.event({
           'type': 'final',
-          'response': {'reply': '你們之前聊過籃球，可以從最近看的比賽繼續。'},
+          'response': {
+            'reply': '你們之前聊過籃球，可以從最近看的比賽繼續。',
+            'choice_prompt': {
+              'id': 'choice-1',
+              'state': 'pending',
+              'expires_at': 0,
+              'confirm_label': '確認安排',
+              'cancel_label': '先不安排',
+            },
+          },
         });
         await tester.runAsync(() async {
           await Future<void>.delayed(Duration.zero);
@@ -640,6 +649,25 @@ void main() {
         expect(spokenReply, '你們之前聊過籃球，可以從最近看的比賽繼續。');
         expect(spokenError, isNull);
         expect(canonicalResponse?.reply, spokenReply);
+
+        // Typing the confirmation must use the same choice endpoint as
+        // tapping the card. It must not be saved as a new private question,
+        // which would auto-cancel the pending choice and create a duplicate.
+        final input = find.byType(TextField);
+        expect(input, findsOneWidget);
+        await tester.enterText(input, '確認');
+        await tester.tap(find.byIcon(Icons.send_rounded));
+        await tester.runAsync(() async {
+          for (var index = 0; index < 30 && client.sent.length < 2; index++) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+        });
+        await _pump(tester);
+        expect(client.sent, hasLength(2));
+        expect(client.sent[1]['message'], '');
+        expect(client.sent[1]['choice_id'], 'choice-1');
+        expect(client.sent[1]['choice_action'], 'confirm');
+        expect(find.text('已選擇：確認安排'), findsOneWidget);
 
         final scope = AppVoiceScopeRegistry.instance.current!;
         late AppVoiceActionResult followUp;
@@ -658,7 +686,7 @@ void main() {
         });
         await _pump(tester);
         expect(followUp.success, isTrue, reason: followUp.message);
-        expect(client.sent, hasLength(2));
+        expect(client.sent, hasLength(3));
         expect(client.sent.last['message'], '那旅行呢？');
         expect(
           find.byWidgetPredicate(

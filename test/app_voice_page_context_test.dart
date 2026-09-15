@@ -6,6 +6,7 @@ import 'package:dating_app/pages/ayue_calendar_page.dart';
 import 'package:dating_app/pages/chat_room_page.dart';
 import 'package:dating_app/pages/match_hub_page.dart';
 import 'package:dating_app/services/app_session.dart';
+import 'package:dating_app/services/app_voice/app_voice_models.dart';
 import 'package:dating_app/services/app_voice/app_voice_scope.dart';
 import 'package:dating_app/services/ayue_v3_api_service.dart';
 import 'package:dating_app/services/cache/app_cache.dart';
@@ -250,4 +251,46 @@ void main() {
       }, () => MockClient((_) async => jsonResponse({})));
     },
   );
+
+  test('screen content is allowlisted and independently redacted', () {
+    const content = <String, dynamic>{
+      'kind': 'chat_messages',
+      'content_permission': 'chat_content',
+      'title': '小安',
+      'item_count': 1,
+      'items': [
+        {
+          'role': 'contact',
+          'text': '這段內容可以給阿月讀取',
+          'message_id': 'secret-id',
+          'prompt': 'secret-prompt',
+        },
+      ],
+    };
+    final redacted = AppVoicePageContext(
+      permissions: const <String, bool>{
+        'screen_read': true,
+        'chat_content': false,
+      },
+      screen: const <String, dynamic>{'content': content},
+    ).toJson();
+    expect(redacted['screen']['content'], <String, dynamic>{
+      'kind': 'chat_messages',
+      'content_permission': 'chat_content',
+      'redacted': true,
+      'item_count': 1,
+    });
+    expect(jsonEncode(redacted), isNot(contains('secret')));
+
+    final allowed = AppVoicePageContext(
+      permissions: const <String, bool>{
+        'screen_read': true,
+        'chat_content': true,
+      },
+      screen: const <String, dynamic>{'content': content},
+    ).toJson();
+    expect(allowed['screen']['content']['items'], <Map<String, dynamic>>[
+      {'role': 'contact', 'text': '這段內容可以給阿月讀取'},
+    ]);
+  });
 }

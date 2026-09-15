@@ -8,7 +8,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_session.dart';
 import '../auth_service.dart';
+import '../ayue_v3_api_service.dart';
 import 'app_voice_action_executor.dart';
+import 'app_voice_capabilities.dart';
 import 'app_voice_client.dart';
 import 'app_voice_draft_store.dart';
 import 'app_voice_models.dart';
@@ -70,6 +72,24 @@ bool isAppVoiceCloseCommand(String value) {
     'bequiet',
   }.contains(compact);
 }
+
+// These actions still use the normal, quality-preserving executor and
+// confirmation path. They are listed here only so the overlay can acknowledge
+// a network-backed operation immediately instead of appearing frozen while
+// the canonical API or navigation is resolving.
+const Set<String> _latencySensitiveVoiceIntents = <String>{
+  'calendar.query',
+  'calendar.create',
+  'calendar.update',
+  'calendar.cancel',
+  'chat.open',
+  'contacts.query',
+  'date.query',
+  'date.respond',
+  'date.update',
+  'date.confirm',
+  'match.query',
+};
 
 String canonicalizeAppVoiceConfirmation(String value, String? expected) {
   final spoken = value.trim();
@@ -218,6 +238,8 @@ bool isAppVoiceWakePhrase(String value) {
 }
 
 class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
+  static const String _matchTaskRef = 'voice-match-search';
+
   static Future<String> _loadProfileName(String userId) async =>
       (await AuthService().getUserProfile(userId)).data['name']?.toString() ??
       '';
@@ -238,8 +260,33 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   String transcript = '';
   bool expanded = false;
   final List<AppVoiceConversationEntry> _conversation = [];
+  final List<String> _localAssistantPromptIds = <String>[];
   List<AppVoiceConversationEntry> get conversation =>
       List.unmodifiable(_conversation);
+  final Map<String, AppVoiceTask> _tasks = <String, AppVoiceTask>{};
+  String _matchTaskFingerprint = '';
+  List<AppVoiceTask> get tasks {
+    final values = _tasks.values.toList()
+      ..sort((left, right) {
+        if (left.active != right.active) return left.active ? -1 : 1;
+        return right.updatedAt.compareTo(left.updatedAt);
+      });
+    return List<AppVoiceTask>.unmodifiable(values);
+  }
+
+  int get activeTaskCount => _tasks.values.where((task) => task.active).length;
+  int get attentionTaskCount => _tasks.values
+      .where(
+        (task) =>
+            task.status == 'waiting_confirmation' ||
+            task.status == 'waiting_input',
+      )
+      .length;
+  int get runningTaskCount => activeTaskCount - attentionTaskCount;
+  bool get hasWaitingTaskConfirmation =>
+      _tasks.values.any((task) => task.waitingConfirmation);
+  AppVoiceGuide? guide;
+  AppVoicePermissionRepair? permissionRepair;
   String assistantReply = '';
   String? _userTranscriptId;
   int _userTranscriptSequence = 0;
@@ -261,6 +308,288 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     if (!isUser) assistantReply = item.text;
   }
 
+  String _compactAssistantPrompt(String value) =>
+      value.toLowerCase().replaceAll(RegExp(r'[\s，,。.!！?？、「」「」『』]'), '');
+
+  void _recordLocalAssistantPrompt(String id, String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    final compact = _compactAssistantPrompt(trimmed);
+    final alreadyVisible = _conversation.any(
+      (entry) =>
+          !entry.isUser && _compactAssistantPrompt(entry.text) == compact,
+    );
+    if (alreadyVisible) {
+      assistantReply = trimmed;
+      return;
+    }
+    _localAssistantPromptIds.remove(id);
+    _localAssistantPromptIds.add(id);
+    _recordConversation(id, false, trimmed);
+  }
+
+  String? _matchingLocalAssistantPrompt(String text) {
+    final incoming = _compactAssistantPrompt(text);
+    if (incoming.isEmpty) return null;
+    for (final id in _localAssistantPromptIds.reversed.toList()) {
+      final index = _conversation.indexWhere((entry) => entry.id == id);
+      if (index < 0) {
+        _localAssistantPromptIds.remove(id);
+        continue;
+      }
+      final existing = _compactAssistantPrompt(_conversation[index].text);
+      final sameWorkingPrompt =
+          existing.contains('稍等') && incoming.contains('稍等');
+      final sameConfirmationPrompt =
+          existing.contains('繼續') && incoming.contains('確認');
+      if (existing == incoming ||
+          existing.contains(incoming) ||
+          incoming.contains(existing) ||
+          sameWorkingPrompt ||
+          sameConfirmationPrompt) {
+        return id;
+      }
+    }
+    return null;
+  }
+
+  void _recordAssistantReply(String id, String text) {
+    final localId = _matchingLocalAssistantPrompt(text);
+    if (localId == null) {
+      _recordConversation(id, false, text);
+      return;
+    }
+    final index = _conversation.indexWhere((entry) => entry.id == localId);
+    if (index < 0) {
+      _recordConversation(id, false, text);
+    } else {
+      _conversation[index] = AppVoiceConversationEntry(
+        id: id,
+        isUser: false,
+        text: text.trim(),
+      );
+      assistantReply = text.trim();
+    }
+    _localAssistantPromptIds.remove(localId);
+  }
+
+  void _replaceTasks(dynamic rawTasks) {
+    // The server snapshot uses `all` so a reconnect can recover active work.
+    // A new voice session must not resurrect the previous session's finished
+    // cards. Keep terminal rows only when this coordinator already observed
+    // them during the current session; task_update events are still accepted
+    // separately because they represent a live transition.
+    final next = <String, AppVoiceTask>{..._tasks};
+    for (final raw in rawTasks as List? ?? const <dynamic>[]) {
+      if (raw is! Map) continue;
+      final task = AppVoiceTask.fromJson(Map<String, dynamic>.from(raw));
+      if (task.taskRef.isEmpty) continue;
+      final existing = _tasks[task.taskRef];
+      if (!task.active && existing == null) continue;
+      next[task.taskRef] = existing != null && existing.revision > task.revision
+          ? existing
+          : task;
+    }
+    _tasks
+      ..clear()
+      ..addAll(next);
+  }
+
+  void _upsertTask(dynamic rawTask) {
+    if (rawTask is! Map) return;
+    final task = AppVoiceTask.fromJson(Map<String, dynamic>.from(rawTask));
+    if (task.taskRef.isEmpty) return;
+    final existing = _tasks[task.taskRef];
+    if (existing == null || task.revision > existing.revision) {
+      _tasks[task.taskRef] = task;
+    }
+  }
+
+  void _upsertLocalMatchTask(AyueMatchStatus status) {
+    final search = status.search;
+    final rawStatus = search.status.toLowerCase();
+    if (rawStatus == 'idle' && !_tasks.containsKey(_matchTaskRef)) return;
+    final taskStatus = switch (rawStatus) {
+      'queued' => 'queued',
+      'running' || 'searching' => 'running',
+      'completed' || 'complete' || 'no_candidates' || 'empty' => 'completed',
+      'cancelled' || 'canceled' => 'cancelled',
+      'failed' || 'error' => 'failed',
+      _ => 'running',
+    };
+    final previous = _tasks[_matchTaskRef];
+    // `hub_cards` also contains waiting/terminal history. Only the canonical
+    // pending count is safe to present as an actionable invitation count.
+    final pending = status.pendingActionCount;
+    final stage = search.step.isEmpty ? rawStatus : search.step;
+    final progress = taskStatus == 'completed'
+        ? 100
+        : taskStatus == 'failed' || taskStatus == 'cancelled'
+        ? null
+        : search.progress.clamp(0, 100);
+    final fingerprint =
+        '$taskStatus|$stage|$progress|$pending|${status.hubCards.map((card) => card['match_id'] ?? card['id'] ?? '').join(',')}';
+    if (fingerprint == _matchTaskFingerprint) return;
+    _matchTaskFingerprint = fingerprint;
+    final resultSummary = taskStatus == 'completed'
+        ? pending > 0
+              ? '配對完成，有 $pending 則牽線邀請等待查看。'
+              : '這一輪配對已完成。'
+        : taskStatus == 'failed'
+        ? '這一輪配對沒有完成，請稍後再試。'
+        : taskStatus == 'cancelled'
+        ? '配對搜尋已取消。'
+        : '';
+    final task = AppVoiceTask(
+      taskRef: _matchTaskRef,
+      batchRef: _matchTaskRef,
+      title: '配對建議或搜尋',
+      capabilityId: 'match.query',
+      status: taskStatus,
+      stage: stage,
+      progressPercent: progress,
+      revision: (previous?.revision ?? 0) + 1,
+      cancellable: taskStatus == 'queued' || taskStatus == 'running',
+      resultSummary: resultSummary,
+      updatedAt: DateTime.now().millisecondsSinceEpoch / 1000,
+    );
+    final wasActive = previous?.active == true;
+    _tasks[_matchTaskRef] = task;
+    if (wasActive && !task.active) {
+      final notice = pending > 0
+          ? '配對完成了，阿月牽線有 $pending 則邀請等你確認。'
+          : taskStatus == 'failed'
+          ? '這一輪配對沒有完成，請稍後再試。'
+          : '這一輪配對已完成，目前沒有新的邀請。';
+      _recordConversation('match-update-${task.revision}', false, notice);
+      message = notice;
+    }
+    notifyListeners();
+  }
+
+  void cancelTask(AppVoiceTask task) {
+    if (task.taskRef == _matchTaskRef) {
+      final executor = _executor ??= AppVoiceActionExecutor(
+        navigatorKey,
+        onMatchStatusChanged: _upsertLocalMatchTask,
+      );
+      unawaited(executor.cancelMatchSearchForVoice());
+      return;
+    }
+    if (!task.cancellable || !client.supportsTasks) return;
+    client.sendTaskCancel(task.taskRef, expectedRevision: task.revision);
+  }
+
+  void retryTask(AppVoiceTask task) {
+    if (!task.retryable || !client.supportsTasks) return;
+    client.sendTaskInteraction(
+      'retry',
+      task.taskRef,
+      expectedRevision: task.revision,
+    );
+  }
+
+  void dismissTask(AppVoiceTask task) {
+    if (!client.supportsTasks) return;
+    client.sendTaskInteraction(
+      'dismiss',
+      task.taskRef,
+      expectedRevision: task.revision,
+    );
+  }
+
+  void undoTask(AppVoiceTask task) {
+    if (!task.undoable || !client.supportsTasks) return;
+    client.sendTaskInteraction(
+      'undo',
+      task.taskRef,
+      expectedRevision: task.revision,
+    );
+  }
+
+  void submitTaskInput(AppVoiceTask task, Map<String, dynamic> values) {
+    if (values.isEmpty || !client.supportsTasks) return;
+    client.sendTaskInteraction(
+      'input',
+      task.taskRef,
+      expectedRevision: task.revision,
+      values: values,
+    );
+  }
+
+  void previousGuideStep() {
+    final current = guide;
+    if (current == null || current.steps.isEmpty) return;
+    guide = current.previous;
+    notifyListeners();
+  }
+
+  void nextGuideStep() {
+    final current = guide;
+    if (current == null || current.steps.isEmpty) return;
+    guide = current.next;
+    notifyListeners();
+  }
+
+  void dismissGuide() {
+    guide = null;
+    notifyListeners();
+  }
+
+  void dismissPermissionRepair() {
+    permissionRepair = null;
+    notifyListeners();
+  }
+
+  Future<void> openPermissionSettings() async {
+    if (_disposed) return;
+    final executor = _executor ??= AppVoiceActionExecutor(
+      navigatorKey,
+      onMatchStatusChanged: _upsertLocalMatchTask,
+    );
+    final result = await executor.openVoicePermissionSettingsFromUserGesture();
+    if (_disposed) return;
+    message = result.message;
+    if (result.success) permissionRepair = null;
+    notifyListeners();
+  }
+
+  Future<void> openGuideDestination(String destination) async {
+    const allowed = <String>{
+      'chat',
+      'matching',
+      'profile',
+      'settings',
+      'profile_edit',
+      'voice_settings',
+      'calendar',
+      'matching_ayue',
+      'match_hub',
+      'memory',
+      'create_post',
+    };
+    if (!allowed.contains(destination) || _disposed) return;
+    final page = AppVoiceScopeRegistry.instance.context;
+    final executor = _executor ??= AppVoiceActionExecutor(
+      navigatorKey,
+      onMatchStatusChanged: _upsertLocalMatchTask,
+    );
+    final result = await executor.execute(
+      AppVoiceAction(
+        actionId: 'guide-${DateTime.now().microsecondsSinceEpoch}',
+        intent: 'app.navigate',
+        arguments: <String, dynamic>{'destination': destination},
+        scope: page.scope,
+        baseRevision: page.revision,
+        confirmed: true,
+      ),
+    );
+    if (_disposed) return;
+    message = result.message;
+    if (result.success && guide != null) guide = guide!.next;
+    notifyListeners();
+  }
+
   Timer? _fallbackStopTimer;
   Timer? _audioResponseTimeoutTimer;
   Timer? _resumeListeningTimer;
@@ -274,6 +603,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   String? _pendingResponseId;
   String? _pendingConfirmationPhrase;
   String? _pendingConfirmationId;
+  String? _confirmationResponseSentId;
   String? _lastScopeIdentity;
   String _pendingAssistantText = '';
   Future<void> _liveAudioQueue = Future<void>.value();
@@ -309,6 +639,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
        speech = speech ?? AppVoiceSpeech(),
        preferences = preferences ?? AppVoicePreferences.instance,
        _executor = executor {
+    _executor?.onMatchStatusChanged = _upsertLocalMatchTask;
     _lastScopeIdentity = _scopeIdentity(AppVoiceScopeRegistry.instance.context);
     _events = this.client.events.listen(_handleEvent);
     AppVoiceScopeRegistry.instance.addListener(_scopeChanged);
@@ -344,6 +675,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     if (identity != _lastScopeIdentity) {
       _pendingConfirmationPhrase = null;
       _pendingConfirmationId = null;
+      _confirmationResponseSentId = null;
     }
     _lastScopeIdentity = identity;
     client.updateContext(context);
@@ -351,6 +683,12 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
 
   String _scopeIdentity(AppVoicePageContext context) =>
       '${context.scope}:${context.revision}:${context.screen['surface_id'] ?? ''}';
+
+  String _waitingAcknowledgement() => switch (preferences.responseLanguage) {
+    'en-US' => 'Let me check. One moment.',
+    'zh-CN' => '我查一下，请稍等。',
+    _ => '我找一下，稍等一下。',
+  };
 
   void _visibleChoiceChanged() {
     if (_disposed || !client.connected) return;
@@ -393,6 +731,10 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
 
   void _voicePreferencesChanged() {
     if (_disposed) return;
+    final repair = permissionRepair;
+    if (repair != null && repair.permissions.every(preferences.allows)) {
+      permissionRepair = null;
+    }
     if (!preferences.assistantEnabled) {
       unawaited(stopAndCollapse());
       return;
@@ -812,6 +1154,8 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     if (_pendingConfirmationId == null &&
         visibleAction != null &&
         AppVoiceVisibleChoiceRegistry.instance.hasActionableChoice) {
+      _submittedForTurn = true;
+      _fallbackStopTimer?.cancel();
       transcript = value.trim();
       await speech.stopListening();
       await _activateVisibleChoice(visibleAction);
@@ -833,18 +1177,35 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
       transcript,
       _pendingConfirmationPhrase,
     );
-    final confirmationId = _pendingConfirmationId;
-    if (client.supportsStructuredConfirmation &&
-        confirmationId != null &&
-        _pendingConfirmationPhrase != null &&
-        canonical == _pendingConfirmationPhrase) {
-      client.sendConfirmationResponse(
-        confirmationId: confirmationId,
-        spokenPhrase: canonical,
-      );
-      return;
-    }
+    if (_sendStructuredConfirmation(canonical)) return;
     client.sendUtterance(canonical);
+  }
+
+  bool _sendStructuredConfirmation(String spoken) {
+    final confirmationId = _pendingConfirmationId;
+    final phrase = _pendingConfirmationPhrase;
+    if (!client.supportsStructuredConfirmation ||
+        confirmationId == null ||
+        phrase == null) {
+      return false;
+    }
+    if (_confirmationResponseSentId == confirmationId) return true;
+    final canonical = canonicalizeAppVoiceConfirmation(spoken, phrase);
+    if (canonical != phrase) return false;
+    _confirmationResponseSentId = confirmationId;
+    phase = AppVoicePhase.processing;
+    message = '確認已收到，正在執行…';
+    assistantReply = '';
+    _recordLocalAssistantPrompt(
+      'confirmation-accepted-$confirmationId',
+      message,
+    );
+    client.sendConfirmationResponse(
+      confirmationId: confirmationId,
+      spokenPhrase: canonical,
+    );
+    notifyListeners();
+    return true;
   }
 
   Future<void> _handleOnDeviceError(String error) async {
@@ -1042,7 +1403,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         _pendingResponseId = responseId;
         _pendingAssistantText = event.text;
         _userTranscriptId = null;
-        _recordConversation(responseId, false, event.text);
+        _recordAssistantReply(responseId, event.text);
         _bargeInActive = false;
         _bargeInInterrupted = false;
         _closeAfterResponse = event.data['code'] == 'voice_mode_closed';
@@ -1053,6 +1414,8 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
           'voice_mode_closed',
         }.contains(event.data['code'])) {
           _pendingConfirmationPhrase = null;
+          _pendingConfirmationId = null;
+          _confirmationResponseSentId = null;
         }
         if (_closeAfterResponse) _voiceModeActive = false;
         message = event.text.isEmpty ? '阿月正在回答…' : event.text;
@@ -1130,6 +1493,37 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         if (responseId != null && responseId == _pendingResponseId) {
           unawaited(_finishResponse(responseId, audioUnavailable: true));
         }
+      case 'task_snapshot':
+        _replaceTasks(event.data['tasks']);
+        final taskError = event.data['error_code']?.toString() ?? '';
+        if (taskError.isNotEmpty) {
+          message = switch (taskError) {
+            'voice_task_revision_stale' => '任務已更新，請以最新狀態再操作',
+            'voice_task_not_retryable' => '這項任務不能安全重試',
+            'voice_task_not_undoable' => '復原時間已過，或這項操作不支援復原',
+            'voice_task_input_validation_failed' => '修改的內容無法通過驗證',
+            _ => '任務操作沒有完成，請再試一次',
+          };
+        }
+        notifyListeners();
+      case 'task_update':
+        _upsertTask(event.data['task']);
+        notifyListeners();
+      case 'guide_update':
+        final raw = event.data['guide'];
+        if (raw is Map) {
+          final next = AppVoiceGuide.fromJson(Map<String, dynamic>.from(raw));
+          guide = next.steps.isEmpty ? null : next;
+          notifyListeners();
+        }
+      case 'permission_repair':
+        final raw = event.data['repair'];
+        if (raw is Map) {
+          permissionRepair = AppVoicePermissionRepair.fromJson(
+            Map<String, dynamic>.from(raw),
+          );
+          notifyListeners();
+        }
       case 'action_proposal':
         final action = AppVoiceAction.fromJson(event.data);
         if (_shouldSuppressChoiceAction(action)) {
@@ -1141,15 +1535,48 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         }
         _pendingConfirmationPhrase = null;
         _pendingConfirmationId = null;
+        _confirmationResponseSentId = null;
         unawaited(_execute(action));
       case 'confirmation_required':
+        final nextConfirmationId = event.data['confirmation_id']?.toString();
+        if (nextConfirmationId != _pendingConfirmationId) {
+          _confirmationResponseSentId = null;
+        }
         _pendingConfirmationPhrase = event.data['phrase']?.toString();
-        _pendingConfirmationId = event.data['confirmation_id']?.toString();
+        _pendingConfirmationId = nextConfirmationId;
+        final spokenPrompt = event.data['spoken_prompt']?.toString().trim();
+        final phrase = _pendingConfirmationPhrase?.trim() ?? '';
+        final prompt = spokenPrompt != null && spokenPrompt.isNotEmpty
+            ? spokenPrompt
+            : phrase.isEmpty
+            ? '如果要繼續，請說「確認」。'
+            : '如果要繼續，請說「$phrase」。';
+        message = prompt;
+        assistantReply = '';
+        if (nextConfirmationId != null && nextConfirmationId.isNotEmpty) {
+          _recordLocalAssistantPrompt(
+            'confirmation-$nextConfirmationId',
+            prompt,
+          );
+        }
         if (!_duplexMode && phase != AppVoicePhase.speaking) {
           phase = AppVoicePhase.idle;
-          notifyListeners();
           _scheduleListeningResume();
         }
+        // confirmation_required is a complete, authoritative UI message.
+        // Duplex sessions can receive it while the previous audio turn is
+        // still marked as speaking, so it must not wait for another audio
+        // event before the user can see the full confirmation instruction.
+        notifyListeners();
+      case 'confirmation_expired':
+        final confirmationId = event.data['confirmation_id']?.toString() ?? '';
+        if (confirmationId.isEmpty ||
+            confirmationId == _pendingConfirmationId) {
+          _pendingConfirmationPhrase = null;
+          _pendingConfirmationId = null;
+          _confirmationResponseSentId = null;
+        }
+        notifyListeners();
       case 'assistant_transcript':
         final responseId = event.data['response_id']?.toString() ?? '';
         if (responseId == _pendingResponseId && event.text.trim().isNotEmpty) {
@@ -1170,9 +1597,16 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
             unawaited(stopAndCollapse());
             return;
           }
+          if (event.data['final'] == true &&
+              _sendStructuredConfirmation(transcript)) {
+            return;
+          }
           final visibleAction = event.data['final'] == true
               ? appVoiceVisibleChoiceAction(transcript)
               : null;
+          if (_visibleChoiceActivationInFlight && visibleAction != null) {
+            return;
+          }
           if (_pendingConfirmationId == null &&
               visibleAction != null &&
               AppVoiceVisibleChoiceRegistry.instance.hasActionableChoice) {
@@ -1218,6 +1652,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
       case 'error':
         _pendingConfirmationPhrase = null;
         _pendingConfirmationId = null;
+        _confirmationResponseSentId = null;
         _resumeListeningTimer?.cancel();
         _audioResponseTimeoutTimer?.cancel();
         final code = event.data['code']?.toString() ?? '';
@@ -1238,6 +1673,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
       case 'closed':
         _pendingConfirmationPhrase = null;
         _pendingConfirmationId = null;
+        _confirmationResponseSentId = null;
         _resumeListeningTimer?.cancel();
         if (!_manualStop && _voiceModeActive && expanded) {
           phase = AppVoicePhase.connecting;
@@ -1256,9 +1692,27 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     phase = AppVoicePhase.processing;
+    final executionKind = appVoiceActionExecutionKinds[action.intent] ?? '';
+    if (executionKind.startsWith('background') ||
+        _latencySensitiveVoiceIntents.contains(action.intent)) {
+      message = _waitingAcknowledgement();
+      assistantReply = '';
+      _recordLocalAssistantPrompt('working-${action.actionId}', message);
+    }
     notifyListeners();
-    final executor = _executor ??= AppVoiceActionExecutor(navigatorKey);
-    final result = await executor.execute(action);
+    final executor = _executor ??= AppVoiceActionExecutor(
+      navigatorKey,
+      onMatchStatusChanged: _upsertLocalMatchTask,
+    );
+    late final AppVoiceActionResult result;
+    try {
+      result = await executor.execute(action);
+    } catch (_) {
+      result = const AppVoiceActionResult.failure(
+        '操作沒有完成，請稍後再試。',
+        errorCode: 'operation_failed',
+      );
+    }
     client.sendActionResult(action.actionId, result);
   }
 
@@ -1297,6 +1751,10 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     final result = await AppVoiceVisibleChoiceRegistry.instance.activate(
       action,
     );
+    // A visible MatchHub decision is committed by the page callback. Do not
+    // leave the executor's older delegated decision armed for the next
+    // utterance, otherwise a later generic "確認" can replay the same card.
+    _executor?.clearPendingMatchHubDecision();
     _visibleChoiceActivationInFlight = false;
     _suppressChoiceActionsUntil = DateTime.now().add(
       const Duration(seconds: 3),
@@ -1430,6 +1888,11 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     _profileDisplayName = '';
     _profileOwnerId = null;
     _conversation.clear();
+    _localAssistantPromptIds.clear();
+    _tasks.clear();
+    _matchTaskFingerprint = '';
+    guide = null;
+    permissionRepair = null;
     assistantReply = '';
     _userTranscriptId = null;
     _manualStop = true;
@@ -1439,6 +1902,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     _pendingResponseId = null;
     _pendingConfirmationPhrase = null;
     _pendingConfirmationId = null;
+    _confirmationResponseSentId = null;
     _pendingAssistantText = '';
     _bargeInActive = false;
     _bargeInInterrupted = false;

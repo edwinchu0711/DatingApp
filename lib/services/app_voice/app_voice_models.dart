@@ -89,6 +89,97 @@ class AppVoicePageContext {
     return required.every((key) => key == null || permissions[key] == true);
   }
 
+  Map<String, dynamic> _safeScreenContent(dynamic value) {
+    if (value is! Map) return const <String, dynamic>{};
+    final raw = Map<String, dynamic>.from(value);
+    final kind = raw['kind']?.toString().trim() ?? '';
+    final contentPermission =
+        raw['content_permission']?.toString().trim() ??
+        raw['permission']?.toString().trim() ??
+        '';
+    final rawItems = raw['items'];
+    final rawItemCount = raw['item_count'];
+    final itemCount = rawItemCount is num
+        ? rawItemCount.toInt().clamp(0, 10000)
+        : rawItems is List
+        ? rawItems.length
+        : 0;
+    if (contentPermission.isNotEmpty &&
+        permissions[contentPermission] != true) {
+      return <String, dynamic>{
+        if (kind.isNotEmpty) 'kind': kind,
+        'content_permission': contentPermission,
+        'redacted': true,
+        'item_count': itemCount,
+      };
+    }
+
+    const allowedKeys = <String>{
+      'role',
+      'speaker',
+      'text',
+      'title',
+      'summary',
+      'date',
+      'start_time',
+      'end_time',
+      'location',
+      'source_type',
+      'status',
+      'stage',
+      'progress_percent',
+      'timestamp',
+    };
+    const longTextKeys = <String>{'text', 'summary'};
+    final safeItems = <Map<String, dynamic>>[];
+    for (final rawItem in (rawItems is List ? rawItems.take(20) : const [])) {
+      if (rawItem is! Map) continue;
+      final safeItem = <String, dynamic>{};
+      for (final key in allowedKeys) {
+        if (!rawItem.containsKey(key)) continue;
+        final itemValue = rawItem[key];
+        if (key == 'progress_percent') {
+          final progress = itemValue is num
+              ? itemValue.toInt()
+              : int.tryParse(itemValue?.toString() ?? '');
+          if (progress != null) {
+            safeItem[key] = progress.clamp(0, 100);
+          }
+          continue;
+        }
+        final text = itemValue?.toString().trim() ?? '';
+        if (text.isEmpty) continue;
+        safeItem[key] = text.substring(
+          0,
+          text.length > (longTextKeys.contains(key) ? 500 : 160)
+              ? (longTextKeys.contains(key) ? 500 : 160)
+              : text.length,
+        );
+      }
+      if (safeItem.isNotEmpty) safeItems.add(safeItem);
+    }
+    final safe = <String, dynamic>{
+      if (kind.isNotEmpty) 'kind': kind,
+      if (contentPermission.isNotEmpty) 'content_permission': contentPermission,
+      if (raw['title']?.toString().trim().isNotEmpty == true)
+        'title': raw['title'].toString().trim().substring(
+          0,
+          raw['title'].toString().trim().length > 160
+              ? 160
+              : raw['title'].toString().trim().length,
+        ),
+      'item_count': itemCount,
+      'truncated':
+          raw['truncated'] == true ||
+          (rawItems is List && rawItems.length > safeItems.length),
+      'items': safeItems,
+    };
+    while (jsonEncode(safe).length > 8000 && safeItems.isNotEmpty) {
+      safeItems.removeLast();
+    }
+    return safe;
+  }
+
   Map<String, dynamic> toJson() {
     final items = [
       for (final item in (screen['items'] as List? ?? const []))
@@ -101,6 +192,22 @@ class AppVoicePageContext {
             ],
           },
     ];
+    final screenPayload = Map<String, dynamic>.from(screen);
+    screenPayload['items'] = items;
+    screenPayload['selected_ref'] =
+        items.any((e) => e['ref'] == screen['selected_ref'])
+        ? screen['selected_ref']
+        : '';
+    screenPayload['available_actions'] = [
+      for (final name in screen['available_actions'] as List? ?? const [])
+        if (_allowsAction(name)) name,
+    ];
+    final content = _safeScreenContent(screen['content']);
+    if (content.isEmpty) {
+      screenPayload.remove('content');
+    } else {
+      screenPayload['content'] = content;
+    }
     return <String, dynamic>{
       'scope': scope,
       'revision': revision,
@@ -110,17 +217,7 @@ class AppVoicePageContext {
       if (featureStatus.isNotEmpty) 'feature_status': featureStatus,
       if (voiceConfig.isNotEmpty) 'voice_config': voiceConfig,
       if (permissions['screen_read'] == true && screen.isNotEmpty)
-        'screen': {
-          ...screen,
-          'items': items,
-          'selected_ref': items.any((e) => e['ref'] == screen['selected_ref'])
-              ? screen['selected_ref']
-              : '',
-          'available_actions': [
-            for (final name in screen['available_actions'] as List? ?? const [])
-              if (_allowsAction(name)) name,
-          ],
-        },
+        'screen': screenPayload,
     };
   }
 }
@@ -136,6 +233,242 @@ class AppVoiceEvent {
   }
 
   String get text => data['text']?.toString() ?? '';
+}
+
+class AppVoiceTaskField {
+  const AppVoiceTaskField({
+    required this.key,
+    required this.label,
+    required this.type,
+    required this.required,
+    this.value,
+    this.options = const <dynamic>[],
+  });
+
+  final String key;
+  final String label;
+  final String type;
+  final bool required;
+  final dynamic value;
+  final List<dynamic> options;
+
+  factory AppVoiceTaskField.fromJson(Map<String, dynamic> json) =>
+      AppVoiceTaskField(
+        key: json['key']?.toString() ?? '',
+        label: json['label']?.toString() ?? '',
+        type: json['type']?.toString() ?? 'string',
+        required: json['required'] == true,
+        value: json['value'],
+        options: List<dynamic>.from(json['options'] as List? ?? const []),
+      );
+}
+
+class AppVoiceTaskInteraction {
+  const AppVoiceTaskInteraction({
+    required this.kind,
+    required this.prompt,
+    this.fields = const <AppVoiceTaskField>[],
+    this.actions = const <String>[],
+  });
+
+  final String kind;
+  final String prompt;
+  final List<AppVoiceTaskField> fields;
+  final List<String> actions;
+
+  bool get available => prompt.isNotEmpty || fields.isNotEmpty;
+
+  factory AppVoiceTaskInteraction.fromJson(Map<String, dynamic> json) =>
+      AppVoiceTaskInteraction(
+        kind: json['kind']?.toString() ?? 'choice',
+        prompt: json['prompt']?.toString() ?? '',
+        fields: <AppVoiceTaskField>[
+          for (final item in json['fields'] as List? ?? const <dynamic>[])
+            if (item is Map)
+              AppVoiceTaskField.fromJson(Map<String, dynamic>.from(item)),
+        ],
+        actions: <String>[
+          for (final item in json['options'] as List? ?? const <dynamic>[])
+            if (item is Map && item['action'] != null)
+              item['action'].toString(),
+        ],
+      );
+}
+
+class AppVoiceTask {
+  const AppVoiceTask({
+    required this.taskRef,
+    required this.batchRef,
+    required this.title,
+    required this.capabilityId,
+    required this.status,
+    required this.stage,
+    required this.revision,
+    required this.cancellable,
+    this.retryable = false,
+    bool undoable = false,
+    this.undoExpiresAt = 0,
+    this.interaction,
+    this.progressPercent,
+    this.resultSummary = '',
+    this.errorCode = '',
+    this.updatedAt = 0,
+  }) : _undoable = undoable;
+
+  final String taskRef;
+  final String batchRef;
+  final String title;
+  final String capabilityId;
+  final String status;
+  final String stage;
+  final int? progressPercent;
+  final int revision;
+  final bool cancellable;
+  final bool retryable;
+  final bool _undoable;
+  final double undoExpiresAt;
+  final AppVoiceTaskInteraction? interaction;
+  final String resultSummary;
+  final String errorCode;
+  final double updatedAt;
+
+  static const Set<String> activeStatuses = <String>{
+    'queued',
+    'running',
+    'waiting_device',
+    'waiting_confirmation',
+    'waiting_input',
+    'cancel_requested',
+  };
+
+  bool get active => activeStatuses.contains(status);
+  bool get waitingConfirmation => status == 'waiting_confirmation';
+  bool get failed => status == 'failed';
+  bool get undoable =>
+      _undoable &&
+      (undoExpiresAt <= 0 ||
+          DateTime.now().millisecondsSinceEpoch / 1000 <= undoExpiresAt);
+
+  factory AppVoiceTask.fromJson(Map<String, dynamic> json) {
+    final rawProgress = (json['progress_percent'] as num?)?.toInt();
+    return AppVoiceTask(
+      taskRef: json['task_ref']?.toString() ?? '',
+      batchRef: json['batch_ref']?.toString() ?? '',
+      title: json['title']?.toString() ?? '語音任務',
+      capabilityId: json['capability_id']?.toString() ?? '',
+      status: json['status']?.toString() ?? 'queued',
+      stage: json['stage']?.toString() ?? '',
+      progressPercent: rawProgress?.clamp(0, 100).toInt(),
+      revision: (json['revision'] as num?)?.toInt() ?? 0,
+      cancellable: json['cancellable'] == true,
+      retryable: json['retryable'] == true,
+      undoable: json['undoable'] == true,
+      undoExpiresAt: (json['undo_expires_at'] as num?)?.toDouble() ?? 0,
+      interaction: json['interaction'] is Map
+          ? AppVoiceTaskInteraction.fromJson(
+              Map<String, dynamic>.from(json['interaction'] as Map),
+            )
+          : null,
+      resultSummary: json['result_summary']?.toString() ?? '',
+      errorCode: json['error_code']?.toString() ?? '',
+      updatedAt: (json['updated_at'] as num?)?.toDouble() ?? 0,
+    );
+  }
+}
+
+class AppVoiceGuideStep {
+  const AppVoiceGuideStep({
+    required this.title,
+    required this.instruction,
+    this.destination = '',
+  });
+
+  final String title;
+  final String instruction;
+  final String destination;
+
+  factory AppVoiceGuideStep.fromJson(Map<String, dynamic> json) =>
+      AppVoiceGuideStep(
+        title: json['title']?.toString() ?? '',
+        instruction: json['instruction']?.toString() ?? '',
+        destination: json['destination']?.toString() ?? '',
+      );
+}
+
+class AppVoiceGuide {
+  const AppVoiceGuide({
+    required this.guideId,
+    required this.title,
+    required this.summary,
+    required this.steps,
+    this.currentStep = 0,
+  });
+
+  final String guideId;
+  final String title;
+  final String summary;
+  final List<AppVoiceGuideStep> steps;
+  final int currentStep;
+
+  AppVoiceGuide get previous => AppVoiceGuide(
+    guideId: guideId,
+    title: title,
+    summary: summary,
+    steps: steps,
+    currentStep: (currentStep - 1).clamp(0, steps.length - 1).toInt(),
+  );
+
+  AppVoiceGuide get next => AppVoiceGuide(
+    guideId: guideId,
+    title: title,
+    summary: summary,
+    steps: steps,
+    currentStep: (currentStep + 1).clamp(0, steps.length - 1).toInt(),
+  );
+
+  factory AppVoiceGuide.fromJson(Map<String, dynamic> json) {
+    final steps = <AppVoiceGuideStep>[
+      for (final item in json['steps'] as List? ?? const <dynamic>[])
+        if (item is Map)
+          AppVoiceGuideStep.fromJson(Map<String, dynamic>.from(item)),
+    ];
+    final rawStep = (json['current_step'] as num?)?.toInt() ?? 0;
+    return AppVoiceGuide(
+      guideId: json['guide_id']?.toString() ?? '',
+      title: json['title']?.toString() ?? 'App 操作指南',
+      summary: json['summary']?.toString() ?? '',
+      steps: steps,
+      currentStep: steps.isEmpty
+          ? 0
+          : rawStep.clamp(0, steps.length - 1).toInt(),
+    );
+  }
+}
+
+class AppVoicePermissionRepair {
+  const AppVoicePermissionRepair({
+    required this.title,
+    required this.message,
+    required this.destination,
+    this.permissions = const <String>[],
+  });
+
+  final String title;
+  final String message;
+  final String destination;
+  final List<String> permissions;
+
+  factory AppVoicePermissionRepair.fromJson(Map<String, dynamic> json) =>
+      AppVoicePermissionRepair(
+        title: json['title']?.toString() ?? '需要開啟語音權限',
+        message: json['message']?.toString() ?? '',
+        destination: json['destination']?.toString() ?? 'voice_settings',
+        permissions: <String>[
+          for (final item
+              in json['missing_permissions'] as List? ?? const <dynamic>[])
+            item.toString(),
+        ],
+      );
 }
 
 class AppVoiceAction {

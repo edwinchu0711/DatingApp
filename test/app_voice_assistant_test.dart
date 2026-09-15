@@ -48,6 +48,11 @@ class _FakeClient implements AppVoiceClient {
   bool liveAudio = false;
   bool fullDuplex = false;
   bool structuredConfirmation = false;
+  bool taskSupport = false;
+  int advertisedProtocolVersion = 3;
+  final List<(String, int?)> taskCancellations = <(String, int?)>[];
+  final List<(String, String, int?, Map<String, dynamic>?)> taskInteractions =
+      <(String, String, int?, Map<String, dynamic>?)>[];
   AppVoicePageContext? lastContext;
 
   @override
@@ -64,6 +69,12 @@ class _FakeClient implements AppVoiceClient {
 
   @override
   bool get supportsStructuredConfirmation => structuredConfirmation;
+
+  @override
+  int get protocolVersion => advertisedProtocolVersion;
+
+  @override
+  bool get supportsTasks => taskSupport;
 
   @override
   Stream<AppVoiceEvent> get events => controller.stream;
@@ -105,6 +116,18 @@ class _FakeClient implements AppVoiceClient {
   @override
   void sendActionResult(String actionId, AppVoiceActionResult result) =>
       actionResults.add((actionId, result));
+
+  @override
+  void sendTaskCancel(String taskRef, {int? expectedRevision}) =>
+      taskCancellations.add((taskRef, expectedRevision));
+
+  @override
+  void sendTaskInteraction(
+    String action,
+    String taskRef, {
+    int? expectedRevision,
+    Map<String, dynamic>? values,
+  }) => taskInteractions.add((action, taskRef, expectedRevision, values));
 
   @override
   void sendAudio(Uint8List bytes) => audioFrames.add(Uint8List.fromList(bytes));
@@ -569,7 +592,10 @@ void main() {
               'enabled': true,
               'demo_only': false,
               'consent_version': 'demo-free-gemini-live-v2',
-              'protocol_version': 3,
+              'protocol_version': 4,
+              'task_protocol_version': 1,
+              'task_service': true,
+              'authenticated_session_required': true,
               'gemini_live_audio': true,
               'full_duplex_live': true,
               'structured_confirmation': true,
@@ -586,8 +612,66 @@ void main() {
       expect(client.supportsLiveAudio, isTrue);
       expect(client.supportsFullDuplex, isTrue);
       expect(client.supportsStructuredConfirmation, isTrue);
+      expect(client.protocolVersion, 4);
+      expect(client.supportsTasks, isTrue);
     },
   );
+
+  test('protocol v4 task snapshot REST is JWT scoped and parsed', () async {
+    http.Request? taskRequest;
+    final client = AppVoiceSocketClient(
+      jwtProvider: () async => 'task-jwt',
+      httpClient: MockClient((request) async {
+        if (request.url.path == '/api/app-voice/capability') {
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'enabled': true,
+              'protocol_version': 4,
+              'task_protocol_version': 1,
+              'task_service': true,
+              'authenticated_session_required': true,
+            }),
+            200,
+          );
+        }
+        taskRequest = request;
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode(<String, dynamic>{
+              'task_protocol_version': 1,
+              'tasks': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'task_ref': 'task_rest',
+                  'batch_ref': 'batch_rest',
+                  'title': '查詢天氣',
+                  'capability_id': 'weather.query',
+                  'status': 'running',
+                  'stage': 'weather_lookup',
+                  'progress_percent': 140,
+                  'revision': 3,
+                  'cancellable': true,
+                },
+              ],
+            }),
+          ),
+          200,
+          headers: const <String, String>{
+            'content-type': 'application/json; charset=utf-8',
+          },
+        );
+      }),
+    );
+    addTearDown(client.dispose);
+
+    await client.prepare();
+    final tasks = await client.loadTasks();
+
+    expect(taskRequest?.url.path, '/api/app-voice/tasks');
+    expect(taskRequest?.headers['authorization'], 'Bearer task-jwt');
+    expect(tasks.single.taskRef, 'task_rest');
+    expect(tasks.single.progressPercent, 100);
+    expect(tasks.single.revision, 3);
+  });
 
   testWidgets('voice consent dialog is compact and grouped by purpose', (
     tester,
@@ -655,7 +739,9 @@ void main() {
               'enabled': true,
               'demo_only': false,
               'consent_version': 'memory-v1',
-              'protocol_version': 3,
+              'protocol_version': 4,
+              'task_protocol_version': 1,
+              'authenticated_session_required': true,
               'gemini_live_audio': true,
               'full_duplex_live': true,
               'structured_confirmation': true,
@@ -689,6 +775,7 @@ void main() {
     expect(jwtCalls, 1);
     expect(sessionRequest?.headers['authorization'], 'Bearer appwrite-jwt');
     expect(jsonDecode(sessionRequest!.body)['user_id'], 'owner');
+    expect(jsonDecode(sessionRequest!.body)['client_protocol_version'], 4);
   });
 
   test('scope registry restores the previous page scope', () {
@@ -798,6 +885,28 @@ void main() {
     expect(canonicalizeAppVoiceConfirmation('同意', expected), expected);
     expect(canonicalizeAppVoiceConfirmation('confirm', expected), expected);
     expect(canonicalizeAppVoiceConfirmation('關閉訊息通知', expected), '關閉訊息通知');
+  });
+
+  test('confirmation event exposes the complete prompt immediately', () async {
+    final client = _FakeClient();
+    final coordinator = AppVoiceCoordinator(
+      navigatorKey: GlobalKey<NavigatorState>(),
+      client: client,
+      speech: _FakeSpeech(),
+    );
+    addTearDown(coordinator.dispose);
+
+    client.controller.add(
+      const AppVoiceEvent('confirmation_required', <String, dynamic>{
+        'confirmation_id': 'confirmation-1',
+        'phrase': '確認修改行程',
+        'spoken_prompt': '如果要繼續，請說「確認」。',
+      }),
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    expect(coordinator.message, '如果要繼續，請說「確認」。');
+    expect(coordinator.conversation.last.text, '如果要繼續，請說「確認」。');
   });
 
   test('assistant echo detection keeps a real interruption', () {
@@ -960,6 +1069,167 @@ void main() {
         find.byType(ListTileTheme).first,
       );
       expect(compactTheme.data.titleTextStyle?.fontSize, 15);
+    },
+  );
+
+  test('personal voice routines persist only allowlisted templates', () async {
+    SharedPreferences.setMockInitialValues(const <String, Object>{});
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    expect(
+      await preferences.saveRoutine(
+        name: '早安小幫手',
+        templateId: 'search_memory',
+        arguments: const <String, dynamic>{'query': '咖啡'},
+      ),
+      isTrue,
+    );
+    expect(
+      await preferences.saveRoutine(name: '危險', templateId: 'send_message'),
+      isFalse,
+    );
+    expect(preferences.routineSummaries, <Map<String, String>>[
+      <String, String>{'name': '早安小幫手', 'template_id': 'search_memory'},
+    ]);
+
+    final restored = AppVoicePreferences();
+    await restored.load();
+    expect(restored.routineNamed('早安小幫手')?['arguments'], <String, dynamic>{
+      'query': '咖啡',
+    });
+    expect(await restored.deleteRoutine('早安小幫手'), isTrue);
+    expect(restored.routineSummaries, isEmpty);
+  });
+
+  testWidgets(
+    'guide permission repair and structured task controls are interactive',
+    (tester) async {
+      final navigatorKey = GlobalKey<NavigatorState>();
+      final fakeClient = _FakeClient()
+        ..taskSupport = true
+        ..advertisedProtocolVersion = 4;
+      final coordinator = AppVoiceCoordinator(
+        profileNameLoader: (_) async => 'Sunny',
+        navigatorKey: navigatorKey,
+        client: fakeClient,
+        speech: _FakeSpeech(),
+      )..expanded = true;
+      addTearDown(coordinator.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navigatorKey,
+          home: AppVoiceAssistantOverlay(
+            navigatorKey: navigatorKey,
+            coordinator: coordinator,
+            debugForceVisible: true,
+            child: const Scaffold(body: SizedBox.expand()),
+          ),
+        ),
+      );
+      fakeClient.controller
+        ..add(
+          const AppVoiceEvent('guide_update', <String, dynamic>{
+            'guide': <String, dynamic>{
+              'guide_id': 'calendar',
+              'title': '行事曆教學',
+              'summary': '如何使用行事曆',
+              'steps': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'title': '步驟 1',
+                  'instruction': '先開啟行事曆',
+                  'destination': 'calendar',
+                },
+                <String, dynamic>{'title': '步驟 2', 'instruction': '說出日期與時間'},
+              ],
+            },
+          }),
+        )
+        ..add(
+          const AppVoiceEvent('permission_repair', <String, dynamic>{
+            'repair': <String, dynamic>{
+              'title': '需要開啟權限',
+              'message': '請開啟行事曆讀取。',
+              'destination': 'voice_settings',
+              'missing_permissions': <String>['calendar_read'],
+            },
+          }),
+        )
+        ..add(
+          const AppVoiceEvent('task_snapshot', <String, dynamic>{
+            'tasks': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'task_ref': 'task_edit',
+                'batch_ref': 'batch_edit',
+                'title': '修改搜尋',
+                'capability_id': 'memory.query',
+                'status': 'waiting_input',
+                'stage': 'needs_input',
+                'revision': 4,
+                'cancellable': false,
+                'retryable': true,
+                'undoable': false,
+                'updated_at': 12,
+                'interaction': <String, dynamic>{
+                  'kind': 'form',
+                  'prompt': '請修改搜尋內容。',
+                  'fields': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'key': 'query',
+                      'label': '搜尋內容',
+                      'type': 'string',
+                      'required': true,
+                      'value': '舊內容',
+                    },
+                  ],
+                  'options': <Map<String, dynamic>>[
+                    <String, dynamic>{'action': 'retry', 'label': '重試'},
+                    <String, dynamic>{'action': 'edit', 'label': '修改'},
+                  ],
+                },
+              },
+            ],
+          }),
+        );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('app_voice_expand')));
+      await tester.pump();
+      expect(find.byKey(const Key('app_voice_guide_card')), findsOneWidget);
+      expect(
+        find.byKey(const Key('app_voice_permission_repair')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('app_voice_retry_task_edit')),
+        findsOneWidget,
+      );
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('app_voice_retry_task_edit')),
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('app_voice_retry_task_edit')));
+      expect(fakeClient.taskInteractions.last, ('retry', 'task_edit', 4, null));
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('app_voice_edit_task_edit')),
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('app_voice_edit_task_edit')));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(
+        find.byKey(const Key('app_voice_task_edit_dialog')),
+        findsOneWidget,
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('app_voice_task_field_query')),
+        '新內容',
+      );
+      await tester.tap(find.byKey(const Key('app_voice_task_edit_submit')));
+      await tester.pump(const Duration(milliseconds: 250));
+      final submitted = fakeClient.taskInteractions.last;
+      expect(submitted.$1, 'input');
+      expect(submitted.$2, 'task_edit');
+      expect(submitted.$3, 4);
+      expect(submitted.$4, <String, dynamic>{'query': '新內容'});
     },
   );
 
@@ -1370,6 +1640,104 @@ void main() {
     },
   );
 
+  test(
+    'background action immediately shows a waiting acknowledgement',
+    () async {
+      final client = _FakeClient();
+      final coordinator = AppVoiceCoordinator(
+        profileNameLoader: (_) async => 'Sunny',
+        navigatorKey: GlobalKey<NavigatorState>(),
+        client: client,
+        speech: _FakeSpeech(),
+      );
+      addTearDown(coordinator.dispose);
+
+      client.controller.add(
+        const AppVoiceEvent('action_proposal', <String, dynamic>{
+          'action_id': 'background-routine',
+          'intent': 'routine.run',
+          'arguments': <String, dynamic>{'name': '不存在'},
+          'confirmed': true,
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(coordinator.phase, AppVoicePhase.processing);
+      expect(coordinator.message, contains('稍等一下'));
+      expect(
+        coordinator.conversation.map((entry) => entry.text),
+        contains('我找一下，稍等一下。'),
+      );
+    },
+  );
+
+  test(
+    'network-backed direct actions immediately show a waiting acknowledgement',
+    () async {
+      final client = _FakeClient();
+      final coordinator = AppVoiceCoordinator(
+        profileNameLoader: (_) async => 'Sunny',
+        navigatorKey: GlobalKey<NavigatorState>(),
+        client: client,
+        speech: _FakeSpeech(),
+      );
+      addTearDown(coordinator.dispose);
+
+      client.controller.add(
+        const AppVoiceEvent('action_proposal', <String, dynamic>{
+          'action_id': 'calendar-query',
+          'intent': 'calendar.query',
+          'arguments': <String, dynamic>{'range': 'upcoming'},
+          'confirmed': true,
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(coordinator.phase, AppVoicePhase.processing);
+      expect(coordinator.message, contains('稍等一下'));
+      expect(
+        coordinator.conversation.map((entry) => entry.text),
+        contains('我找一下，稍等一下。'),
+      );
+    },
+  );
+
+  test(
+    'waiting acknowledgement follows the selected response language',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'app_voice_response_language_v1': 'en-US',
+      });
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      final client = _FakeClient();
+      final coordinator = AppVoiceCoordinator(
+        profileNameLoader: (_) async => 'Sunny',
+        navigatorKey: GlobalKey<NavigatorState>(),
+        client: client,
+        speech: _FakeSpeech(),
+        preferences: preferences,
+      );
+      addTearDown(coordinator.dispose);
+
+      client.controller.add(
+        const AppVoiceEvent('action_proposal', <String, dynamic>{
+          'action_id': 'calendar-query-en',
+          'intent': 'calendar.query',
+          'arguments': <String, dynamic>{'range': 'upcoming'},
+          'confirmed': true,
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(coordinator.message, 'Let me check. One moment.');
+      expect(
+        coordinator.conversation.map((entry) => entry.text),
+        contains('Let me check. One moment.'),
+      );
+    },
+  );
+
   test('spoken barge-in stops Live audio and becomes the next turn', () async {
     final client = _FakeClient()..liveAudio = true;
     final speech = _FakeSpeech()..livePcm = true;
@@ -1463,6 +1831,11 @@ void main() {
     );
     await Future<void>.delayed(const Duration(milliseconds: 360));
 
+    expect(
+      coordinator.conversation.map((entry) => entry.text),
+      contains('請說確認關閉訊息通知。'),
+    );
+
     // A selection/metadata refresh must not discard an unchanged confirmation.
     AppVoiceScopeRegistry.instance.navigationChanged();
     speech.finish('確認');
@@ -1475,6 +1848,45 @@ void main() {
         'spoken_phrase': '確認關閉訊息通知',
       },
     ]);
+  });
+
+  test('duplex final transcript sends one structured confirmation', () async {
+    final client = _FakeClient()..structuredConfirmation = true;
+    final coordinator = AppVoiceCoordinator(
+      profileNameLoader: (_) async => 'Sunny',
+      navigatorKey: GlobalKey<NavigatorState>(),
+      client: client,
+      speech: _FakeSpeech(),
+    );
+    addTearDown(coordinator.dispose);
+
+    client.controller.add(
+      const AppVoiceEvent('confirmation_required', <String, dynamic>{
+        'confirmation_id': 'duplex-private-confirmation',
+        'phrase': '確認讀取私人聊天',
+      }),
+    );
+    client.controller.add(
+      const AppVoiceEvent('user_transcript', <String, dynamic>{
+        'text': '確認。',
+        'final': true,
+      }),
+    );
+    client.controller.add(
+      const AppVoiceEvent('user_transcript', <String, dynamic>{
+        'text': '確認。',
+        'final': true,
+      }),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    expect(client.confirmationResponses, <Map<String, String>>[
+      <String, String>{
+        'confirmation_id': 'duplex-private-confirmation',
+        'spoken_phrase': '確認讀取私人聊天',
+      },
+    ]);
+    expect(coordinator.message, '確認已收到，正在執行…');
   });
 
   test(
@@ -1681,6 +2093,187 @@ void main() {
     expect(find.text('Gemini 自然聲音'), findsNothing);
     expect(find.text('本機聲音'), findsNothing);
   });
+
+  testWidgets(
+    'task snapshot drives compact summary full-screen tray and cancel',
+    (tester) async {
+      final navigatorKey = GlobalKey<NavigatorState>();
+      final fakeClient = _FakeClient()
+        ..taskSupport = true
+        ..advertisedProtocolVersion = 4;
+      final coordinator = AppVoiceCoordinator(
+        profileNameLoader: (_) async => 'Sunny',
+        navigatorKey: navigatorKey,
+        client: fakeClient,
+        speech: _FakeSpeech(),
+      )..expanded = true;
+      addTearDown(coordinator.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navigatorKey,
+          home: AppVoiceAssistantOverlay(
+            navigatorKey: navigatorKey,
+            coordinator: coordinator,
+            debugForceVisible: true,
+            child: const Scaffold(body: SizedBox.expand()),
+          ),
+        ),
+      );
+      fakeClient.controller.add(
+        const AppVoiceEvent('task_snapshot', <String, dynamic>{
+          'tasks': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'task_ref': 'task_one',
+              'batch_ref': 'batch_one',
+              'title': '查詢天氣',
+              'capability_id': 'weather.query',
+              'status': 'running',
+              'stage': 'weather_lookup',
+              'progress_percent': 40,
+              'revision': 2,
+              'cancellable': true,
+              'updated_at': 10,
+            },
+            <String, dynamic>{
+              'task_ref': 'task_done',
+              'batch_ref': 'batch_done',
+              'title': '已完成的查詢',
+              'capability_id': 'weather.query',
+              'status': 'completed',
+              'stage': 'completed',
+              'progress_percent': 100,
+              'revision': 1,
+              'cancellable': false,
+              'updated_at': 9,
+            },
+            <String, dynamic>{
+              'task_ref': 'task_attention',
+              'batch_ref': 'batch_attention',
+              'title': '需要確認的查詢',
+              'capability_id': 'ayue.private_query',
+              'status': 'waiting_input',
+              'stage': 'confirmation_expired',
+              'revision': 3,
+              'cancellable': true,
+              'updated_at': 11,
+            },
+          ],
+        }),
+      );
+      await tester.pump();
+
+      expect(find.byKey(const Key('app_voice_task_summary')), findsOneWidget);
+      expect(find.textContaining('1 項需要處理，1 項執行中'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('app_voice_expand')));
+      await tester.pump();
+      expect(find.byKey(const Key('app_voice_task_tray')), findsOneWidget);
+      expect(find.byKey(const Key('app_voice_task_header')), findsOneWidget);
+      expect(
+        find.byKey(const Key('app_voice_task_chat_boundary')),
+        findsOneWidget,
+      );
+      expect(find.text('需要你處理'), findsOneWidget);
+      expect(find.text('執行中'), findsOneWidget);
+      // A reconnect snapshot is used to recover active work, but a new voice
+      // session must not resurrect the previous session's completed history.
+      expect(find.text('最近完成'), findsNothing);
+      expect(find.text('已完成的查詢'), findsNothing);
+      expect(find.text('查詢天氣'), findsOneWidget);
+      final tray = tester.widget<Material>(
+        find.byKey(const Key('app_voice_task_tray')),
+      );
+      expect(tray.elevation, 8);
+      expect(tray.shape, isA<RoundedRectangleBorder>());
+      await tester.tap(
+        find.byKey(const ValueKey('app_voice_cancel_task_attention')),
+      );
+      expect(fakeClient.taskCancellations, <(String, int?)>[
+        ('task_attention', 3),
+      ]);
+
+      fakeClient.controller.add(
+        const AppVoiceEvent('task_update', <String, dynamic>{
+          'task': <String, dynamic>{
+            'task_ref': 'task_one',
+            'batch_ref': 'batch_one',
+            'title': '過期更新',
+            'capability_id': 'weather.query',
+            'status': 'completed',
+            'stage': 'completed',
+            'progress_percent': 100,
+            'revision': 1,
+            'cancellable': false,
+            'updated_at': 11,
+          },
+        }),
+      );
+      await tester.pump();
+      expect(find.text('過期更新'), findsNothing);
+
+      fakeClient.controller.add(
+        const AppVoiceEvent('task_snapshot', <String, dynamic>{
+          'tasks': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'task_ref': 'task_one',
+              'batch_ref': 'batch_one',
+              'title': '過期快照',
+              'capability_id': 'weather.query',
+              'status': 'queued',
+              'stage': 'queued',
+              'revision': 1,
+              'cancellable': true,
+              'updated_at': 9,
+            },
+          ],
+        }),
+      );
+      await tester.pump();
+      expect(find.text('過期快照'), findsNothing);
+      expect(find.text('查詢天氣'), findsOneWidget);
+    },
+  );
+
+  test(
+    'a new voice session keeps active tasks but drops terminal history',
+    () async {
+      final client = _FakeClient()..taskSupport = true;
+      final coordinator = AppVoiceCoordinator(
+        profileNameLoader: (_) async => 'Sunny',
+        navigatorKey: GlobalKey<NavigatorState>(),
+        client: client,
+        speech: _FakeSpeech(),
+      );
+      addTearDown(coordinator.dispose);
+
+      client.controller.add(
+        const AppVoiceEvent('task_snapshot', <String, dynamic>{
+          'tasks': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'task_ref': 'old-completed',
+              'batch_ref': 'old-batch',
+              'title': '上一個工作階段',
+              'status': 'completed',
+              'stage': 'completed',
+              'revision': 4,
+              'cancellable': false,
+            },
+            <String, dynamic>{
+              'task_ref': 'active-now',
+              'batch_ref': 'new-batch',
+              'title': '現在進行中',
+              'status': 'running',
+              'stage': 'working',
+              'revision': 1,
+              'cancellable': true,
+            },
+          ],
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      expect(coordinator.tasks.map((task) => task.taskRef), ['active-now']);
+    },
+  );
 
   testWidgets(
     'second mascot tap cancels startup before a late socket can listen',

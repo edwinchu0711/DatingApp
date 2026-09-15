@@ -45,7 +45,15 @@ void main() {
     for (final phrase in <String>['確認', '好啊', '可以', '沒問題', '幫我確認', 'OK']) {
       expect(appVoiceVisibleChoiceAction(phrase), 'confirm', reason: phrase);
     }
-    for (final phrase in <String>['取消', '先不要', '算了', '幫我取消']) {
+    for (final phrase in <String>[
+      '取消',
+      '先不要',
+      '這次先不用',
+      '這次不用',
+      '先不用',
+      '算了',
+      '幫我取消',
+    ]) {
       expect(appVoiceVisibleChoiceAction(phrase), 'cancel', reason: phrase);
     }
     expect(appVoiceVisibleChoiceAction('不要取消'), isNull);

@@ -94,7 +94,8 @@ class SettingsPage extends StatefulWidget {
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
-class _SettingsPageState extends State<SettingsPage> {
+class _SettingsPageState extends State<SettingsPage>
+    implements AppVoiceTargetScope {
   final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
   final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
@@ -139,6 +140,134 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _isLoadingMorePosts = false;
   bool _hasMorePosts = true;
   bool _postsLoadError = false;
+  static int _voiceSurfaceSequence = 0;
+  late final String _voiceSurface = 'surface-${++_voiceSurfaceSequence}';
+  int _voiceRevision = 0;
+  String? _selectedPostRef;
+  bool? _lastVoiceActive;
+
+  @override
+  bool get isCurrent =>
+      mounted &&
+      !widget.settingsTab &&
+      AppSession.instance.userId == _userId &&
+      TickerMode.of(context) &&
+      (ModalRoute.of(context)?.isCurrent ?? true);
+
+  String _voicePostLabel(PostModel post, int index) {
+    final caption = post.caption?.replaceAll(RegExp(r'\s+'), ' ').trim() ?? '';
+    if (caption.isEmpty) return '第${index + 1}篇貼文';
+    final preview = caption.length > 80
+        ? '${caption.substring(0, 80)}…'
+        : caption;
+    return '第${index + 1}篇：$preview';
+  }
+
+  List<AppVoiceTarget> _voicePostTargets() => [
+    for (final (index, post) in _posts.indexed)
+      AppVoiceTarget(
+        key: post.id,
+        kind: 'post',
+        label: _voicePostLabel(post, index),
+        localId: post.id,
+        revision: _voiceRevision,
+        actions: const ['post.open'],
+      ).withRef('$_voiceSurface-$_voiceRevision-${index + 1}'),
+  ];
+
+  Map<String, dynamic> _voiceScreenContent() => <String, dynamic>{
+    'kind': 'profile_posts',
+    'content_permission': 'profile',
+    'title': '個人貼文',
+    'item_count': _posts.length,
+    'truncated': _hasMorePosts,
+    'items': [
+      for (final (index, post) in _posts.take(20).indexed)
+        <String, dynamic>{
+          'title': _voicePostLabel(post, index),
+          'summary': post.caption ?? '',
+          'date': post.createdAt.toLocal().toIso8601String().split('T').first,
+        },
+    ],
+  };
+
+  @override
+  AppVoicePageContext get voiceContext {
+    final targets = _voicePostTargets();
+    final selected = targets
+        .where((target) => target.ref == _selectedPostRef)
+        .firstOrNull;
+    return AppVoicePageContext(
+      scope: 'profile',
+      revision: _voiceRevision,
+      screen: <String, dynamic>{
+        'surface_id': _voiceSurface,
+        'ready': !_isLoading && !_isLoadingPosts && isCurrent,
+        'items': [for (final target in targets) target.toJson()],
+        'selected_ref': selected?.ref ?? '',
+        'available_actions': const ['post.open', 'ui.target.select'],
+        'truncated': _hasMorePosts,
+        'content': _voiceScreenContent(),
+      },
+    );
+  }
+
+  @override
+  AppVoiceTarget? resolveTarget(String ref) {
+    if (!isCurrent || _isLoading || _isLoadingPosts) return null;
+    return _voicePostTargets().where((target) => target.ref == ref).firstOrNull;
+  }
+
+  @override
+  Future<AppVoiceActionResult> executeVoiceAction(AppVoiceAction action) async {
+    if (action.baseRevision != _voiceRevision ||
+        action.scope != voiceContext.scope) {
+      return const AppVoiceActionResult.failure(
+        '個人貼文清單已更新，請重新讀取目前畫面。',
+        errorCode: 'stale_target',
+      );
+    }
+    final target = resolveTarget(
+      action.arguments['target_ref']?.toString() ?? '',
+    );
+    if (target == null) {
+      return const AppVoiceActionResult.failure(
+        '貼文項目已失效，請重新讀取目前畫面。',
+        errorCode: 'stale_target',
+      );
+    }
+    final post = _posts.where((item) => item.id == target.localId).firstOrNull;
+    if (post == null) {
+      return const AppVoiceActionResult.failure(
+        '找不到這篇貼文，請重新讀取個人頁面。',
+        errorCode: 'stale_target',
+      );
+    }
+    if (action.intent == 'ui.target.select') {
+      setState(() => _selectedPostRef = target.ref);
+      AppVoiceScopeRegistry.instance.changed(this);
+      return AppVoiceActionResult.success('已選取${target.label}。');
+    }
+    if (action.intent != 'post.open') {
+      return const AppVoiceActionResult.failure('這個個人頁面操作目前不支援。');
+    }
+    unawaited(_openPostDetail(post));
+    return AppVoiceActionResult.success('${target.label}已開啟。');
+  }
+
+  void _syncVoiceNavigationState() {
+    if (widget.settingsTab) return;
+    final active = TickerMode.of(context);
+    if (_lastVoiceActive == active) return;
+    _lastVoiceActive = active;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) AppVoiceScopeRegistry.instance.navigationChanged();
+    });
+  }
+
+  void _sortPostsNewestFirst() {
+    _posts.sort((left, right) => right.createdAt.compareTo(left.createdAt));
+  }
 
   @override
   void initState() {
@@ -149,6 +278,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _deviceLocationService.addListener(_onDeviceLocationChanged);
     _loadUserData();
     _postsScrollController.addListener(_onPostsScroll);
+    if (!widget.settingsTab) AppVoiceScopeRegistry.instance.register(this);
   }
 
   void _restoreSnapshot() {
@@ -225,10 +355,13 @@ class _SettingsPageState extends State<SettingsPage> {
       if (!mounted) return;
       setState(() {
         _posts = page.items;
+        _sortPostsNewestFirst();
         _hasMorePosts = page.hasMore;
         _isLoadingPosts = false;
         _postsLoadError = false;
+        _voiceRevision++;
       });
+      AppVoiceScopeRegistry.instance.changed(this);
       _rememberSnapshot();
     } catch (_) {
       if (!mounted) return;
@@ -236,6 +369,7 @@ class _SettingsPageState extends State<SettingsPage> {
         _isLoadingPosts = false;
         _postsLoadError = true;
       });
+      AppVoiceScopeRegistry.instance.changed(this);
     }
   }
 
@@ -251,9 +385,12 @@ class _SettingsPageState extends State<SettingsPage> {
       if (!mounted) return;
       setState(() {
         _posts.addAll(page.items);
+        _sortPostsNewestFirst();
         _hasMorePosts = page.hasMore;
         _isLoadingMorePosts = false;
+        _voiceRevision++;
       });
+      AppVoiceScopeRegistry.instance.changed(this);
       _rememberSnapshot();
     } catch (_) {
       if (!mounted) return;
@@ -309,6 +446,7 @@ class _SettingsPageState extends State<SettingsPage> {
         _userData = profile?.data ?? _userData;
         _isLoading = false;
       });
+      AppVoiceScopeRegistry.instance.changed(this);
       _rememberSnapshot();
 
       final results = await Future.wait<Object?>([
@@ -328,6 +466,7 @@ class _SettingsPageState extends State<SettingsPage> {
         _pushHealth = _pushService.health;
         _isLoading = false;
       });
+      AppVoiceScopeRegistry.instance.changed(this);
       _rememberSnapshot();
       AppVoicePreferences.instance.updateRuntimeFeatureStatus(
         'proactive_care_enabled',
@@ -484,6 +623,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    _syncVoiceNavigationState();
     if (widget.settingsTab) return _buildSettingsTab(context);
     if (DreamyColors.isEtherealDrift(context)) return _buildDrift(context);
     return Scaffold(
@@ -892,7 +1032,12 @@ class _SettingsPageState extends State<SettingsPage> {
       post: post,
       isOwner: true,
       onDeleted: () {
-        setState(() => _posts.removeWhere((p) => p.id == post.id));
+        setState(() {
+          _posts.removeWhere((p) => p.id == post.id);
+          _voiceRevision++;
+          _selectedPostRef = null;
+        });
+        AppVoiceScopeRegistry.instance.changed(this);
         _rememberSnapshot();
       },
       onUpdated: (updated) {
@@ -900,7 +1045,10 @@ class _SettingsPageState extends State<SettingsPage> {
         setState(() {
           final index = _posts.indexWhere((item) => item.id == updated.id);
           if (index >= 0) _posts[index] = updated;
+          _sortPostsNewestFirst();
+          _voiceRevision++;
         });
+        AppVoiceScopeRegistry.instance.changed(this);
         _rememberSnapshot();
       },
       postService: _postService,
@@ -1277,6 +1425,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   void dispose() {
+    if (!widget.settingsTab) AppVoiceScopeRegistry.instance.unregister(this);
     AppVoiceSettingsSync.instance.removeListener(_handleVoiceSettingsSync);
     _pushService.removeListener(_onPushStateChanged);
     _deviceLocationService.removeListener(_onDeviceLocationChanged);

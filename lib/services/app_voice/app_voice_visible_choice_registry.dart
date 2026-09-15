@@ -11,6 +11,7 @@ String? appVoiceVisibleChoiceAction(String value) {
   }
   if (RegExp(
     r'^(取消|不要|不用|不同意|算了|先不要|幫我取消|取消吧|'
+    r'這次先不用|這次不用|先不用|'
     r'cancel|cancelled|no)$',
     caseSensitive: false,
   ).hasMatch(compact)) {

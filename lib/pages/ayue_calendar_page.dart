@@ -341,6 +341,38 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     }
   }
 
+  Future<void> _editPersonalEvent(AyueCalendarEvent event) async {
+    if (_saving || event.sourceType != 'personal' || event.allDay) return;
+    final draft = await showDialog<_CalendarDraft>(
+      context: context,
+      builder: (context) =>
+          _CalendarEditorDialog(event: event, editPersonal: true),
+    );
+    if (draft == null || _saving) return;
+    setState(() => _saving = true);
+    try {
+      await _service.updateCalendarEvent(
+        userId: widget.userId,
+        event: event,
+        changes: <String, dynamic>{
+          'title': draft.title,
+          'date': draft.date,
+          'start_time': draft.startTime,
+          'end_time': draft.endTime,
+          'location': draft.location,
+          'notes': draft.notes,
+        },
+      );
+      AppSession.instance.calendarRevision.value++;
+      await _load();
+    } on AyueV3ApiException catch (error) {
+      if (error.statusCode == 409) await _load();
+      if (mounted) _showError(error.toString());
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
   Future<void> _withdrawReschedule(AyueCalendarEvent event) async {
     if (_saving) return;
     setState(() => _saving = true);
@@ -362,6 +394,33 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Map<String, dynamic> _voiceScreenContent(List<AyueCalendarEvent> events) {
+    String dateOf(DateTime? value) =>
+        value == null ? '' : value.toLocal().toIso8601String().split('T').first;
+    String timeOf(DateTime? value) => value == null
+        ? ''
+        : value.toLocal().toIso8601String().substring(11, 16);
+    return <String, dynamic>{
+      'kind': 'calendar_events',
+      'content_permission': 'calendar_read',
+      'title': '阿月行事曆',
+      'item_count': events.length,
+      'truncated': events.length > 20,
+      'items': [
+        for (final event in events.take(20))
+          <String, dynamic>{
+            'title': event.title,
+            'date': dateOf(event.startAt),
+            'start_time': timeOf(event.startAt),
+            'end_time': timeOf(event.endAt),
+            'location': event.location,
+            'source_type': event.sourceType,
+            'status': event.status,
+          },
+      ],
+    };
   }
 
   @override
@@ -395,6 +454,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
             localId: event.eventId,
             revision: event.revision,
             attributes: {
+              'source_type': event.sourceType,
               'date':
                   event.startAt?.toLocal().toIso8601String().split('T').first ??
                   '',
@@ -411,13 +471,15 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
             },
             actions: [
               'ui.target.select',
-              if (event.status != 'cancelled') ...[
+              if (event.sourceType == 'personal' &&
+                  event.status != 'cancelled') ...[
                 'calendar.update',
                 'calendar.cancel',
               ],
             ],
           ),
       ],
+      screenContent: _voiceScreenContent(displayEvents),
       child: Scaffold(
         appBar: AppBar(
           title: const Text('阿月行事曆'),
@@ -504,6 +566,19 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
                 final isGoogle = event.sourceType == 'google';
                 final card = _CalendarEventCard(
                   event: event,
+                  showEdit:
+                      !isGoogle &&
+                      event.sourceType == 'personal' &&
+                      !event.allDay &&
+                      event.status != 'cancelled',
+                  onEdit:
+                      !isGoogle &&
+                          _canEdit &&
+                          event.sourceType == 'personal' &&
+                          !event.allDay &&
+                          event.status != 'cancelled'
+                      ? () => _editPersonalEvent(event)
+                      : null,
                   showReschedule:
                       !isGoogle &&
                       event.sourceType == 'date' &&
@@ -551,18 +626,22 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
 
 class _CalendarEventCard extends StatelessWidget {
   final AyueCalendarEvent event;
+  final VoidCallback? onEdit;
   final VoidCallback? onCancel;
   final VoidCallback? onReschedule;
   final VoidCallback? onWithdraw;
+  final bool showEdit;
   final bool showCancel;
   final bool showReschedule;
   final bool showWithdraw;
 
   const _CalendarEventCard({
     required this.event,
+    this.onEdit,
     this.onCancel,
     this.onReschedule,
     this.onWithdraw,
+    this.showEdit = false,
     this.showCancel = false,
     this.showReschedule = false,
     this.showWithdraw = false,
@@ -721,13 +800,28 @@ class _CalendarEventCard extends StatelessWidget {
               ),
             ),
           ],
-          if (showCancel || showReschedule || showWithdraw) ...[
+          if (showEdit || showCancel || showReschedule || showWithdraw) ...[
             const SizedBox(height: 8),
-            SizedBox(
-              height: 40,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.end,
+            Align(
+              alignment: Alignment.centerRight,
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 4,
+                runSpacing: 2,
                 children: [
+                  if (showEdit)
+                    OutlinedButton(
+                      onPressed: onEdit,
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        textStyle: const TextStyle(fontSize: AppFontSize.small),
+                      ),
+                      child: const Text('編輯'),
+                    ),
                   if (showCancel)
                     TextButton(
                       onPressed: onCancel,
@@ -797,8 +891,9 @@ class _CalendarDraft {
 
 class _CalendarEditorDialog extends StatefulWidget {
   final AyueCalendarEvent? event;
+  final bool editPersonal;
 
-  const _CalendarEditorDialog({this.event});
+  const _CalendarEditorDialog({this.event, this.editPersonal = false});
 
   @override
   State<_CalendarEditorDialog> createState() => _CalendarEditorDialogState();
@@ -819,7 +914,8 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
   late TimeOfDay _start;
   late TimeOfDay _end;
 
-  bool get _isReschedule => widget.event != null;
+  bool get _isReschedule => widget.event != null && !widget.editPersonal;
+  bool get _isPersonalEdit => widget.event != null && widget.editPersonal;
 
   @override
   void initState() {
@@ -848,7 +944,11 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: Text(
-        _isReschedule ? '提出約會改期' : '新增行程',
+        _isReschedule
+            ? '提出約會改期'
+            : _isPersonalEdit
+            ? '編輯行程'
+            : '新增行程',
         style: const TextStyle(
           fontSize: AppFontSize.medium,
           fontWeight: FontWeight.bold,
@@ -974,7 +1074,13 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
             visualDensity: VisualDensity.compact,
             textStyle: const TextStyle(fontSize: AppFontSize.small),
           ),
-          child: Text(_isReschedule ? '送出改期' : '建立'),
+          child: Text(
+            _isReschedule
+                ? '送出改期'
+                : _isPersonalEdit
+                ? '儲存'
+                : '建立',
+          ),
         ),
       ],
     );

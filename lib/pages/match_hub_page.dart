@@ -10,6 +10,7 @@ import '../services/app_session.dart';
 import '../services/app_voice/app_voice_conversation_updates.dart';
 import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_scope.dart';
+import '../services/app_voice/app_voice_visible_choice_registry.dart';
 import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/match_hub_cards.dart';
@@ -78,6 +79,7 @@ class _MatchHubPageState extends State<MatchHubPage>
   String? _focusError;
   final ScrollController _scroll = ScrollController();
   StreamSubscription<AppVoiceConversationUpdate>? _voiceUpdateSubscription;
+  final Map<String, Object> _voiceChoiceOwners = <String, Object>{};
 
   @override
   AppVoicePageContext get voiceContext =>
@@ -493,7 +495,11 @@ class _MatchHubPageState extends State<MatchHubPage>
     });
   }
 
-  Future<void> _decide(Map<String, dynamic> card, String action) async {
+  Future<void> _decide(
+    Map<String, dynamic> card,
+    String action, {
+    bool voiceActivation = false,
+  }) async {
     final userId = _userId;
     final id = hubMatchId(card);
     if (userId == null ||
@@ -508,7 +514,7 @@ class _MatchHubPageState extends State<MatchHubPage>
     setState(() => _busy.add(id));
     try {
       List<String> explicitReasons = const [];
-      if (action == 'decline') {
+      if (action == 'decline' && !voiceActivation) {
         final reasons = await showDeclineReasonDialog(
           context,
           reasons: AyueMatchProposalProjection.declineReasons(card),
@@ -643,6 +649,63 @@ class _MatchHubPageState extends State<MatchHubPage>
     );
   }
 
+  bool _isVoiceCardVisible(String id) {
+    final cardContext = _cardKeys[id]?.currentContext;
+    if (cardContext == null) return false;
+    final box = cardContext.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return false;
+    final rect = box.localToGlobal(Offset.zero) & box.size;
+    return rect.overlaps(Offset.zero & MediaQuery.sizeOf(cardContext));
+  }
+
+  void _syncVoiceChoiceRegistrations() {
+    if (!mounted) return;
+    final replyable = <String, Map<String, dynamic>>{
+      for (final card in _cards)
+        if (canReplyToHubInvitation(card) && hubMatchId(card).isNotEmpty)
+          hubMatchId(card): card,
+    };
+    for (final entry in _voiceChoiceOwners.entries.toList()) {
+      if (!replyable.containsKey(entry.key)) {
+        AppVoiceVisibleChoiceRegistry.instance.unregister(entry.value);
+        _voiceChoiceOwners.remove(entry.key);
+      }
+    }
+    for (final entry in replyable.entries) {
+      final id = entry.key;
+      final card = entry.value;
+      final owner = _voiceChoiceOwners.putIfAbsent(id, Object.new);
+      AppVoiceVisibleChoiceRegistry.instance.register(
+        owner,
+        choiceId: '$id:${hubRevision(card)}',
+        isCurrentRoute: () =>
+            mounted && (ModalRoute.of(context)?.isCurrent ?? true),
+        isVisible: () => _isVoiceCardVisible(id),
+        isAvailable: () {
+          final current = _cards.where((item) => hubMatchId(item) == id);
+          return mounted &&
+              current.length == 1 &&
+              !_busy.contains(id) &&
+              !_unverifiedIds.contains(id) &&
+              !_offline &&
+              !AppSession.instance.readOnly &&
+              canReplyToHubInvitation(current.single);
+        },
+        onSelected: (_, action) async {
+          final current = _cards
+              .where((item) => hubMatchId(item) == id)
+              .toList(growable: false);
+          if (current.length != 1) throw StateError('match_invitation_stale');
+          await _decide(
+            current.single,
+            action == 'confirm' ? 'accept' : 'decline',
+            voiceActivation: true,
+          );
+        },
+      );
+    }
+  }
+
   Widget _notice(BuildContext context, String text, {VoidCallback? onRetry}) =>
       Padding(
         padding: const EdgeInsets.only(bottom: 16),
@@ -659,8 +722,34 @@ class _MatchHubPageState extends State<MatchHubPage>
         ),
       );
 
+  Map<String, dynamic> _voiceScreenContent(List<Map<String, dynamic>> cards) {
+    return <String, dynamic>{
+      'kind': 'match_invitations',
+      'content_permission': 'match_read',
+      'title': '阿月牽線',
+      'item_count': cards.length,
+      'truncated': _cards.length > cards.length,
+      'items': [
+        for (final card in cards)
+          <String, dynamic>{
+            'title': AyueMatchProposalProjection.nicknameOf(card).isNotEmpty
+                ? AyueMatchProposalProjection.nicknameOf(card)
+                : hubInvitationTopic(card).isNotEmpty
+                ? hubInvitationTopic(card)
+                : '牽線邀請',
+            'summary': AyueMatchProposalProjection.sourceSummaryOf(card),
+            'status': hubStatus(card),
+            'stage': card['stage']?.toString() ?? '',
+          },
+      ],
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncVoiceChoiceRegistrations();
+    });
     final focus = widget.initialFocusMatchId?.trim() ?? '';
     final focusedCards = _cards
         .where((card) => hubMatchId(card) == focus)
@@ -701,18 +790,19 @@ class _MatchHubPageState extends State<MatchHubPage>
     }.contains(_searchStatus);
     final retryHistory =
         _historyRetryAfter == null || !_now().isBefore(_historyRetryAfter!);
+    final visibleCards = <Map<String, dynamic>>[
+      ?primary,
+      if (_otherInvitationsExpanded) ...other,
+      ...unknown,
+      if (_historyExpanded) ...history,
+    ];
     return AppVoiceSurface(
       ownerId: _userId ?? '',
       scope: 'match_hub',
       ready: !_loading && !_offline && !AppSession.instance.readOnly,
       actions: const ['match.query', 'ayue.public_query', 'ui.target.select'],
       targets: [
-        for (final card in [
-          ?primary,
-          if (_otherInvitationsExpanded) ...other,
-          ...unknown,
-          if (_historyExpanded) ...history,
-        ])
+        for (final card in visibleCards)
           AppVoiceTarget(
             key: hubMatchId(card),
             localId: hubMatchId(card),
@@ -732,6 +822,7 @@ class _MatchHubPageState extends State<MatchHubPage>
             ],
           ),
       ],
+      screenContent: _voiceScreenContent(visibleCards),
       child: Scaffold(
         extendBodyBehindAppBar: true,
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -975,6 +1066,10 @@ class _MatchHubPageState extends State<MatchHubPage>
 
   @override
   void dispose() {
+    for (final owner in _voiceChoiceOwners.values) {
+      AppVoiceVisibleChoiceRegistry.instance.unregister(owner);
+    }
+    _voiceChoiceOwners.clear();
     AppVoiceScopeRegistry.instance.unregister(this);
     unawaited(_voiceUpdateSubscription?.cancel());
     _poll.dispose();

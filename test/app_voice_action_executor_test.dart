@@ -20,6 +20,7 @@ import 'package:dating_app/pages/main_page.dart';
 import 'package:dating_app/pages/match_chat_page.dart';
 import 'package:dating_app/pages/match_hub_page.dart';
 import 'package:dating_app/pages/chat_room_page.dart';
+import 'package:dating_app/pages/create_post_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -212,6 +213,23 @@ void main() {
       final preferences = AppVoicePreferences();
       await preferences.load();
       await preferences.setPermission('navigation', true);
+      var roomCreateCalls = 0;
+      final ayueV3 = AyueV3ApiService(
+        client: MockClient((request) async {
+          if (request.method == 'POST' && request.url.path == '/api/ai_rooms') {
+            roomCreateCalls++;
+            return http.Response(
+              '{"room":{"room_id":"voice-matching-room"}}',
+              200,
+              headers: const <String, String>{
+                'content-type': 'application/json; charset=utf-8',
+              },
+            );
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+      addTearDown(ayueV3.dispose);
       await tester.pumpWidget(
         MaterialApp(
           navigatorKey: navigatorKey,
@@ -224,6 +242,7 @@ void main() {
       final executor = AppVoiceActionExecutor(
         navigatorKey,
         auth: _ExecutorAuth(),
+        ayueV3: ayueV3,
         preferences: preferences,
       );
 
@@ -236,6 +255,10 @@ void main() {
       await tester.pump();
       expect((await first).success, isTrue);
       expect(find.byType(MatchChatPage), findsOneWidget);
+      expect(
+        tester.widget<MatchChatPage>(find.byType(MatchChatPage)).aiRoomId,
+        'voice-matching-room',
+      );
 
       navigatorKey.currentState!.pop();
       await tester.pumpAndSettle();
@@ -253,6 +276,24 @@ void main() {
       await tester.pump();
       expect((await second).success, isTrue);
       expect(find.byType(MatchChatPage), findsOneWidget);
+      expect(roomCreateCalls, 1);
+      expect(
+        tester.widget<MatchChatPage>(find.byType(MatchChatPage)).aiRoomId,
+        'voice-matching-room',
+      );
+
+      final openChatList = executor.execute(
+        const AppVoiceAction(
+          actionId: 'leave-ayue-for-chat-list',
+          intent: 'app.navigate',
+          arguments: <String, dynamic>{'destination': 'chat'},
+          confirmed: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect((await openChatList).success, isTrue);
+      expect(find.byType(MatchChatPage), findsNothing);
+      expect(find.text('main'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
     },
@@ -263,9 +304,18 @@ void main() {
     () async {
       var streamCalls = 0;
       final client = MockClient((request) async {
+        if (request.method == 'POST' && request.url.path == '/api/ai_rooms') {
+          return http.Response(
+            '{"room":{"room_id":"voice-matching-room"}}',
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }
         expect(request.url.path, '/api/direct_chat/stream');
         final body = jsonDecode(request.body);
-        expect(body, isNot(contains('ai_room_id')));
+        expect(body['ai_room_id'], 'voice-matching-room');
         streamCalls++;
         return _finalAyueReply(streamCalls == 1 ? '配對還在進行中。' : '還沒有新的配對結果。');
       });
@@ -303,6 +353,61 @@ void main() {
       expect(update.userId, 'voice-owner');
     },
   );
+
+  testWidgets('confirmed new match starts the canonical search directly', (
+    tester,
+  ) async {
+    final previousUser = AppSession.instance.user;
+    final previousMode = AppSession.instance.mode;
+    AppSession.instance.user = _ExecutorAuth().owner.toMap();
+    AppSession.instance.mode = SessionMode.online;
+    addTearDown(() {
+      AppSession.instance.user = previousUser;
+      AppSession.instance.mode = previousMode;
+    });
+    Map<String, dynamic>? requestBody;
+    Uri? requestUri;
+    final ayue = AyueV3ApiService(
+      client: MockClient((request) async {
+        requestUri = request.url;
+        requestBody = jsonDecode(request.body) as Map<String, dynamic>;
+        return http.Response(
+          '{"status":"queued"}',
+          200,
+          headers: const <String, String>{
+            'content-type': 'application/json; charset=utf-8',
+          },
+        );
+      }),
+    );
+    final navigatorKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(navigatorKey: navigatorKey, home: const _MainTabHarness()),
+    );
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    await preferences.setPermission('match_ayue', true);
+    await preferences.setPermission('match_actions', true);
+    final executor = AppVoiceActionExecutor(
+      navigatorKey,
+      auth: _ExecutorAuth(),
+      ayueV3: ayue,
+      preferences: preferences,
+    );
+
+    final pending = executor.execute(
+      _action('match.ayue_query', <String, dynamic>{'question': '新的配對'}),
+    );
+    await tester.pumpAndSettle();
+    final result = await pending;
+
+    expect(result.success, isTrue, reason: result.message);
+    expect(result.message, contains('已開始尋找新的配對對象'));
+    expect(requestUri?.path, '/api/match/request');
+    expect(requestBody?['confirmed'], isTrue);
+    expect(requestBody?['force_new'], isTrue);
+    expect(requestBody?['source'], 'explicit_next');
+  });
 
   test(
     'matching progress reads canonical status without asking Ayue',
@@ -378,6 +483,59 @@ void main() {
       expect(statusReads, 1);
     },
   );
+
+  testWidgets('concurrent post commands reuse the first draft page', (
+    tester,
+  ) async {
+    final session = AppSession.instance;
+    final previousUser = session.user;
+    final previousMode = session.mode;
+    final previousReady = session.profileReady;
+    session.user = _SelfAuth().owner.toMap();
+    session.mode = SessionMode.online;
+    session.profileReady = true;
+    addTearDown(() {
+      session.user = previousUser;
+      session.mode = previousMode;
+      session.profileReady = previousReady;
+    });
+    final navigatorKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(navigatorKey: navigatorKey, home: const _MainTabHarness()),
+    );
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    await preferences.setPermission('post_draft', true);
+    final executor = AppVoiceActionExecutor(
+      navigatorKey,
+      auth: _SelfAuth(),
+      preferences: preferences,
+    );
+
+    final first = executor.execute(
+      const AppVoiceAction(
+        actionId: 'post-caption-first',
+        intent: 'post.open_draft',
+        arguments: <String, dynamic>{'caption': '第一段文字'},
+        confirmed: true,
+      ),
+    );
+    final second = executor.execute(
+      const AppVoiceAction(
+        actionId: 'post-caption-second',
+        intent: 'post.open_draft',
+        arguments: <String, dynamic>{'caption': '第二段文字'},
+        confirmed: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final results = await Future.wait([first, second]);
+
+    expect(results.every((result) => result.success), isTrue);
+    expect(find.byType(CreatePostPage), findsOneWidget);
+    expect(find.text('第二段文字'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   test(
     'voice lists real accepted contacts and resolves a spoken recipient',
@@ -711,6 +869,15 @@ void main() {
     () async {
       final sent = <Map<String, dynamic>>[];
       final client = MockClient((request) async {
+        if (request.method == 'POST' && request.url.path == '/api/ai_rooms') {
+          return http.Response(
+            '{"room":{"room_id":"voice-matching-room"}}',
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }
         final body = jsonDecode(request.body) as Map<String, dynamic>;
         sent.add(body);
         if (sent.length == 1) {
@@ -1167,6 +1334,219 @@ void main() {
     },
   );
 
+  test('Google-only calendar query does not read the App calendar', () async {
+    final previousUser = AppSession.instance.user;
+    final previousMode = AppSession.instance.mode;
+    AppSession.instance.user = <String, dynamic>{r'$id': 'voice-owner'};
+    AppSession.instance.mode = SessionMode.online;
+    addTearDown(() {
+      AppSession.instance.user = previousUser;
+      AppSession.instance.mode = previousMode;
+    });
+    final gateway = FakeGoogleCalendarGateway(
+      status: const GoogleCalendarConnectionStatus(
+        state: GoogleCalendarConnectionState.connected,
+        connected: true,
+      ),
+      events: <AyueCalendarEvent>[
+        AyueCalendarEvent.fromJson(<String, dynamic>{
+          'event_id': 'google-only',
+          'source_type': 'google',
+          'status': 'confirmed',
+          'title': '月底 Google 計畫',
+          'start_at': '2026-09-30T18:00:00+08:00',
+          'end_at': '2026-09-30T19:00:00+08:00',
+          'timezone': 'Asia/Taipei',
+          'location': '',
+          'notes': '',
+          'revision': 0,
+        }),
+      ],
+    );
+    GoogleCalendarConnectionController.instanceForTesting =
+        GoogleCalendarConnectionController(gateway: gateway);
+    var appCalendarReads = 0;
+    final client = MockClient((request) async {
+      appCalendarReads++;
+      return http.Response('unexpected App calendar request', 500);
+    });
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    final executor = AppVoiceActionExecutor(
+      GlobalKey<NavigatorState>(),
+      auth: _FailingAuth(),
+      ayueV3: AyueV3ApiService(client: client),
+      preferences: preferences,
+      now: () => DateTime(2026, 9, 15, 9),
+    );
+
+    final result = await executor.execute(
+      _action('calendar.query', <String, dynamic>{
+        'source': 'google',
+        'start_date': '2026-09-15',
+        'end_date': '2026-10-14',
+      }),
+    );
+
+    expect(result.success, isTrue, reason: result.message);
+    expect(result.message, contains('月底 Google 計畫'));
+    expect(result.message, contains('Google 日曆'));
+    expect(appCalendarReads, 0);
+    expect(gateway.eventCalls, 1);
+  });
+
+  test('personal calendar query never reads Google Calendar', () async {
+    final previousUser = AppSession.instance.user;
+    final previousMode = AppSession.instance.mode;
+    AppSession.instance.user = <String, dynamic>{r'$id': 'voice-owner'};
+    AppSession.instance.mode = SessionMode.online;
+    addTearDown(() {
+      AppSession.instance.user = previousUser;
+      AppSession.instance.mode = previousMode;
+    });
+    final gateway = FakeGoogleCalendarGateway(
+      status: const GoogleCalendarConnectionStatus(
+        state: GoogleCalendarConnectionState.connected,
+        connected: true,
+      ),
+    );
+    GoogleCalendarConnectionController.instanceForTesting =
+        GoogleCalendarConnectionController(gateway: gateway);
+    final client = MockClient((request) async {
+      if (request.url.path == '/api/calendar/settings') {
+        return http.Response('{"mediator_calendar_access":true}', 200);
+      }
+      return http.Response(
+        jsonEncode(<String, dynamic>{
+          'events': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'event_id': 'personal-only',
+              'source_type': 'personal',
+              'status': 'confirmed',
+              'title': 'App 個人計畫',
+              'start_at': '2026-09-16T10:00:00+08:00',
+              'end_at': '2026-09-16T11:00:00+08:00',
+              'timezone': 'Asia/Taipei',
+              'location': '',
+              'notes': '',
+              'revision': 1,
+            },
+            <String, dynamic>{
+              'event_id': 'shared-date',
+              'source_type': 'date',
+              'status': 'confirmed',
+              'title': '不應混入的共同約會',
+              'start_at': '2026-09-17T10:00:00+08:00',
+              'end_at': '2026-09-17T11:00:00+08:00',
+              'timezone': 'Asia/Taipei',
+              'location': '',
+              'notes': '',
+              'revision': 1,
+            },
+          ],
+        }),
+        200,
+        headers: const <String, String>{
+          'content-type': 'application/json; charset=utf-8',
+        },
+      );
+    });
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    final executor = AppVoiceActionExecutor(
+      GlobalKey<NavigatorState>(),
+      auth: _FailingAuth(),
+      ayueV3: AyueV3ApiService(client: client),
+      preferences: preferences,
+      now: () => DateTime(2026, 9, 15, 9),
+    );
+
+    final result = await executor.execute(
+      _action('calendar.query', <String, dynamic>{
+        'source': 'personal',
+        'range': 'week',
+      }),
+    );
+
+    expect(result.success, isTrue, reason: result.message);
+    expect(result.message, contains('App 個人計畫'));
+    expect(result.message, isNot(contains('不應混入的共同約會')));
+    expect(gateway.statusCalls, 0);
+    expect(gateway.eventCalls, 0);
+  });
+
+  test(
+    'long calendar range keeps month-end Google events in its summary',
+    () async {
+      final previousUser = AppSession.instance.user;
+      final previousMode = AppSession.instance.mode;
+      AppSession.instance.user = <String, dynamic>{r'$id': 'voice-owner'};
+      AppSession.instance.mode = SessionMode.online;
+      addTearDown(() {
+        AppSession.instance.user = previousUser;
+        AppSession.instance.mode = previousMode;
+      });
+      final events = List<AyueCalendarEvent>.generate(20, (index) {
+        final date = DateTime(2026, 9, 16).add(Duration(days: index));
+        final dateText =
+            '${date.year.toString().padLeft(4, '0')}-'
+            '${date.month.toString().padLeft(2, '0')}-'
+            '${date.day.toString().padLeft(2, '0')}';
+        return AyueCalendarEvent.fromJson(<String, dynamic>{
+          'event_id': 'google-$index',
+          'source_type': 'google',
+          'status': 'confirmed',
+          'title': dateText == '2026-09-30' ? '月底重要計畫' : '一般行程 $index',
+          'start_at': '${dateText}T10:00:00+08:00',
+          'end_at': '${dateText}T11:00:00+08:00',
+          'timezone': 'Asia/Taipei',
+          'location': '',
+          'notes': '',
+          'revision': 0,
+        });
+      });
+      final gateway = FakeGoogleCalendarGateway(
+        status: const GoogleCalendarConnectionStatus(
+          state: GoogleCalendarConnectionState.connected,
+          connected: true,
+        ),
+        events: events,
+      );
+      GoogleCalendarConnectionController.instanceForTesting =
+          GoogleCalendarConnectionController(gateway: gateway);
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _FailingAuth(),
+        ayueV3: AyueV3ApiService(
+          client: MockClient((_) async => http.Response('unexpected', 500)),
+        ),
+        preferences: preferences,
+        now: () => DateTime(2026, 9, 15, 9),
+      );
+
+      final result = await executor.execute(
+        _action('calendar.query', <String, dynamic>{
+          'source': 'google',
+          'start_date': '2026-09-15',
+          'end_date': '2026-10-14',
+        }),
+      );
+
+      expect(result.success, isTrue, reason: result.message);
+      expect(result.data['count'], 20);
+      expect((result.data['events'] as List<dynamic>), hasLength(20));
+      expect(result.message, contains('月底重要計畫'));
+      expect(
+        (result.data['events'] as List<dynamic>).any(
+          (event) => (event as Map<String, dynamic>)['title'] == '月底重要計畫',
+        ),
+        isTrue,
+      );
+    },
+  );
+
   test('calendar query respects the shared Ayue calendar permission', () async {
     final previousUser = AppSession.instance.user;
     AppSession.instance.user = <String, dynamic>{r'$id': 'voice-owner'};
@@ -1282,6 +1662,61 @@ void main() {
     expect(result.message, isNot(contains('不應出現')));
   });
 
+  test('personal calendar mutation refuses a shared date event', () async {
+    final previousUser = AppSession.instance.user;
+    AppSession.instance.user = <String, dynamic>{r'$id': 'voice-owner'};
+    addTearDown(() => AppSession.instance.user = previousUser);
+    final requests = <http.Request>[];
+    final client = MockClient((request) async {
+      requests.add(request);
+      return http.Response(
+        jsonEncode(<String, dynamic>{
+          'events': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'event_id': 'shared-date-1',
+              'source_type': 'date',
+              'status': 'confirmed',
+              'title': '和小美晚餐',
+              'start_at': '2026-09-20T18:00:00+08:00',
+              'end_at': '2026-09-20T20:00:00+08:00',
+              'timezone': 'Asia/Taipei',
+              'location': '餐廳',
+              'notes': '',
+              'revision': 3,
+            },
+          ],
+        }),
+        200,
+        headers: const <String, String>{
+          'content-type': 'application/json; charset=utf-8',
+        },
+      );
+    });
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    await preferences.setPermission('calendar_write', true);
+    final executor = AppVoiceActionExecutor(
+      GlobalKey<NavigatorState>(),
+      auth: _FailingAuth(),
+      ayueV3: AyueV3ApiService(client: client),
+      preferences: preferences,
+      now: () => DateTime(2026, 9, 15, 9),
+    );
+
+    final result = await executor.execute(
+      _action('calendar.update', <String, dynamic>{
+        'target': '和小美晚餐',
+        'start_time': '19:00',
+      }),
+    );
+
+    expect(result.success, isFalse);
+    expect(result.errorCode, 'unsupported');
+    expect(result.message, contains('共同約會'));
+    expect(requests, hasLength(1));
+    expect(requests.single.method, 'GET');
+  });
+
   test(
     'calendar create update and cancel call direct canonical APIs',
     () async {
@@ -1368,6 +1803,92 @@ void main() {
       expect(updateBody['expected_revision'], 1);
       expect(updateBody['start_time'], '11:00');
       expect(updateBody['end_time'], '12:00');
+    },
+  );
+
+  test(
+    'calendar cancellation uses an explicit date to disambiguate titles',
+    () async {
+      final requests = <http.Request>[];
+      final client = MockClient((request) async {
+        requests.add(request);
+        if (request.method == 'GET') {
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'events': [
+                {
+                  'event_id': 'dinner-20',
+                  'source_type': 'personal',
+                  'status': 'confirmed',
+                  'title': '晚餐',
+                  'start_at': '2026-09-20T18:00:00+08:00',
+                  'end_at': '2026-09-20T19:00:00+08:00',
+                  'timezone': 'Asia/Taipei',
+                  'location': '',
+                  'notes': '',
+                  'revision': 1,
+                },
+                {
+                  'event_id': 'dinner-30',
+                  'source_type': 'personal',
+                  'status': 'confirmed',
+                  'title': '晚餐',
+                  'start_at': '2026-09-30T18:00:00+08:00',
+                  'end_at': '2026-09-30T19:00:00+08:00',
+                  'timezone': 'Asia/Taipei',
+                  'location': '',
+                  'notes': '',
+                  'revision': 2,
+                },
+              ],
+            }),
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'event': {
+              'event_id': 'dinner-30',
+              'source_type': 'personal',
+              'status': 'cancelled',
+              'title': '晚餐',
+              'start_at': '2026-09-30T18:00:00+08:00',
+              'end_at': '2026-09-30T19:00:00+08:00',
+              'timezone': 'Asia/Taipei',
+              'location': '',
+              'notes': '',
+              'revision': 3,
+            },
+          }),
+          200,
+          headers: const <String, String>{
+            'content-type': 'application/json; charset=utf-8',
+          },
+        );
+      });
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      await preferences.setPermission('calendar_write', true);
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _ExecutorAuth(),
+        ayueV3: AyueV3ApiService(client: client),
+        preferences: preferences,
+        now: () => DateTime(2026, 9, 15, 9),
+      );
+
+      final result = await executor.execute(
+        _action('calendar.cancel', <String, dynamic>{
+          'target': '晚餐',
+          'date': '2026-09-30',
+        }),
+      );
+
+      expect(result.success, isTrue, reason: result.message);
+      expect(requests.last.url.path, '/api/calendar/events/dinner-30/cancel');
     },
   );
 
@@ -1532,6 +2053,63 @@ void main() {
       expect(result.message, contains('編輯個人資料'));
       expect(result.message, contains('台中市西區'));
       expect(streamCalls, 0);
+    },
+  );
+
+  test(
+    'personal routine actions save run and delete an allowlisted template',
+    () async {
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      await preferences.setPermission('memory_read', true);
+      final ayue = AyueV3ApiService(
+        client: MockClient((request) async {
+          expect(request.url.path, '/api/profile/memories');
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'memories': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'key': 'coffee',
+                  'label': '安靜咖啡店',
+                  'stance': 'like',
+                  'category': 'preference',
+                },
+              ],
+            }),
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }),
+      );
+      addTearDown(ayue.dispose);
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _ExecutorAuth(),
+        ayueV3: ayue,
+        preferences: preferences,
+      );
+
+      final saved = await executor.execute(
+        _action('routine.save', <String, dynamic>{
+          'name': '咖啡偏好',
+          'template_id': 'search_memory',
+          'arguments': <String, dynamic>{'query': '咖啡'},
+        }),
+      );
+      final run = await executor.execute(
+        _action('routine.run', <String, dynamic>{'name': '咖啡偏好'}),
+      );
+      final deleted = await executor.execute(
+        _action('routine.delete', <String, dynamic>{'name': '咖啡偏好'}),
+      );
+
+      expect(saved.success, isTrue, reason: saved.message);
+      expect(run.success, isTrue, reason: run.message);
+      expect(run.message, contains('安靜咖啡店'));
+      expect(deleted.success, isTrue, reason: deleted.message);
+      expect(preferences.routineSummaries, isEmpty);
     },
   );
 }

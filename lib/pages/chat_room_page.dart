@@ -1242,6 +1242,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
           ],
         ),
       ],
+      screenContent: _voiceScreenContent(),
       child: Scaffold(
         backgroundColor: isDrift
             ? Colors.transparent
@@ -1757,6 +1758,36 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   }
 
   String _formatMessageDate(DateTime dt) => '${dt.year}年${dt.month}月${dt.day}日';
+
+  Map<String, dynamic> _voiceScreenContent() {
+    final readable = _messages
+        .where((message) => !message.isPending && !message.isFailed)
+        .toList(growable: false);
+    final visible = readable.length <= 20
+        ? readable
+        : readable.sublist(readable.length - 20);
+    return <String, dynamic>{
+      'kind': 'chat_messages',
+      'content_permission': 'chat_content',
+      'title': widget.otherUserName,
+      'item_count': readable.length,
+      'truncated': readable.length > visible.length,
+      'items': [
+        for (final message in visible)
+          <String, dynamic>{
+            'role': message.senderId == widget.currentUserId
+                ? 'user'
+                : 'contact',
+            'text': message.content.trim().isNotEmpty
+                ? message.content
+                : message.media == null
+                ? ''
+                : '[圖片訊息]',
+            'timestamp': message.timestamp.toIso8601String(),
+          },
+      ],
+    };
+  }
 
   bool _sameMessages(List<ChatMessage> left, List<ChatMessage> right) {
     if (left.length != right.length) return false;

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:dating_app/pages/match_hub_page.dart';
 import 'package:dating_app/pages/match_chat_page.dart';
 import 'package:dating_app/services/app_session.dart';
+import 'package:dating_app/services/app_voice/app_voice_visible_choice_registry.dart';
 import 'package:dating_app/services/ayue_v3_api_service.dart';
 import 'package:dating_app/services/match_hub_cards.dart';
 import 'package:dating_app/theme/app_theme.dart';
@@ -179,6 +180,54 @@ void main() {
       api.dispose();
     },
   );
+
+  testWidgets('the visible MatchHub decision can be activated by voice once', (
+    tester,
+  ) async {
+    var card = invitation('voice-card');
+    final requests = <Map<String, dynamic>>[];
+    final api = AyueV3ApiService(
+      client: MockClient((request) async {
+        if (request.method == 'POST') {
+          requests.add(jsonDecode(request.body) as Map<String, dynamic>);
+          card = invitation(
+            'voice-card',
+            status: 'accepted',
+            stage: 'completed',
+            revision: 1,
+          );
+          return response({
+            'status': 'success',
+            'new_status': 'accepted',
+            'revision': 1,
+          });
+        }
+        if (request.url.path.endsWith('/status')) {
+          return response({
+            'hub_room_id': matchHubRoomId('owner'),
+            'hub_cards': hubStatus(card) == 'accepted' ? [] : [card],
+          });
+        }
+        return response({'messages': []});
+      }),
+    );
+
+    await showHub(tester, api);
+    await tester.pump();
+    expect(AppVoiceVisibleChoiceRegistry.instance.hasActionableChoice, isTrue);
+
+    final result = await AppVoiceVisibleChoiceRegistry.instance.activate(
+      'confirm',
+    );
+    await tester.pumpAndSettle();
+
+    expect(result.activated, isTrue);
+    expect(requests, hasLength(1));
+    expect(requests.single['action'], 'accept');
+    expect(AppVoiceVisibleChoiceRegistry.instance.hasActionableChoice, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+    api.dispose();
+  });
 
   test(
     'ordinary messages never become invitations and terminal status wins over completed stage',

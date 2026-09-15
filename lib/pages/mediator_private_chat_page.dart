@@ -91,10 +91,48 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
   Completer<(AyueV3FinalResponse?, String?)>? _voiceChoiceOutcome;
   bool _initialVoiceMessageSent = false;
 
+  Map<String, dynamic> _voiceScreenContent() {
+    final readable = _messages
+        .where(
+          (message) => !message.isPending && message.text.trim().isNotEmpty,
+        )
+        .toList(growable: false);
+    final visible = readable.length <= 20
+        ? readable
+        : readable.sublist(readable.length - 20);
+    return <String, dynamic>{
+      'kind': 'private_ayue_messages',
+      'content_permission': 'private_ayue',
+      'title': widget.otherUserName,
+      'item_count': readable.length,
+      'truncated': readable.length > visible.length,
+      'items': [
+        for (final message in visible)
+          <String, dynamic>{
+            'role': message.isMe ? 'user' : 'ayue',
+            'text': message.text,
+            if (message.timestamp > 0)
+              'timestamp': DateTime.fromMillisecondsSinceEpoch(
+                (message.timestamp * 1000).round(),
+                isUtc: true,
+              ).toIso8601String(),
+          },
+      ],
+    };
+  }
+
   @override
   AppVoicePageContext get voiceContext => AppVoicePageContext(
     scope: 'ayue_private',
     featureStatus: <String, dynamic>{'contact_name': widget.otherUserName},
+    screen: <String, dynamic>{
+      'surface_id': 'private_chat',
+      'ready': !_isLoading && !_isSending,
+      'items': const <Map<String, dynamic>>[],
+      'selected_ref': '',
+      'available_actions': const ['ayue.private_query', 'ui.choice.activate'],
+      'content': _voiceScreenContent(),
+    },
   );
 
   @override
@@ -211,6 +249,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
         ),
       );
     _isLoading = false;
+    AppVoiceScopeRegistry.instance.changed(this);
   }
 
   @override
@@ -308,6 +347,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
             ..addAll(pendingLocals);
           _isLoading = false;
         });
+        AppVoiceScopeRegistry.instance.changed(this);
 
         if (!silent || (hasChanged && wasNearBottom)) {
           _scrollToEnd();
@@ -365,23 +405,38 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     AyueV3FinalResponse? response;
     String? error;
     if (choiceAction != null) {
-      final completion = Completer<(AyueV3FinalResponse?, String?)>();
-      _voiceChoiceOutcome = completion;
-      final button = await AppVoiceVisibleChoiceRegistry.instance.activate(
-        choiceAction,
-      );
-      if (!button.activated) {
-        if (identical(_voiceChoiceOutcome, completion)) {
-          _voiceChoiceOutcome = null;
+      // Voice actions can arrive before ChatChoiceControls has completed its
+      // post-frame registry registration. Prefer the choice in this page's
+      // own authoritative message list, and use the registry only as a
+      // compatibility fallback for a just-rendered card.
+      final pendingChoice = _latestPendingChoice();
+      if (pendingChoice != null) {
+        await _sendMessage(
+          overrideText: '',
+          choiceId: pendingChoice.id,
+          choiceAction: choiceAction,
+          onResponse: (value) => response = value,
+          onError: (value) => error = value,
+        );
+      } else {
+        final completion = Completer<(AyueV3FinalResponse?, String?)>();
+        _voiceChoiceOutcome = completion;
+        final button = await AppVoiceVisibleChoiceRegistry.instance.activate(
+          choiceAction,
+        );
+        if (!button.activated) {
+          if (identical(_voiceChoiceOutcome, completion)) {
+            _voiceChoiceOutcome = null;
+          }
+          return AppVoiceActionResult.failure(button.message);
         }
-        return AppVoiceActionResult.failure(button.message);
+        final outcome = await completion.future.timeout(
+          const Duration(minutes: 2),
+          onTimeout: () => (null, '按鈕已觸發，但等待悄悄話結果逾時。'),
+        );
+        response = outcome.$1;
+        error = outcome.$2;
       }
-      final outcome = await completion.future.timeout(
-        const Duration(minutes: 2),
-        onTimeout: () => (null, '按鈕已觸發，但等待悄悄話結果逾時。'),
-      );
-      response = outcome.$1;
-      error = outcome.$2;
     } else {
       await _sendMessage(
         overrideText: prompt,
@@ -424,6 +479,16 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     return appVoiceVisibleChoiceAction(message);
   }
 
+  AyueChatChoice? _latestPendingChoice() {
+    for (final message in _messages.reversed) {
+      final choice = AyueChatChoice.tryParse(message.metadata['choice_prompt']);
+      if (choice != null && choice.state == 'pending' && !choice.isExpired) {
+        return choice;
+      }
+    }
+    return null;
+  }
+
   List<_PrivateChatEntry> _retainHistoryPresentationIdentities(
     List<_PrivateChatEntry> incoming,
   ) {
@@ -461,8 +526,20 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       return;
     }
     final text = (overrideText ?? _messageController.text).trim();
-    final isChoiceAction =
-        choiceId?.isNotEmpty == true && choiceAction?.isNotEmpty == true;
+    var effectiveChoiceId = choiceId;
+    var effectiveChoiceAction = choiceAction;
+    var isChoiceAction =
+        effectiveChoiceId?.isNotEmpty == true &&
+        effectiveChoiceAction?.isNotEmpty == true;
+    if (!isChoiceAction) {
+      final typedAction = _voiceChoiceAction(text);
+      final pendingChoice = typedAction == null ? null : _latestPendingChoice();
+      if (typedAction != null && pendingChoice != null) {
+        effectiveChoiceId = pendingChoice.id;
+        effectiveChoiceAction = typedAction;
+        isChoiceAction = true;
+      }
+    }
     if ((!isChoiceAction && text.isEmpty) || _isSending) {
       _completeVoiceChoice(null, '阿月正忙碌或悄悄話問題是空的。');
       onError?.call('阿月正忙碌或悄悄話問題是空的。');
@@ -484,7 +561,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
         ),
       );
       _isSending = true;
-      _processingChoiceId = isChoiceAction ? choiceId : null;
+      _processingChoiceId = isChoiceAction ? effectiveChoiceId : null;
     });
     _scrollToEnd(animated: true);
     _streamingPendingIndex = pendingIndex;
@@ -495,9 +572,9 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       await for (final event in _ayueV3Service.streamPrivateMessage(
         userId: widget.currentUserId,
         otherId: widget.otherUserId,
-        message: text,
-        choiceId: choiceId,
-        choiceAction: choiceAction,
+        message: isChoiceAction ? '' : text,
+        choiceId: effectiveChoiceId,
+        choiceAction: effectiveChoiceAction,
       )) {
         if (!mounted) return;
         if (event.type == 'tool_started' &&
@@ -564,6 +641,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
           );
         }
       });
+      AppVoiceScopeRegistry.instance.changed(this);
       _streamingPendingIndex = null;
       _streamingTextPacer.reset();
       _scrollToEnd(animated: true);
@@ -670,6 +748,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
         );
       }
     });
+    AppVoiceScopeRegistry.instance.changed(this);
   }
 
   void _appendStreamingToken(String fragment, int pendingIndex) {

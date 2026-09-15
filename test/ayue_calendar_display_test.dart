@@ -282,6 +282,104 @@ void main() {
   );
 
   testWidgets(
+    'personal calendar events can be edited without using shared-date APIs',
+    (tester) async {
+      final previousCache = AppCache.instanceForTesting;
+      final previousUser = AppSession.instance.user;
+      final previousMode = AppSession.instance.mode;
+      final cache = AppCache(store: MemoryCacheStore());
+      final requests = <http.Request>[];
+      AppCache.instanceForTesting = cache;
+      AppSession.instance.user = <String, dynamic>{r'\$id': 'owner'};
+      AppSession.instance.mode = SessionMode.online;
+      cache.allow('owner');
+      addTearDown(() {
+        AppCache.instanceForTesting = previousCache;
+        AppSession.instance.user = previousUser;
+        AppSession.instance.mode = previousMode;
+      });
+
+      Map<String, dynamic> event({String title = '晚餐', int revision = 1}) =>
+          <String, dynamic>{
+            'event_id': 'personal-edit-1',
+            'source_type': 'personal',
+            'status': 'confirmed',
+            'title': title,
+            'start_at': '2026-09-20T18:00:00+08:00',
+            'end_at': '2026-09-20T19:00:00+08:00',
+            'all_day': false,
+            'timezone': 'Asia/Taipei',
+            'location': '原本地點',
+            'notes': '原本備註',
+            'participants': <String>[],
+            'revision': revision,
+          };
+
+      final api = AyueV3ApiService(
+        client: MockClient((request) async {
+          requests.add(request);
+          if (request.method == 'GET' &&
+              request.url.path == '/api/calendar/events') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode(<String, dynamic>{
+                  'events': [event()],
+                }),
+              ),
+              200,
+            );
+          }
+          if (request.method == 'GET' &&
+              request.url.path == '/api/calendar/settings') {
+            return http.Response('{"mediator_calendar_access":true}', 200);
+          }
+          if (request.method == 'PATCH' &&
+              request.url.path == '/api/calendar/events/personal-edit-1') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode(<String, dynamic>{
+                  'event': event(title: '看電影', revision: 2),
+                }),
+              ),
+              200,
+            );
+          }
+          return http.Response('{}', 404);
+        }),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AyueCalendarPage(userId: 'owner', api: api),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(OutlinedButton, '編輯'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(OutlinedButton, '編輯'));
+      await tester.pumpAndSettle();
+      expect(find.text('編輯行程'), findsOneWidget);
+      final titleInput = find.byWidgetPredicate(
+        (widget) => widget is TextField && widget.decoration?.labelText == '標題',
+      );
+      await tester.enterText(titleInput, '看電影');
+      await tester.tap(find.widgetWithText(FilledButton, '儲存'));
+      await tester.pumpAndSettle();
+
+      final updateRequest = requests.firstWhere(
+        (request) =>
+            request.method == 'PATCH' &&
+            request.url.path == '/api/calendar/events/personal-edit-1',
+      );
+      final body = jsonDecode(updateRequest.body) as Map<String, dynamic>;
+      expect(body['title'], '看電影');
+      expect(body['expected_revision'], 1);
+      expect(body['start_time'], '18:00');
+      expect(body['end_time'], '19:00');
+    },
+  );
+
+  testWidgets(
     'Google events merge by time but stay outside Ayue voice targets and actions',
     (tester) async {
       final previousCache = AppCache.instanceForTesting;

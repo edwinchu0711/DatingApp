@@ -18,6 +18,8 @@ abstract interface class AppVoiceClient {
   bool get supportsLiveAudio;
   bool get supportsFullDuplex;
   bool get supportsStructuredConfirmation;
+  int get protocolVersion;
+  bool get supportsTasks;
 
   Future<void> prepare();
 
@@ -38,6 +40,13 @@ abstract interface class AppVoiceClient {
   void sendAudio(Uint8List bytes);
   void endAudio();
   void sendActionResult(String actionId, AppVoiceActionResult result);
+  void sendTaskCancel(String taskRef, {int? expectedRevision});
+  void sendTaskInteraction(
+    String action,
+    String taskRef, {
+    int? expectedRevision,
+    Map<String, dynamic>? values,
+  });
   Future<void> close();
   Future<void> dispose();
 }
@@ -64,6 +73,8 @@ class AppVoiceSocketClient implements AppVoiceClient {
   bool _supportsFullDuplex = false;
   bool _supportsStructuredConfirmation = false;
   bool _requiresAuthenticatedSession = false;
+  int _protocolVersion = 1;
+  bool _supportsTasks = false;
   String _consentVersion = _defaultConsentVersion;
 
   AppVoiceSocketClient({
@@ -92,6 +103,12 @@ class AppVoiceSocketClient implements AppVoiceClient {
   bool get supportsStructuredConfirmation => _supportsStructuredConfirmation;
 
   @override
+  int get protocolVersion => _protocolVersion;
+
+  @override
+  bool get supportsTasks => _supportsTasks;
+
+  @override
   Future<void> prepare() async {
     if (_capabilityLoaded) return;
     final response = await _http
@@ -108,13 +125,22 @@ class AppVoiceSocketClient implements AppVoiceClient {
         payload['consent_version']?.toString() ?? _defaultConsentVersion;
     final protocolVersion =
         int.tryParse(payload['protocol_version']?.toString() ?? '') ?? 1;
+    _protocolVersion = protocolVersion;
     _supportsLiveAudio =
         protocolVersion >= 2 && payload['gemini_live_audio'] == true;
     _supportsFullDuplex =
         protocolVersion >= 3 && payload['full_duplex_live'] == true;
     _supportsStructuredConfirmation =
         protocolVersion >= 2 && payload['structured_confirmation'] == true;
-    _requiresAuthenticatedSession = payload['session_memory'] == true;
+    _supportsTasks =
+        protocolVersion >= 4 &&
+        payload['task_service'] == true &&
+        (int.tryParse(payload['task_protocol_version']?.toString() ?? '') ??
+                0) >=
+            1;
+    _requiresAuthenticatedSession =
+        payload['authenticated_session_required'] == true ||
+        payload['session_memory'] == true;
     _capabilityLoaded = true;
   }
 
@@ -160,6 +186,7 @@ class AppVoiceSocketClient implements AppVoiceClient {
             'consent_accepted_at': DateTime.now().toUtc().toIso8601String(),
             'input_mode': inputMode,
             'output_mode': outputMode,
+            'client_protocol_version': protocolVersion,
           }),
         )
         .timeout(const Duration(seconds: 10));
@@ -212,6 +239,7 @@ class AppVoiceSocketClient implements AppVoiceClient {
         'ticket': ticket,
         'input_mode': inputMode,
         'output_mode': outputMode,
+        'client_protocol_version': protocolVersion,
         'context': context.toJson(),
       }),
     );
@@ -301,6 +329,55 @@ class AppVoiceSocketClient implements AppVoiceClient {
       'action_id': actionId,
       ...result.toJson(),
     });
+  }
+
+  @override
+  void sendTaskCancel(String taskRef, {int? expectedRevision}) {
+    _send(<String, dynamic>{
+      'type': 'task_cancel',
+      'task_ref': taskRef,
+      'expected_revision': ?expectedRevision,
+    });
+  }
+
+  @override
+  void sendTaskInteraction(
+    String action,
+    String taskRef, {
+    int? expectedRevision,
+    Map<String, dynamic>? values,
+  }) {
+    if (!const <String>{'retry', 'input', 'dismiss', 'undo'}.contains(action)) {
+      return;
+    }
+    _send(<String, dynamic>{
+      'type': 'task_$action',
+      'task_ref': taskRef,
+      'expected_revision': ?expectedRevision,
+      if (action == 'input' && values != null) 'values': values,
+    });
+  }
+
+  Future<List<AppVoiceTask>> loadTasks({String filter = 'all'}) async {
+    if (!supportsTasks) return const <AppVoiceTask>[];
+    final jwt = await _jwtProvider().timeout(const Duration(seconds: 5));
+    if (jwt.trim().isEmpty) {
+      throw StateError('app_voice_authenticated_session_required');
+    }
+    final response = await _http
+        .get(
+          Uri.parse('$_baseUrl/api/app-voice/tasks?filter=$filter&limit=20'),
+          headers: <String, String>{'Authorization': 'Bearer ${jwt.trim()}'},
+        )
+        .timeout(const Duration(seconds: 10));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw StateError('app_voice_tasks_failed');
+    }
+    final payload = _decode(response.body);
+    return <AppVoiceTask>[
+      for (final item in payload['tasks'] as List? ?? const <dynamic>[])
+        if (item is Map) AppVoiceTask.fromJson(Map<String, dynamic>.from(item)),
+    ];
   }
 
   @override

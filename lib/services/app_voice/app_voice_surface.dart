@@ -15,11 +15,13 @@ class AppVoiceSurface extends StatefulWidget {
     required this.child,
     this.ready = true,
     this.autoSelectSingle = false,
+    this.screenContent = const <String, dynamic>{},
   });
   final String ownerId, scope;
   final List<AppVoiceTarget> targets;
   final List<String> actions;
   final bool ready, autoSelectSingle;
+  final Map<String, dynamic> screenContent;
   final Widget child;
   @override
   State<AppVoiceSurface> createState() => _AppVoiceSurfaceState();
@@ -49,6 +51,7 @@ class _AppVoiceSurfaceState extends State<AppVoiceSurface>
       widget.scope,
       widget.ready,
       widget.actions,
+      widget.screenContent,
       for (final item in widget.targets.take(20))
         [item.key, item.localId, item.namespace, item.revision, item.toJson()],
     ]);
@@ -113,6 +116,7 @@ class _AppVoiceSurfaceState extends State<AppVoiceSurface>
           _targets.where((e) => e.key == _selectedKey).firstOrNull?.ref ?? '',
       'available_actions': widget.actions,
       'truncated': widget.targets.length > _targets.length,
+      if (widget.screenContent.isNotEmpty) 'content': widget.screenContent,
     },
   );
   @override
