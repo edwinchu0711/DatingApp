@@ -19,11 +19,15 @@ void main() {
       expect(preferences.interactionMode, AppVoiceInteractionMode.animated);
       expect(
         AppVoiceInteractionController.movementDuration,
-        const Duration(milliseconds: 380),
+        const Duration(milliseconds: 507),
       );
       expect(
         AppVoiceInteractionController.characterDelay,
         const Duration(milliseconds: 36),
+      );
+      expect(
+        AppVoiceInteractionController.minimumTypingDuration,
+        const Duration(milliseconds: 800),
       );
 
       var delayCalls = 0;
@@ -333,6 +337,35 @@ void main() {
     expect(observed.length, greaterThan(3));
     expect(observed.last, target);
   });
+
+  test(
+    'a new action resumes progressive typing after an earlier barge-in',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      final controller = AppVoiceInteractionController(
+        preferences: preferences,
+        delay: (_) async {},
+      )..updateEnvironment(const Size(400, 800), reduceMotion: false);
+      addTearDown(controller.dispose);
+      final textController = TextEditingController();
+      addTearDown(textController.dispose);
+      final observed = <String>[];
+      textController.addListener(() => observed.add(textController.text));
+
+      controller.cancelVisuals();
+      controller.resumeForAction();
+      await controller.typeText(
+        textController,
+        '新的語音動作要看得到逐字輸入',
+        tapFirst: false,
+      );
+
+      expect(observed.length, greaterThan(3));
+      expect(observed.last, '新的語音動作要看得到逐字輸入');
+    },
+  );
 
   test('queued animations keep action order and never overlap', () async {
     SharedPreferences.setMockInitialValues(<String, Object>{});

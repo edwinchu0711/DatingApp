@@ -5,8 +5,7 @@ import 'dart:async';
 import '../services/app_session.dart';
 import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_scope.dart';
-import '../services/calendar_cache.dart';
-import '../services/cache/app_cache.dart';
+import '../services/calendar_repository.dart';
 import '../services/google_calendar_api_service.dart';
 import '../services/google_calendar_connection_controller.dart';
 import 'package:flutter/material.dart';
@@ -27,7 +26,10 @@ class AyueCalendarPage extends StatefulWidget {
 
 class _AyueCalendarPageState extends State<AyueCalendarPage>
     implements AppVoicePageScope {
-  late final AyueV3ApiService _service = widget.api ?? AyueV3ApiService();
+  late final CalendarRepository _calendarRepository = widget.api == null
+      ? CalendarRepository.instance
+      : CalendarRepository(api: widget.api);
+  late final StreamSubscription<CalendarUpdate> _calendarSubscription;
   List<AyueCalendarEvent> _events = const [];
   List<AyueCalendarEvent> _googleEvents = const [];
   bool _loading = true;
@@ -37,6 +39,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
   bool _synced = false;
   bool _wasReadOnly = false;
   DateTime? _googleCachedAt;
+  final int _sessionEpoch = AppSession.instance.epoch;
   bool get _canEdit => _synced && !AppSession.instance.readOnly && !_saving;
   late final GoogleCalendarConnectionController _googleCalendar =
       GoogleCalendarConnectionController.instance;
@@ -69,6 +72,14 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     AppSession.instance.addListener(_sessionChanged);
     AppSession.instance.calendarRevision.addListener(_calendarChanged);
     _googleCalendar.addListener(_googleCalendarChanged);
+    _calendarSubscription = _calendarRepository.updates.listen((update) {
+      if (!mounted ||
+          update.ownerId != widget.userId ||
+          AppSession.instance.epoch != _sessionEpoch) {
+        return;
+      }
+      _applySnapshot(update.snapshot);
+    });
     _restoreAndLoad();
   }
 
@@ -89,11 +100,11 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     final reconnect = _wasReadOnly && !readOnly;
     _wasReadOnly = readOnly;
     setState(() {});
-    if (reconnect) unawaited(_load());
+    if (reconnect) unawaited(_load(forceRefresh: true));
   }
 
   void _calendarChanged() {
-    if (mounted) unawaited(_load());
+    if (mounted) unawaited(_load(forceRefresh: true));
   }
 
   @override
@@ -102,7 +113,8 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     AppSession.instance.removeListener(_sessionChanged);
     AppSession.instance.calendarRevision.removeListener(_calendarChanged);
     _googleCalendar.removeListener(_googleCalendarChanged);
-    if (widget.api == null) _service.dispose();
+    _calendarSubscription.cancel();
+    if (widget.api != null) _calendarRepository.dispose();
     super.dispose();
   }
 
@@ -112,138 +124,54 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
   }
 
   Future<void> _restoreAndLoad() async {
-    final saved = await CalendarCache().load(widget.userId);
-    if (!mounted) return;
-    if (saved != null) {
-      setState(() {
-        _events = (saved['events'] as List? ?? [])
-            .whereType<Map>()
-            .map(
-              (e) => AyueCalendarEvent.fromJson(Map<String, dynamic>.from(e)),
-            )
-            .toList();
-        _googleEvents = (saved['google_events'] as List? ?? [])
-            .whereType<Map>()
-            .map(
-              (e) => AyueCalendarEvent.fromJson(Map<String, dynamic>.from(e)),
-            )
-            .where((event) => event.sourceType == 'google')
-            .toList();
-        _googleCachedAt = DateTime.tryParse(
-          saved['google_saved_at']?.toString() ?? '',
-        )?.toUtc();
-        _mediatorAccess = saved['mediator_access'] != false;
-        _loading = false;
-      });
+    try {
+      final snapshot = await _calendarRepository.load(widget.userId);
+      if (!mounted) return;
+      _applySnapshot(snapshot);
+    } catch (error) {
+      if (!mounted) return;
+      if (AppSession.instance.readOnly) {
+        setState(() => _loading = false);
+      } else {
+        _showError(error.toString());
+        setState(() => _loading = false);
+      }
     }
-    if (AppSession.instance.readOnly) {
-      setState(() => _loading = false);
-      return;
-    }
-    await _load();
   }
 
-  Future<void> _load({bool forceGoogle = false}) async {
-    if (_refreshing || AppSession.instance.readOnly) return;
+  Future<void> _load({
+    bool forceGoogle = false,
+    bool forceRefresh = false,
+  }) async {
+    if (_refreshing) return;
     _refreshing = true;
-    final ticket = AppCache.instance.generation(widget.userId);
-    final now = DateTime.now();
     try {
-      try {
-        final results = await Future.wait<dynamic>([
-          _service.getCalendarEvents(
-            userId: widget.userId,
-            from: now.subtract(const Duration(days: 1)),
-            to: now.add(const Duration(days: 90)),
-          ),
-          _service.getMediatorCalendarAccess(widget.userId),
-        ]);
-        if (!mounted || !AppCache.instance.isCurrent(widget.userId, ticket)) {
-          return;
-        }
-        setState(() {
-          _synced = true;
-          _events = results[0] as List<AyueCalendarEvent>;
-          _mediatorAccess = results[1] as bool;
-        });
-        await _saveCalendarCache(ticket);
-      } catch (error) {
-        if (mounted) _showError(error.toString());
+      final snapshot = await _calendarRepository.load(
+        widget.userId,
+        forceRefresh: forceRefresh || forceGoogle,
+        forceGoogle: forceGoogle,
+      );
+      if (mounted) _applySnapshot(snapshot);
+    } catch (error) {
+      if (mounted && !AppSession.instance.readOnly) {
+        _showError(error.toString());
       }
-      await _loadGoogleEvents(force: forceGoogle, ticket: ticket);
     } finally {
       _refreshing = false;
       if (mounted) setState(() => _loading = false);
     }
   }
 
-  Future<void> _saveCalendarCache(int ticket) {
-    return CalendarCache().save(
-      widget.userId,
-      _events,
-      _mediatorAccess,
-      ticket,
-      googleEvents: _googleEvents,
-      googleSavedAt: _googleCachedAt,
-    );
-  }
-
-  bool _googleCacheIsFresh(DateTime now) {
-    final savedAt = _googleCachedAt;
-    if (savedAt == null) return false;
-    final age = now.toUtc().difference(savedAt.toUtc());
-    return !age.isNegative && age <= CalendarCache.googleFreshness;
-  }
-
-  Future<void> _loadGoogleEvents({bool force = false, int? ticket}) async {
-    if (AppSession.instance.readOnly) {
-      return;
-    }
-    final now = DateTime.now();
-    final cacheTicket = ticket ?? AppCache.instance.generation(widget.userId);
-    try {
-      await _googleCalendar.ensureLoaded(widget.userId, force: force);
-      if (!_googleCalendar.connected) {
-        if (_googleCalendar.errorMessage != null) return;
-        if (mounted && (_googleEvents.isNotEmpty || _googleCachedAt != null)) {
-          setState(() {
-            _googleEvents = const [];
-            _googleCachedAt = null;
-          });
-          await _saveCalendarCache(cacheTicket);
-        }
-        return;
-      }
-      if (!force && _googleCacheIsFresh(now)) return;
-      final events = await _googleCalendar.fetchEvents(
-        widget.userId,
-        from: now.subtract(const Duration(days: 1)),
-        to: now.add(const Duration(days: 90)),
-      );
-      if (!mounted || AppSession.instance.userId != widget.userId) {
-        return;
-      }
-      if (AppSession.instance.readOnly) {
-        return;
-      }
-      if (!_googleCalendar.connected) {
-        if (_googleEvents.isNotEmpty || _googleCachedAt != null) {
-          setState(() {
-            _googleEvents = const [];
-            _googleCachedAt = null;
-          });
-          await _saveCalendarCache(cacheTicket);
-        }
-        return;
-      }
-      setState(() {
-        _googleEvents = events;
-        _googleCachedAt = DateTime.now().toUtc();
-      });
-      await _saveCalendarCache(cacheTicket);
-    } on GoogleCalendarApiException {
-      // Keep the last successful user-scoped snapshot on transient failures.
-    }
+  void _applySnapshot(CalendarSnapshot snapshot) {
+    if (!mounted) return;
+    setState(() {
+      _synced = true;
+      _events = List<AyueCalendarEvent>.of(snapshot.events);
+      _googleEvents = List<AyueCalendarEvent>.of(snapshot.googleEvents);
+      _mediatorAccess = snapshot.mediatorAccess;
+      _googleCachedAt = snapshot.googleSavedAt;
+      _loading = false;
+    });
   }
 
   Future<void> _createEvent() async {
@@ -254,7 +182,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     if (draft == null || _saving) return;
     setState(() => _saving = true);
     try {
-      await _service.createCalendarEvent(
+      await _calendarRepository.createEvent(
         userId: widget.userId,
         title: draft.title,
         date: draft.date,
@@ -308,7 +236,10 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     );
     if (confirmed != true) return;
     try {
-      await _service.cancelCalendarEvent(userId: widget.userId, event: event);
+      await _calendarRepository.cancelEvent(
+        userId: widget.userId,
+        event: event,
+      );
       await _load();
     } on AyueV3ApiException catch (error) {
       if (error.statusCode == 409) await _load();
@@ -324,7 +255,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     if (draft == null || _saving) return;
     setState(() => _saving = true);
     try {
-      await _service.rescheduleCalendarEvent(
+      await _calendarRepository.rescheduleEvent(
         userId: widget.userId,
         event: event,
         date: draft.date,
@@ -352,7 +283,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     if (draft == null || _saving) return;
     setState(() => _saving = true);
     try {
-      await _service.updateCalendarEvent(
+      await _calendarRepository.updateEvent(
         userId: widget.userId,
         event: event,
         changes: <String, dynamic>{
@@ -364,7 +295,6 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
           'notes': draft.notes,
         },
       );
-      AppSession.instance.calendarRevision.value++;
       await _load();
     } on AyueV3ApiException catch (error) {
       if (error.statusCode == 409) await _load();
@@ -378,7 +308,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     if (_saving) return;
     setState(() => _saving = true);
     try {
-      await _service.cancelCalendarReschedule(
+      await _calendarRepository.cancelReschedule(
         userId: widget.userId,
         event: event,
       );

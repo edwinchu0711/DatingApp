@@ -49,10 +49,12 @@ class AppVoiceInteractionController extends ChangeNotifier {
   String _typingPreview = '';
   DateTime? _suppressUntil;
 
-  static const Duration movementDuration = Duration(milliseconds: 380);
+  // 0.75x the previous cursor speed (380ms / 0.75 ≈ 507ms).
+  static const Duration movementDuration = Duration(milliseconds: 507);
   static const Duration pressDuration = Duration(milliseconds: 90);
   static const Duration releaseDuration = Duration(milliseconds: 55);
   static const Duration characterDelay = Duration(milliseconds: 36);
+  static const Duration minimumTypingDuration = Duration(milliseconds: 800);
 
   bool get visible => _visible;
   bool get pressed => _pressed;
@@ -64,6 +66,12 @@ class AppVoiceInteractionController extends ChangeNotifier {
       !_reduceMotion &&
       !_viewport.isEmpty &&
       (_suppressUntil == null || DateTime.now().isAfter(_suppressUntil!));
+
+  /// A newly authorized action may animate even if the previous speech turn
+  /// cancelled an older cursor/typing sequence during barge-in.
+  void resumeForAction() {
+    _suppressUntil = null;
+  }
 
   /// Called by the root overlay. It intentionally does not notify while a
   /// widget is being built.
@@ -388,13 +396,20 @@ class AppVoiceInteractionController extends ChangeNotifier {
         }
         final remaining = finalText.length - prefix;
         final chunk = math.max(1, (remaining / 84).ceil());
+        final steps = math.max(1, (remaining / chunk).ceil());
+        final stepDelay = Duration(
+          milliseconds: math.max(
+            characterDelay.inMilliseconds,
+            (minimumTypingDuration.inMilliseconds / steps).ceil(),
+          ),
+        );
         for (var end = prefix + chunk; end <= finalText.length; end += chunk) {
           if (generation != _generation || !animationsEnabled) break;
           _setControllerText(
             controller,
             finalText.substring(0, math.min(end, finalText.length)),
           );
-          await _delay(characterDelay);
+          await _delay(stepDelay);
         }
       } finally {
         _setControllerText(controller, finalText);

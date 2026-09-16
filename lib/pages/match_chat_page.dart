@@ -1148,6 +1148,136 @@ class _MatchChatPageState extends State<MatchChatPage>
     }
   }
 
+  String _structuredReplyFallback(AyueV3FinalResponse response) {
+    if (response.placeCards.isNotEmpty) {
+      return '我找到 ${response.placeCards.length} 個符合的地點，已經整理在下方。';
+    }
+    if (response.presentationBlocks.isNotEmpty) {
+      return '我已經把查詢結果整理在下方。';
+    }
+    if (response.sources.isNotEmpty) {
+      return '我查到相關資料了，參考來源已整理在下方。';
+    }
+    if (response.interactionBlocksV1.isNotEmpty ||
+        response.choicePrompt != null) {
+      return '我已經整理好需要你確認的選項。';
+    }
+    if (response.mediatorCard != null) {
+      return '我整理好一則牽線提案了。';
+    }
+    return '這次查詢已完成，但文字回覆沒有完整送達，請再問我一次。';
+  }
+
+  Future<({AyueV3FinalResponse response, String reply})?>
+  _recoverReplyAfterStreamFailure(String userId) async {
+    final knownIds = <String>{
+      for (final message in _messages)
+        if (!message.isMe && message.id.trim().isNotEmpty) message.id.trim(),
+    };
+    final knownSignatures = <String>{
+      for (final message in _messages)
+        if (!message.isMe)
+          '${message.timestamp}|${message.text.trim()}|${message.isMediatorCard}',
+    };
+    for (final delay in const <Duration>[
+      Duration.zero,
+      Duration(milliseconds: 400),
+      Duration(milliseconds: 1200),
+    ]) {
+      if (delay > Duration.zero) await Future<void>.delayed(delay);
+      if (!mounted) return null;
+      try {
+        late final List<_ChatEntry> incoming;
+        late final bool hasMore;
+        String assessmentState = _assessmentState;
+        String assessmentKind = _assessmentKind;
+        int? assessmentRevision = _assessmentRevision;
+        String? roomTitle;
+        final roomId = widget.aiRoomId?.trim() ?? '';
+        if (roomId.isNotEmpty) {
+          final json = await _ayueV3Service.getAiRoomMessages(
+            userId: userId,
+            aiRoomId: roomId,
+            limit: _initialMessagePageSize,
+          );
+          incoming = (json['messages'] as List? ?? const <dynamic>[])
+              .whereType<Map>()
+              .map(
+                (message) => _entryFromMessage(
+                  Map<String, dynamic>.from(message),
+                  userId,
+                ),
+              )
+              .toList(growable: false);
+          hasMore = json['has_more'] == true;
+          assessmentState = json['assessment_state']?.toString() ?? '';
+          assessmentKind = json['assessment_kind']?.toString() ?? '';
+          assessmentRevision = json['assessment_revision'] is int
+              ? json['assessment_revision'] as int
+              : int.tryParse(json['assessment_revision']?.toString() ?? '');
+          final room = json['ai_room'];
+          if (room is Map) roomTitle = room['title']?.toString().trim();
+        } else {
+          final state = await _ayueV3Service.getPublicConversationState(
+            userId,
+            limit: _initialMessagePageSize,
+          );
+          incoming = state.messages
+              .map((message) => _entryFromMessage(message, userId))
+              .toList(growable: false);
+          hasMore = state.hasMore;
+          assessmentState = state.assessmentState;
+          assessmentKind = state.assessmentKind;
+          assessmentRevision = state.assessmentRevision;
+        }
+        _ChatEntry? recovered;
+        for (final message in incoming.reversed) {
+          if (message.isMe || message.text.trim().isEmpty) continue;
+          final knownById =
+              message.id.trim().isNotEmpty &&
+              knownIds.contains(message.id.trim());
+          final signature =
+              '${message.timestamp}|${message.text.trim()}|${message.isMediatorCard}';
+          if (!knownById && !knownSignatures.contains(signature)) {
+            recovered = message;
+            break;
+          }
+        }
+        if (recovered == null) continue;
+        if (!mounted) return null;
+        setState(() {
+          markRoomSynced();
+          _replaceRecentHistory(incoming, hasMore: hasMore);
+          _hasMoreHistory = hasMore;
+          _oldestMessageTimestamp = _messages.isEmpty
+              ? null
+              : _messages.first.timestamp;
+          _assessmentState = assessmentState;
+          _assessmentKind = assessmentKind;
+          _assessmentRevision = assessmentRevision;
+          if (roomTitle?.isNotEmpty == true) _currentRoomTitle = roomTitle!;
+          _streamingVisibleText = '';
+        });
+        AppVoiceScopeRegistry.instance.changed(this);
+        _scrollToEnd();
+        final metadata = recovered.metadata;
+        final response = AyueV3FinalResponse.fromJson(<String, dynamic>{
+          'reply': recovered.text,
+          'presentation_blocks': metadata['presentation_blocks'],
+          'place_cards': metadata['place_cards'],
+          'sources': metadata['sources'],
+          'interaction_blocks_v1': metadata['interaction_blocks_v1'],
+          'choice_prompt': metadata['choice_prompt'],
+        });
+        return (response: response, reply: recovered.text);
+      } catch (_) {
+        // The original stream error remains authoritative if history recovery
+        // cannot prove that a new assistant message was durably saved.
+      }
+    }
+    return null;
+  }
+
   Future<void> _sendMessage({
     String? overrideText,
     String? assessmentAction,
@@ -1298,9 +1428,16 @@ class _MatchChatPageState extends State<MatchChatPage>
         if (response.choicePrompt != null)
           'choice_prompt': response.choicePrompt!.toJson(),
       };
-      final replies = response.messages.isNotEmpty
+      final rawReplies = response.messages.isNotEmpty
           ? response.messages
           : <String>[response.reply];
+      final nonEmptyReplies = rawReplies
+          .map((reply) => reply.trim())
+          .where((reply) => reply.isNotEmpty)
+          .toList(growable: false);
+      final replies = nonEmptyReplies.isNotEmpty
+          ? nonEmptyReplies
+          : <String>[_structuredReplyFallback(response)];
       final streamedReplyWasVisible = _streamingVisibleText.isNotEmpty;
       final completedReplies = response.interactionBlocksV1.isNotEmpty
           ? <String>[
@@ -1320,10 +1457,7 @@ class _MatchChatPageState extends State<MatchChatPage>
                   .join('\n\n'),
             ]
           : replies;
-      final voiceReply = replies
-          .map((item) => item.trim())
-          .where((item) => item.isNotEmpty)
-          .join('\n\n');
+      final voiceReply = replies.join('\n\n');
       setState(() {
         for (var index = 0; index < completedReplies.length; index++) {
           final reply = completedReplies[index].trim();
@@ -1342,11 +1476,7 @@ class _MatchChatPageState extends State<MatchChatPage>
         _streamingVisibleText = '';
       });
       AppVoiceScopeRegistry.instance.changed(this);
-      if (voiceReply.isNotEmpty) {
-        onReply?.call(voiceReply);
-      } else {
-        onError?.call('配對阿月這次沒有文字回覆。');
-      }
+      onReply?.call(voiceReply);
       _streamingTextPacer.reset();
       final mediatorCard = response.mediatorCard;
       if (mediatorCard != null) {
@@ -1369,20 +1499,35 @@ class _MatchChatPageState extends State<MatchChatPage>
       unawaited(_refreshChoiceStates());
     } catch (e) {
       await _streamingTextPacer.drain();
-      if (mounted && _streamingTextPacer.hasVisibleText) {
+      final recovered = mounted
+          ? await _recoverReplyAfterStreamFailure(userId)
+          : null;
+      if (recovered != null) {
+        _applyFinalState(recovered.response);
+        final resolution = recovered.response.choiceResolution;
+        if (resolution != null) _applyChoiceProjection(resolution);
+        _completeVoiceChoice(recovered.response, null);
+        onResponse?.call(recovered.response);
+        onReply?.call(recovered.reply);
+        unawaited(_refreshChoiceStates());
+        return;
+      }
+      if (mounted) {
+        final visible = _streamingTextPacer.visibleText.trim();
         setState(() {
           _messages.add(
             _ChatEntry(
-              text: _softenAiCopy(
-                '${_streamingTextPacer.visibleText}\n\n（回覆中斷）',
-              ),
+              text: visible.isNotEmpty
+                  ? _softenAiCopy('$visible\n\n（回覆中斷）')
+                  : '這次查詢的連線中斷了。如果後端已經完成，重新整理後會補回聊天室；也可以再試一次。',
               isMe: false,
             ),
           );
           _streamingVisibleText = '';
         });
+        AppVoiceScopeRegistry.instance.changed(this);
+        _showError(e.toString());
       }
-      if (mounted) _showError(e.toString());
       _completeVoiceChoice(null, e.toString());
       onError?.call(e.toString());
       unawaited(_refreshChoiceStates());

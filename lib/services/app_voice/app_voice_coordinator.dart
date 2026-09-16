@@ -101,6 +101,54 @@ String canonicalizeAppVoiceConfirmation(String value, String? expected) {
 
   final actual = compact(spoken);
   final canonical = compact(target);
+  if (canonical == '確認開始配對') {
+    if (const <String>{
+          '可以',
+          '可以啊',
+          '可以的',
+          '沒問題',
+          '沒問題啊',
+          '好啊',
+          '好喔',
+          '好哦',
+          '行',
+          '行啊',
+          '來吧',
+          '對',
+          '對啊',
+          '對的',
+          '當然',
+          '當然可以',
+          '繼續',
+          '繼續吧',
+          '開始',
+          '開始吧',
+          '開始了',
+          '開始配對',
+          '開始配對吧',
+          '開始找',
+          '開始找人',
+          '開始找對象',
+          '就開始吧',
+          'start',
+          'startnow',
+          'goahead',
+          'proceed',
+          'letsgo',
+          'letsstart',
+          "let'sstart",
+          'sure',
+          'ok',
+          'okay',
+        }.contains(actual) ||
+        RegExp(
+          r'^(?:嗯(?:嗯)?|對(?:的|啊)?|當然|好(?:的|啊|喔|哦)?|可以|沒問題|行(?:啊)?|那(?:就)?|好那(?:就)?|我們|那我們|我想|我要|現在|先|直接|請|幫我){0,3}'
+          r'(?:開始|開始配對|開始找|開始找人|開始找對象)'
+          r'(?:吧|了|喔|哦|啊|看看|看看吧|試試|試試看|試試吧)?$',
+        ).hasMatch(actual)) {
+      return target;
+    }
+  }
   if (const <String>{
     '確認',
     '確定',
@@ -1561,6 +1609,8 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
             ? spokenPrompt
             : phrase.isEmpty
             ? '如果要繼續，請說「確認」。'
+            : phrase == '確認開始配對'
+            ? '要開始配對的話，說「開始」或「可以開始」。'
             : '如果要繼續，請說「$phrase」。';
         message = prompt;
         assistantReply = '';

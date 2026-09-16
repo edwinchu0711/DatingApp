@@ -8,6 +8,7 @@ import '../pages/login_page.dart';
 import '../pages/main_page.dart';
 import '../pages/personality_chat_page.dart';
 import '../pages/profile_setup_page.dart';
+import '../services/app_data_coordinator.dart';
 import '../services/app_session.dart';
 import '../services/auth_service.dart';
 import '../services/matchmaking_api_service.dart';
@@ -163,6 +164,10 @@ class _AuthenticatedEntryGateState extends State<AuthenticatedEntryGate> {
       userId: user.$id,
       api: _matchmakingService,
     );
+    final verifiedAnalysis = _access.analysisFor(user.$id);
+    if (verifiedAnalysis != null) {
+      AppDataCoordinator.instance.rememberAnalysis(user.$id, verifiedAnalysis);
+    }
     if (!mounted) return;
     if (state == OnboardingAccessState.error) {
       setState(() {

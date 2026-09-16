@@ -4,6 +4,8 @@ import '../widgets/cached_app_image.dart';
 import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
+import '../services/app_voice/app_voice_models.dart';
+import '../services/app_voice/app_voice_surface.dart';
 import '../services/chat_service.dart';
 import '../widgets/custom_widgets.dart';
 
@@ -121,9 +123,39 @@ class _BlockedUsersPageState extends State<BlockedUsersPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('安全與隱私')),
-      body: RefreshIndicator(onRefresh: _load, child: _buildBody(context)),
+    return AppVoiceSurface(
+      ownerId: widget.userId,
+      scope: 'blocked_users',
+      ready: !_loading && _error == null,
+      actions: const <String>[
+        'safety.blocked_users_query',
+        'safety.unblock_user',
+        'ui.target.select',
+      ],
+      targets: <AppVoiceTarget>[
+        for (final user in _users)
+          AppVoiceTarget(
+            key: user.id,
+            kind: 'blocked_user',
+            label: user.name,
+            localId: user.id,
+            actions: const <String>['safety.unblock_user', 'ui.target.select'],
+          ),
+      ],
+      screenContent: <String, dynamic>{
+        'kind': 'blocked_users',
+        'content_permission': 'safety_actions',
+        'title': '封鎖名單',
+        'item_count': _users.length,
+        'items': <Map<String, dynamic>>[
+          for (final user in _users)
+            <String, dynamic>{'title': user.name, 'status': '已封鎖'},
+        ],
+      },
+      child: Scaffold(
+        appBar: AppBar(title: const Text('安全與隱私')),
+        body: RefreshIndicator(onRefresh: _load, child: _buildBody(context)),
+      ),
     );
   }
 
@@ -180,32 +212,38 @@ class _BlockedUsersPageState extends State<BlockedUsersPage> {
             padding: EdgeInsets.fromLTRB(4, 8, 4, 16),
             child: Text(
               '已封鎖使用者',
-              style: TextStyle(fontSize: AppFontSize.large, fontWeight: FontWeight.w700),
+              style: TextStyle(
+                fontSize: AppFontSize.large,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           );
         }
         final user = _users[index - 1];
         final busy = _unblockingIds.contains(user.id);
-        return ListTile(
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 4,
-            vertical: 6,
-          ),
-          leading: _BlockedUserAvatar(
-            photoId: user.photoId,
-            authService: _authService,
-          ),
-          title: Text(user.name),
-          subtitle: const Text('已封鎖'),
-          trailing: TextButton(
-            onPressed: busy ? null : () => _unblock(user),
-            child: busy
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Text('解除封鎖'),
+        return AppVoiceTargetAnchor(
+          targetKey: user.id,
+          child: ListTile(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 4,
+              vertical: 6,
+            ),
+            leading: _BlockedUserAvatar(
+              photoId: user.photoId,
+              authService: _authService,
+            ),
+            title: Text(user.name),
+            subtitle: const Text('已封鎖'),
+            trailing: TextButton(
+              onPressed: busy ? null : () => _unblock(user),
+              child: busy
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text('解除封鎖'),
+            ),
           ),
         );
       },

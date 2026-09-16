@@ -22,6 +22,7 @@ import 'package:dating_app/pages/match_chat_page.dart';
 import 'package:dating_app/pages/match_hub_page.dart';
 import 'package:dating_app/pages/chat_room_page.dart';
 import 'package:dating_app/pages/create_post_page.dart';
+import 'package:dating_app/pages/mediator_private_chat_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -357,6 +358,236 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('returning to a main tab animates the visible back target', (
+    tester,
+  ) async {
+    final previousUser = AppSession.instance.user;
+    final previousMode = AppSession.instance.mode;
+    AppSession.instance.user = _ExecutorAuth().owner.toMap();
+    AppSession.instance.mode = SessionMode.offline;
+    addTearDown(() {
+      AppSession.instance.user = previousUser;
+      AppSession.instance.mode = previousMode;
+    });
+    final navigatorKey = GlobalKey<NavigatorState>();
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    await preferences.setPermission('navigation', true);
+    final interaction = _RecordingInteraction(preferences: preferences);
+    addTearDown(interaction.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigatorKey,
+        navigatorObservers: <NavigatorObserver>[
+          AppVoiceNavigationObserver.instance,
+        ],
+        home: const _MainTabHarness(),
+      ),
+    );
+    navigatorKey.currentState!.push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => const Scaffold(body: Text('details')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final executor = AppVoiceActionExecutor(
+      navigatorKey,
+      auth: _ExecutorAuth(),
+      preferences: preferences,
+      interaction: interaction,
+    );
+
+    final pending = executor.execute(
+      _action('app.navigate', <String, dynamic>{'destination': 'chat'}),
+    );
+    await tester.pumpAndSettle();
+    final result = await pending;
+
+    expect(result.success, isTrue, reason: result.message);
+    expect(interaction.taps, contains('voice.navigation.back'));
+    expect(
+      interaction.taps.indexOf('voice.navigation.back'),
+      lessThan(interaction.taps.indexOf('voice.nav.chat')),
+    );
+    expect(find.text('main'), findsOneWidget);
+  });
+
+  testWidgets('private Ayue open navigates without sending a question', (
+    tester,
+  ) async {
+    final previousUser = AppSession.instance.user;
+    final previousMode = AppSession.instance.mode;
+    AppSession.instance.user = _ExecutorAuth().owner.toMap();
+    AppSession.instance.mode = SessionMode.offline;
+    addTearDown(() {
+      AppSession.instance.user = previousUser;
+      AppSession.instance.mode = previousMode;
+    });
+    final navigatorKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigatorKey,
+        navigatorObservers: <NavigatorObserver>[
+          AppVoiceNavigationObserver.instance,
+        ],
+        home: const _MainTabHarness(),
+      ),
+    );
+    final matchmaking = MatchmakingApiService(
+      client: MockClient(
+        (_) async => http.Response(
+          jsonEncode(<String, dynamic>{
+            'contacts': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'id': 'friend-a',
+                'name': '對方',
+                'role': 'user',
+                'context': '',
+                'is_locked': false,
+              },
+            ],
+          }),
+          200,
+          headers: const <String, String>{
+            'content-type': 'application/json; charset=utf-8',
+          },
+        ),
+      ),
+    );
+    addTearDown(matchmaking.dispose);
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    await preferences.setPermission('private_ayue', true);
+    await preferences.setPermission('chat_list', true);
+    final executor = AppVoiceActionExecutor(
+      navigatorKey,
+      auth: _ProfileAwareAuth(),
+      matchmaking: matchmaking,
+      preferences: preferences,
+    );
+
+    final pending = executor.execute(
+      _action('ayue.private_open', <String, dynamic>{
+        'contact_name': 'Sideup Sunny',
+      }),
+    );
+    for (var frame = 0; frame < 12; frame++) {
+      await tester.pump(const Duration(milliseconds: 80));
+    }
+    final result = await pending;
+
+    expect(result.success, isTrue, reason: result.message);
+    expect(find.byType(MediatorPrivateChatPage), findsOneWidget);
+    final page = tester.widget<MediatorPrivateChatPage>(
+      find.byType(MediatorPrivateChatPage),
+    );
+    expect(page.otherUserId, 'friend-a');
+    expect(page.initialVoiceMessage, isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    PushNotificationService.instance.didChangeAppLifecycleState(
+      AppLifecycleState.paused,
+    );
+    await tester.pump();
+  });
+
+  test('voice safety actions use the verified block APIs', () async {
+    final matchmaking = MatchmakingApiService(
+      client: MockClient(
+        (_) async => http.Response(
+          jsonEncode(<String, dynamic>{
+            'contacts': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'id': 'friend-a',
+                'name': '對方',
+                'role': 'user',
+                'context': '',
+                'is_locked': false,
+              },
+            ],
+          }),
+          200,
+          headers: const <String, String>{
+            'content-type': 'application/json; charset=utf-8',
+          },
+        ),
+      ),
+    );
+    final requests = <http.Request>[];
+    final chat = ChatService(
+      client: MockClient((request) async {
+        requests.add(request);
+        if (request.method == 'GET') {
+          return http.Response(
+            '{"blocked_user_ids":["friend-a"]}',
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }
+        return http.Response(
+          '{"already":false}',
+          200,
+          headers: const <String, String>{
+            'content-type': 'application/json; charset=utf-8',
+          },
+        );
+      }),
+    );
+    addTearDown(() {
+      matchmaking.dispose();
+      chat.dispose();
+    });
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    await preferences.setPermission('chat_list', true);
+    await preferences.setPermission('safety_actions', true);
+    final executor = AppVoiceActionExecutor(
+      GlobalKey<NavigatorState>(),
+      auth: _ProfileAwareAuth(),
+      matchmaking: matchmaking,
+      chat: chat,
+      preferences: preferences,
+    );
+
+    final block = await executor.execute(
+      _action('safety.block_user', <String, dynamic>{
+        'contact_name': 'Sideup Sunny',
+      }),
+    );
+    final list = await executor.execute(_action('safety.blocked_users_query'));
+    final unblock = await executor.execute(
+      _action('safety.unblock_user', <String, dynamic>{
+        'contact_name': 'Sideup Sunny',
+      }),
+    );
+
+    expect(block.success, isTrue, reason: block.message);
+    expect(list.success, isTrue, reason: list.message);
+    expect(list.message, contains('Sideup Sunny'));
+    expect(unblock.success, isTrue, reason: unblock.message);
+    final blockBody =
+        jsonDecode(
+              requests
+                  .firstWhere(
+                    (request) => request.url.path.endsWith('risk_block'),
+                  )
+                  .body,
+            )
+            as Map<String, dynamic>;
+    final unblockBody =
+        jsonDecode(
+              requests
+                  .firstWhere(
+                    (request) => request.url.path.endsWith('risk_unblock'),
+                  )
+                  .body,
+            )
+            as Map<String, dynamic>;
+    expect(blockBody, containsPair('blocked_id', 'friend-a'));
+    expect(unblockBody, containsPair('blocked_id', 'friend-a'));
+  });
 
   test(
     'matching Ayue reuses one room until the voice session is cleared',
@@ -2209,6 +2440,75 @@ void main() {
       expect(result.message, contains('編輯個人資料'));
       expect(result.message, contains('台中市西區'));
       expect(streamCalls, 0);
+    },
+  );
+
+  test(
+    'place query uses saved profile location when device location is off',
+    () async {
+      final paths = <String>[];
+      Map<String, dynamic>? streamBody;
+      final client = MockClient((request) async {
+        paths.add(request.url.path);
+        if (request.url.path == '/api/init') {
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'user_location': <String, dynamic>{
+                'city': '高雄市',
+                'district': '鼓山區',
+                'display_name': '高雄市鼓山區',
+              },
+            }),
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }
+        if (request.url.path == '/api/ai_rooms') {
+          return http.Response(
+            '{"room":{"room_id":"voice-places-room"}}',
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }
+        expect(request.url.path, '/api/direct_chat/stream');
+        streamBody = jsonDecode(request.body) as Map<String, dynamic>;
+        return _finalAyueReply('我會以你儲存的高雄市鼓山區查詢。');
+      });
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      await preferences.setPermission('public_ayue', true);
+      await preferences.setPermission('places', true);
+      await preferences.setPermission('location_precise', false);
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _ExecutorAuth(),
+        ayueV3: AyueV3ApiService(client: client),
+        preferences: preferences,
+      );
+
+      final result = await executor.execute(
+        _action('ayue.public_query', <String, dynamic>{
+          'domain': 'places',
+          'question': '附近有什麼好玩的？',
+        }),
+      );
+
+      expect(result.success, isTrue, reason: result.message);
+      expect(result.message, contains('高雄市鼓山區'));
+      expect(
+        paths,
+        containsAllInOrder(<String>[
+          '/api/init',
+          '/api/ai_rooms',
+          '/api/direct_chat/stream',
+        ]),
+      );
+      expect(streamBody?['device_location'], isNull);
+      expect(streamBody?['ai_room_id'], 'voice-places-room');
     },
   );
 

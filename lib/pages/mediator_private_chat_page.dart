@@ -15,6 +15,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../models/chat_media.dart';
+import '../services/agent_activity_feed.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../services/notification_api_service.dart';
@@ -88,6 +89,11 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
 
   late final StreamingTextPacer _streamingTextPacer;
   int? _streamingPendingIndex;
+  bool _showProgress = false;
+  bool _activityStarted = false;
+  AgentActivityFeed _activityFeed = AgentActivityFeed.start();
+  String _streamingVisibleText = '';
+  Timer? _progressTimer;
   String? _processingChoiceId;
   Completer<(AyueV3FinalResponse?, String?)>? _voiceChoiceOutcome;
   bool _initialVoiceMessageSent = false;
@@ -579,7 +585,6 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     final pendingIndex = _messages.length + (isChoiceAction ? 0 : 1);
     setState(() {
       if (!isChoiceAction) {
-        _markPendingChoicesAutoCancelled();
         _messages.add(_PrivateChatEntry(text: text, isMe: true));
       }
       _messages.add(
@@ -592,6 +597,17 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       );
       _isSending = true;
       _processingChoiceId = isChoiceAction ? effectiveChoiceId : null;
+      _showProgress = false;
+      _activityStarted = false;
+      _activityFeed = AgentActivityFeed.start();
+      _streamingVisibleText = '';
+    });
+    _progressTimer?.cancel();
+    _progressTimer = Timer(const Duration(milliseconds: 250), () {
+      _progressTimer = null;
+      if (!mounted || !_isSending || !_activityStarted) return;
+      setState(() => _showProgress = true);
+      _scrollToEnd();
     });
     _scrollToEnd(animated: true);
     _streamingPendingIndex = pendingIndex;
@@ -607,6 +623,35 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
         choiceAction: effectiveChoiceAction,
       )) {
         if (!mounted) return;
+        if (event.type == 'run_started') {
+          _updateProgress(AgentActivityFeed.openingText);
+        } else if (event.type == 'stage') {
+          _updateProgress(
+            event.text?.trim().isNotEmpty == true
+                ? event.text!.trim()
+                : '我先抓一下重點，免得聊歪～',
+          );
+        } else if (event.type == 'tool_started') {
+          _updateProgress(
+            event.text?.trim().isNotEmpty == true
+                ? event.text!.trim()
+                : '我去找找線索，馬上回來～',
+          );
+        } else if (event.type == 'tool_finished') {
+          _finishProgressTool(succeeded: event.outcome == 'ok');
+        } else if (event.type == 'token') {
+          _appendStreamingToken(event.text ?? '', pendingIndex);
+        } else if (event.type == 'final') {
+          response = event.response;
+          break;
+        } else if (event.type == 'error') {
+          throw AyueV3ApiException(event.reply ?? '阿月悄悄話暫時無法回覆。');
+        }
+        /*
+         * Keep the legacy pending bubble as a compatibility fallback for
+         * callers that render before the activity feed's 250ms reveal.  Once
+         * progress is visible, the feed below takes over the presentation.
+         */
         if (event.type == 'tool_started' &&
             event.text?.trim().isNotEmpty == true &&
             !_streamingTextPacer.hasVisibleText &&
@@ -622,13 +667,6 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
               isPending: true,
             );
           });
-        } else if (event.type == 'token') {
-          _appendStreamingToken(event.text ?? '', pendingIndex);
-        } else if (event.type == 'final') {
-          response = event.response;
-          break;
-        } else if (event.type == 'error') {
-          throw AyueV3ApiException(event.reply ?? '阿月悄悄話暫時無法回覆。');
         }
       }
       if (response == null) {
@@ -636,6 +674,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       }
       await _streamingTextPacer.drain();
       if (!mounted) return;
+      _clearProgress();
       if (response.calendarStateChanged) {
         AppSession.instance.calendarRevision.value++;
       }
@@ -674,6 +713,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       AppVoiceScopeRegistry.instance.changed(this);
       _streamingPendingIndex = null;
       _streamingTextPacer.reset();
+      _streamingVisibleText = '';
       _scrollToEnd(animated: true);
       onReply?.call(response.reply);
     } catch (e) {
@@ -699,6 +739,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       }
       _streamingPendingIndex = null;
       _streamingTextPacer.reset();
+      _clearProgress();
+      _streamingVisibleText = '';
       if (mounted) _showError(e.toString());
       _completeVoiceChoice(null, e.toString());
       onError?.call(e.toString());
@@ -708,6 +750,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
         setState(() {
           _isSending = false;
           _processingChoiceId = null;
+          _showProgress = false;
+          _activityStarted = false;
         });
       }
     }
@@ -726,33 +770,6 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     if (completion == null || completion.isCompleted) return;
     completion.complete((response, error));
     _voiceChoiceOutcome = null;
-  }
-
-  void _markPendingChoicesAutoCancelled() {
-    for (var index = 0; index < _messages.length; index++) {
-      final message = _messages[index];
-      if (message.isMe) continue;
-      final choice = AyueChatChoice.tryParse(message.metadata['choice_prompt']);
-      if (choice == null || choice.state != 'pending' || choice.isExpired) {
-        continue;
-      }
-      final metadata = Map<String, dynamic>.from(message.metadata);
-      metadata['choice_prompt'] = <String, dynamic>{
-        ...choice.toJson(),
-        'state': 'auto_cancelled',
-        'selected': 'cancel',
-      };
-      _messages[index] = _PrivateChatEntry(
-        id: message.id,
-        timestamp: message.timestamp,
-        presentationIdentity: message.presentationIdentity,
-        text: message.text,
-        isMe: message.isMe,
-        isPending: message.isPending,
-        media: message.media,
-        metadata: metadata,
-      );
-    }
   }
 
   void _applyChoiceProjection(AyueChatChoice projection) {
@@ -786,10 +803,42 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     _streamingTextPacer.add(fragment);
   }
 
+  void _updateProgress(String text) {
+    if (!mounted) return;
+    setState(() {
+      _activityStarted = true;
+      _activityFeed = _activityFeed.advance(text);
+      if (!_showProgress && _progressTimer == null) _showProgress = true;
+    });
+    if (_showProgress) _scrollToEnd();
+  }
+
+  void _finishProgressTool({required bool succeeded}) {
+    if (!mounted) return;
+    setState(() {
+      _activityFeed = _activityFeed.finishTool(succeeded: succeeded);
+    });
+    if (_showProgress) _scrollToEnd();
+  }
+
+  void _clearProgress() {
+    _progressTimer?.cancel();
+    _progressTimer = null;
+    if (mounted && _showProgress) {
+      setState(() => _showProgress = false);
+    }
+  }
+
   void _renderStreamingText(String visibleText) {
     final pendingIndex = _streamingPendingIndex;
     if (!mounted || pendingIndex == null || visibleText.isEmpty) return;
+    _progressTimer?.cancel();
     setState(() {
+      if (_streamingVisibleText.isEmpty) {
+        _activityFeed = _activityFeed.advance('浮上來了，邊整理邊跟你說～');
+      }
+      _streamingVisibleText = visibleText;
+      if (_activityStarted) _showProgress = true;
       if (pendingIndex < _messages.length) {
         _messages[pendingIndex] = _PrivateChatEntry(
           id: _messages[pendingIndex].id,
@@ -956,6 +1005,13 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
                         final bool? isNextSameSender = nextIsMe != null
                             ? (nextIsMe == message.isMe)
                             : null;
+                        if (_showProgress && message.isPending) {
+                          return _PrivateThinkingBubble(
+                            key: message.presentationKey,
+                            feed: _activityFeed,
+                            streamingText: _streamingVisibleText,
+                          );
+                        }
                         return _buildBubble(
                           message,
                           isNextSameSender: isNextSameSender,
@@ -1224,6 +1280,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       ),
     );
     _pollingTimer?.cancel();
+    _progressTimer?.cancel();
     unawaited(_voiceUpdateSubscription?.cancel());
     _streamingTextPacer.dispose();
     _matchmakingService.dispose();
@@ -1231,6 +1288,153 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     _messageController.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+}
+
+class _PrivateThinkingBubble extends StatefulWidget {
+  final AgentActivityFeed feed;
+  final String streamingText;
+
+  const _PrivateThinkingBubble({
+    super.key,
+    required this.feed,
+    required this.streamingText,
+  });
+
+  @override
+  State<_PrivateThinkingBubble> createState() => _PrivateThinkingBubbleState();
+}
+
+class _PrivateThinkingBubbleState extends State<_PrivateThinkingBubble> {
+  late final Timer _clock;
+  int _elapsedSeconds = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _clock = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (mounted) setState(() => _elapsedSeconds = timer.tick);
+    });
+  }
+
+  @override
+  void dispose() {
+    _clock.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDrift = DreamyColors.isEtherealDrift(context);
+    final ink = DreamyColors.aiBubbleText(context);
+    final muted = ink.withValues(alpha: 0.62);
+    final currentEntry = widget.feed.entries.last;
+    return Padding(
+      key: const ValueKey<String>('private_ayue_activity_log'),
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          GlowAvatar(
+            size: isDrift ? 32 : 40,
+            image: const AssetImage('assets/images/講悄悄話.webp'),
+            fallbackIcon: Icons.auto_awesome,
+            clipCircle: false,
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Container(
+              constraints: BoxConstraints(
+                maxWidth: (MediaQuery.sizeOf(context).width * 0.75).clamp(
+                  0.0,
+                  320.0,
+                ),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              decoration: BoxDecoration(
+                color: DreamyColors.bubbleAI(context),
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(18),
+                  topRight: Radius.circular(18),
+                  bottomRight: Radius.circular(18),
+                  bottomLeft: Radius.circular(4),
+                ),
+                border: Border.all(
+                  color: ink.withValues(alpha: 0.08),
+                  width: 0.5,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.05),
+                    blurRadius: 4,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 7,
+                    children: [
+                      Text(
+                        '阿月的小腦袋轉轉中',
+                        style: TextStyle(
+                          color: ink,
+                          fontSize: AppFontSize.small,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      ExcludeSemantics(
+                        child: Text(
+                          '· $_elapsedSeconds 秒',
+                          style: TextStyle(
+                            color: muted,
+                            fontSize: AppFontSize.small,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                      if (!MediaQuery.disableAnimationsOf(context))
+                        const TypingIndicator(),
+                    ],
+                  ),
+                  const SizedBox(height: 7),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      currentEntry.text,
+                      style: TextStyle(
+                        color: ink,
+                        fontSize: AppFontSize.medium,
+                        height: 1.4,
+                      ),
+                    ),
+                  ),
+                  if (widget.streamingText.isNotEmpty) ...[
+                    const SizedBox(height: 9),
+                    Container(height: 0.5, color: ink.withValues(alpha: 0.12)),
+                    const SizedBox(height: 9),
+                    Semantics(
+                      label: '回答仍在產生',
+                      child: MarkdownMessageText(
+                        text: widget.streamingText,
+                        assistant: true,
+                        color: ink,
+                        fontSize: AppFontSize.medium,
+                        height: isDrift ? 1.4 : 1.5,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

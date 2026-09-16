@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'app_session.dart';
 import 'image_cache_repository.dart';
 import 'image_optimization_service.dart';
@@ -7,6 +9,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../models/post_model.dart';
 import 'appwrite_config.dart';
+import 'post_cache_repository.dart';
 
 abstract class PostStorage {
   Future<String> uploadFile(XFile file);
@@ -35,19 +38,23 @@ class PostService {
   final PostStorage _storage;
   final PostDb _db;
   final Future<void> Function(String id) _invalidateImage;
+  final PostCacheRepository _cache;
 
   PostService()
     : _storage = _LivePostStorage(),
       _db = _LivePostDb(),
-      _invalidateImage = _invalidatePostImage;
+      _invalidateImage = _invalidatePostImage,
+      _cache = PostCacheRepository.instance;
 
   PostService.withDeps({
     PostStorage? storage,
     PostDb? db,
     Future<void> Function(String id)? invalidateImage,
+    PostCacheRepository? cache,
   }) : _storage = storage ?? _LivePostStorage(),
        _db = db ?? _LivePostDb(),
-       _invalidateImage = invalidateImage ?? _invalidatePostImage;
+       _invalidateImage = invalidateImage ?? _invalidatePostImage,
+       _cache = cache ?? PostCacheRepository.instance;
 
   static Future<void> _invalidatePostImage(String id) =>
       ImageCacheRepository.instance.invalidate(
@@ -70,9 +77,20 @@ class PostService {
     required String userId,
     int limit = 12,
     int offset = 0,
+    bool forceRefresh = false,
   }) async {
-    final items = await _db.query(userId, limit, offset);
-    return PostsPage(items: items, hasMore: items.length >= limit);
+    final ownerId = AppSession.instance.userId ?? userId;
+    return _cache.load(
+      subjectId: userId,
+      ownerId: ownerId,
+      limit: limit,
+      offset: offset,
+      forceRefresh: forceRefresh,
+      fetch: () async {
+        final items = await _db.query(userId, limit, offset);
+        return PostsPage(items: items, hasMore: items.length >= limit);
+      },
+    );
   }
 
   Future<PostModel> createPost({
@@ -134,13 +152,29 @@ class PostService {
 
     // All images uploaded -> write document.
     try {
-      return await _writeDocument(
+      final post = await _writeDocument(
         userId: userId,
         userName: userName,
         userPhotoId: userPhotoId,
         caption: caption,
         imageIds: uploadedIds,
       );
+      final ownerId = AppSession.instance.userId ?? userId;
+      final hadCachedFirstPage = _cache.hasSnapshot(userId, ownerId: ownerId);
+      _cache.applyCreated(ownerId, post);
+      if (hadCachedFirstPage) {
+        unawaited(
+          _cache.reconcile(
+            ownerId: ownerId,
+            subjectId: userId,
+            fetch: () async {
+              final items = await _db.query(userId, 12, 0);
+              return PostsPage(items: items, hasMore: items.length >= 12);
+            },
+          ),
+        );
+      }
+      return post;
     } catch (e) {
       throw PostUploadException(
         uploadedIds: uploadedIds,
@@ -157,13 +191,31 @@ class PostService {
     String? userPhotoId,
     String? caption,
     required List<String> imageIds,
-  }) => _writeDocument(
-    userId: userId,
-    userName: userName,
-    userPhotoId: userPhotoId,
-    caption: caption,
-    imageIds: imageIds,
-  );
+  }) async {
+    final post = await _writeDocument(
+      userId: userId,
+      userName: userName,
+      userPhotoId: userPhotoId,
+      caption: caption,
+      imageIds: imageIds,
+    );
+    final ownerId = AppSession.instance.userId ?? userId;
+    final hadCachedFirstPage = _cache.hasSnapshot(userId, ownerId: ownerId);
+    _cache.applyCreated(ownerId, post);
+    if (hadCachedFirstPage) {
+      unawaited(
+        _cache.reconcile(
+          ownerId: ownerId,
+          subjectId: userId,
+          fetch: () async {
+            final items = await _db.query(userId, 12, 0);
+            return PostsPage(items: items, hasMore: items.length >= 12);
+          },
+        ),
+      );
+    }
+    return post;
+  }
 
   Future<PostModel> _writeDocument({
     required String userId,
@@ -189,6 +241,7 @@ class PostService {
   }) async {
     AppSession.instance.requireWrite();
     await _db.remove(post.id);
+    _cache.applyDeleted(AppSession.instance.userId ?? userId, post);
     for (final id in post.imageIds) {
       await _invalidateImage(id);
     }
@@ -279,6 +332,7 @@ class PostService {
         debugPrint('post replaced file delete failed: $e');
       }
     }
+    _cache.applyUpdated(AppSession.instance.userId ?? post.userId, updated);
     return updated;
   }
 

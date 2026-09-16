@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../services/app_session.dart';
 import '../services/ayue_v3_api_service.dart';
+import '../services/calendar_repository.dart';
 import '../theme/app_typography.dart';
 import '../widgets/custom_widgets.dart';
 import '../widgets/google_calendar_connection_card.dart';
@@ -17,7 +18,9 @@ class CalendarSettingsPage extends StatefulWidget {
 }
 
 class _CalendarSettingsPageState extends State<CalendarSettingsPage> {
-  late final AyueV3ApiService _api = widget.api ?? AyueV3ApiService();
+  late final CalendarRepository _calendarRepository = widget.api == null
+      ? CalendarRepository.instance
+      : CalendarRepository(api: widget.api, persistCache: false);
   bool _loading = true;
   bool _saving = false;
   bool _ayueCalendarAccess = true;
@@ -41,7 +44,7 @@ class _CalendarSettingsPageState extends State<CalendarSettingsPage> {
       return;
     }
     try {
-      final enabled = await _api.getMediatorCalendarAccess(widget.userId);
+      final enabled = await _calendarRepository.loadAccess(widget.userId);
       if (!mounted) return;
       setState(() => _ayueCalendarAccess = enabled);
     } catch (error) {
@@ -59,13 +62,12 @@ class _CalendarSettingsPageState extends State<CalendarSettingsPage> {
       _saving = true;
     });
     try {
-      final saved = await _api.updateMediatorCalendarAccess(
+      final saved = await _calendarRepository.updateAccess(
         userId: widget.userId,
         enabled: enabled,
       );
       if (!mounted) return;
       setState(() => _ayueCalendarAccess = saved);
-      AppSession.instance.calendarRevision.value++;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(saved ? '已允許阿月讀取行事曆。' : '阿月已無法讀取你的行事曆。')),
       );
@@ -87,7 +89,7 @@ class _CalendarSettingsPageState extends State<CalendarSettingsPage> {
   @override
   void dispose() {
     AppSession.instance.removeListener(_sessionChanged);
-    if (widget.api == null) _api.dispose();
+    if (widget.api != null) _calendarRepository.dispose();
     super.dispose();
   }
 

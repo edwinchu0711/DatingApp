@@ -4,7 +4,9 @@ String? appVoiceVisibleChoiceAction(String value) {
   final compact = value.toLowerCase().replaceAll(RegExp(r'[\s，,。.!！?？、]'), '');
   if (RegExp(
     r'^(確認|確定|同意|好|好的|可以|沒問題|就這樣|'
-    r'幫我確認|請確認|確認吧|好啊|開始|開始吧|那就開始|那就開始吧|'
+    r'幫我確認|請確認|確認吧|好啊|好喔|好哦|行|來吧|開始|開始吧|'
+    r'可以開始|可以開始吧|可以開始了|幫我開始|請開始|直接開始|'
+    r'那就開始|那就開始吧|'
     r'我們開始吧|那我們開始吧|好那開始吧|好那我們開始吧|'
     r'重新開始|重新開始探索|開始探索|'
     r'繼續|繼續吧|繼續探索|ok|okay|confirm|confirmed|yes)$',

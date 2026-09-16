@@ -2,6 +2,8 @@ import '../navigation/app_page_route.dart';
 import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 import 'package:appwrite/models.dart' as models;
+import '../services/app_data_coordinator.dart';
+import '../services/contact_cache_repository.dart';
 import '../services/profile_cache_repository.dart';
 import '../services/app_session.dart';
 import '../widgets/cached_app_image.dart';
@@ -10,6 +12,8 @@ import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
 import '../services/app_voice/app_voice_interaction.dart';
+import '../services/app_voice/app_voice_models.dart';
+import '../services/app_voice/app_voice_surface.dart';
 import '../services/chat_list_cache.dart';
 import '../services/matchmaking_api_service.dart';
 import '../services/public_display_name.dart';
@@ -43,6 +47,7 @@ class ChatListPageState extends State<ChatListPage> {
   int _loadGeneration = 0;
   final int _sessionEpoch = AppSession.instance.epoch;
   StreamSubscription<ProfileUpdate>? _profileSubscription;
+  StreamSubscription<ContactsUpdate>? _contactsSubscription;
   Timer? _saveTimer;
 
   bool get _currentSession =>
@@ -57,7 +62,7 @@ class ChatListPageState extends State<ChatListPage> {
         DateTime.now().difference(lastRefresh) < const Duration(seconds: 15)) {
       return;
     }
-    unawaited(_refreshFromNetwork());
+    unawaited(_refreshFromNetwork(forceContacts: true));
   }
 
   @override
@@ -71,7 +76,34 @@ class ChatListPageState extends State<ChatListPage> {
       }
       _applyProfile(update.userId, update.document);
     });
+    _contactsSubscription = ContactCacheRepository.instance.updates.listen(
+      _onContactsUpdate,
+    );
     _loadUsers();
+  }
+
+  void _onContactsUpdate(ContactsUpdate update) {
+    final currentUserId = AppSession.instance.userId;
+    if (!mounted ||
+        currentUserId == null ||
+        update.ownerId != currentUserId ||
+        AppSession.instance.epoch != _sessionEpoch) {
+      return;
+    }
+    final generation = ++_loadGeneration;
+    final accepted = update.snapshot.userContacts;
+    final previous = {for (final item in _contacts) item.id: item};
+    _currentUserId = currentUserId;
+    setState(() {
+      _contacts = accepted
+          .map((contact) => _basicContact(contact, previous[contact.id]))
+          .toList();
+      _isLoading = false;
+      _loadError = null;
+    });
+    _lastSuccessfulRefreshAt = DateTime.now();
+    _queueCacheSave();
+    unawaited(_enrichContacts(accepted, generation, false));
   }
 
   Future<void> _loadUsers() async {
@@ -107,7 +139,10 @@ class ChatListPageState extends State<ChatListPage> {
     });
   }
 
-  Future<void> _refreshFromNetwork({bool forceProfiles = false}) async {
+  Future<void> _refreshFromNetwork({
+    bool forceProfiles = false,
+    bool forceContacts = false,
+  }) async {
     if (_refreshing || !_currentSession) return;
     _refreshing = true;
     final generation = ++_loadGeneration;
@@ -123,7 +158,13 @@ class ChatListPageState extends State<ChatListPage> {
       }
       _currentUserId = currentUser.$id;
       await _chatListCache.saveUserId(currentUser.$id);
-      final contacts = await _matchmakingService.getContacts(currentUser.$id);
+      final contacts = widget.apiService == null
+          ? (await AppDataCoordinator.instance.loadContacts(
+              currentUser.$id,
+              fetch: () => _matchmakingService.getContacts(currentUser.$id),
+              forceRefresh: forceContacts,
+            )).items
+          : await _matchmakingService.getContacts(currentUser.$id);
       if (!_currentSession || generation != _loadGeneration) return;
       final accepted = contacts
           .where((contact) => contact.role == 'user')
@@ -258,7 +299,59 @@ class ChatListPageState extends State<ChatListPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (DreamyColors.isEtherealDrift(context)) return _buildDrift(context);
+    final page = DreamyColors.isEtherealDrift(context)
+        ? _buildDrift(context)
+        : _buildClassic(context);
+    final userId = _currentUserId ?? AppSession.instance.userId;
+    if (userId == null) return page;
+    return AppVoiceSurface(
+      ownerId: userId,
+      scope: 'chat_list',
+      ready: !_isLoading,
+      actions: const <String>[
+        'contacts.query',
+        'chat.open',
+        'chat.request_send',
+        'ayue.private_open',
+        'ayue.private_query',
+        'safety.block_user',
+        'ui.target.select',
+      ],
+      targets: <AppVoiceTarget>[
+        for (final contact in _contacts)
+          AppVoiceTarget(
+            key: contact.id,
+            kind: 'contact',
+            label: contact.name,
+            localId: contact.id,
+            actions: const <String>[
+              'chat.open',
+              'chat.request_send',
+              'ayue.private_open',
+              'ayue.private_query',
+              'safety.block_user',
+              'ui.target.select',
+            ],
+          ),
+      ],
+      screenContent: <String, dynamic>{
+        'kind': 'chat_list',
+        'content_permission': 'chat_list',
+        'title': '聊天',
+        'item_count': _contacts.length,
+        'items': <Map<String, dynamic>>[
+          for (final contact in _contacts.take(20))
+            <String, dynamic>{
+              'title': contact.name,
+              'status': contact.unread ? '有未讀訊息' : '已讀',
+            },
+        ],
+      },
+      child: page,
+    );
+  }
+
+  Widget _buildClassic(BuildContext context) {
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       extendBodyBehindAppBar: true,
@@ -300,8 +393,11 @@ class ChatListPageState extends State<ChatListPage> {
                     final contact = _contacts[index - 1];
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 12),
-                      child: AppVoiceInteractionAnchor(
-                        anchorIds: <String>['voice.chat.contact.${contact.id}'],
+                      child: AppVoiceTargetAnchor(
+                        targetKey: contact.id,
+                        additionalAnchorIds: <String>[
+                          'voice.chat.contact.${contact.id}',
+                        ],
                         child: GlassCard(
                           radius: 24,
                           padding: const EdgeInsets.symmetric(
@@ -631,8 +727,9 @@ class ChatListPageState extends State<ChatListPage> {
   }
 
   Widget _buildDriftMatchAvatar(_ChatListContact contact) {
-    return AppVoiceInteractionAnchor(
-      anchorIds: <String>['voice.chat.contact.${contact.id}'],
+    return AppVoiceTargetAnchor(
+      targetKey: contact.id,
+      additionalAnchorIds: <String>['voice.chat.contact.${contact.id}'],
       child: Builder(
         builder: (avatarCtx) => GestureDetector(
           onTap: () async {
@@ -712,8 +809,9 @@ class ChatListPageState extends State<ChatListPage> {
   }
 
   Widget _buildDriftMessageRow(_ChatListContact contact) {
-    return AppVoiceInteractionAnchor(
-      anchorIds: <String>['voice.chat.contact.${contact.id}'],
+    return AppVoiceTargetAnchor(
+      targetKey: contact.id,
+      additionalAnchorIds: <String>['voice.chat.contact.${contact.id}'],
       child: InkWell(
         onTap: () async {
           if (_currentUserId == null) return;
@@ -881,6 +979,7 @@ class ChatListPageState extends State<ChatListPage> {
     _loadGeneration++;
     _saveTimer?.cancel();
     _profileSubscription?.cancel();
+    _contactsSubscription?.cancel();
     _matchmakingService.dispose();
     super.dispose();
   }

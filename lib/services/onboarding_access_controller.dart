@@ -15,6 +15,7 @@ class OnboardingAccessController extends ChangeNotifier {
   String? _userId;
   OnboardingAccessState _state = OnboardingAccessState.unknown;
   Object? _lastError;
+  MatchingAnalysis? _lastAnalysis;
   int _revision = 0;
   bool _enforcementActive = false;
 
@@ -23,6 +24,9 @@ class OnboardingAccessController extends ChangeNotifier {
   Object? get lastError => _lastError;
   bool get enforcementActive => _enforcementActive;
   bool get normalNavigationAllowed => _state == OnboardingAccessState.complete;
+
+  MatchingAnalysis? analysisFor(String userId) =>
+      _userId == userId ? _lastAnalysis : null;
 
   /// Enables strict gating before any asynchronous identity or profile lookup.
   void startVerification() {
@@ -35,6 +39,7 @@ class OnboardingAccessController extends ChangeNotifier {
     _enforcementActive = true;
     _userId = null;
     _lastError = null;
+    _lastAnalysis = null;
     _setState(OnboardingAccessState.unknown, force: changed);
   }
 
@@ -51,6 +56,7 @@ class OnboardingAccessController extends ChangeNotifier {
     try {
       final analysis = await api.getMatchingAnalysis(userId);
       if (revision != _revision || _userId != userId) return _state;
+      _lastAnalysis = analysis;
       _setState(
         analysis.isBigFiveComplete
             ? OnboardingAccessState.complete
@@ -70,6 +76,7 @@ class OnboardingAccessController extends ChangeNotifier {
     _enforcementActive = true;
     _userId = userId;
     _lastError = null;
+    if (changed) _lastAnalysis = null;
     _setState(OnboardingAccessState.required, force: changed);
   }
 
@@ -79,6 +86,7 @@ class OnboardingAccessController extends ChangeNotifier {
     _enforcementActive = true;
     _userId = userId;
     _lastError = null;
+    if (changed) _lastAnalysis = null;
     _setState(OnboardingAccessState.complete, force: changed);
   }
 
@@ -89,6 +97,7 @@ class OnboardingAccessController extends ChangeNotifier {
     _enforcementActive = true;
     _userId = userId;
     _lastError = error;
+    if (changed) _lastAnalysis = null;
     _setState(OnboardingAccessState.error, force: changed);
   }
 
@@ -102,6 +111,7 @@ class OnboardingAccessController extends ChangeNotifier {
     _enforcementActive = false;
     _userId = null;
     _lastError = null;
+    _lastAnalysis = null;
     _setState(OnboardingAccessState.unknown, force: changed);
   }
 

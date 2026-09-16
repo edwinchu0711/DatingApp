@@ -33,9 +33,11 @@ class AppVoiceScopeRegistry extends ChangeNotifier {
       <AppVoicePageScope, List<Completer<void>>>{};
 
   AppVoicePageScope? get current {
-    if (_stack.isEmpty) return null;
-    final scope = _stack.last;
-    return scope is AppVoiceTargetScope && !scope.isCurrent ? null : scope;
+    for (final scope in _stack.reversed) {
+      if (scope is AppVoiceTargetScope && !scope.isCurrent) continue;
+      return scope;
+    }
+    return null;
   }
 
   AppVoicePageContext get context =>

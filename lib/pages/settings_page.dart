@@ -24,6 +24,7 @@ import '../services/app_voice/app_voice_interaction.dart';
 import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_preferences.dart';
 import '../services/app_voice/app_voice_scope.dart';
+import '../services/app_voice/app_voice_surface.dart';
 import '../services/app_session.dart';
 import '../services/main_tab_snapshot_cache.dart';
 import '../theme/app_theme.dart';
@@ -40,6 +41,9 @@ import 'login_page.dart';
 import 'match_test_page.dart';
 import 'voice_assistant_settings_page.dart';
 import '../services/app_voice/app_voice_platform.dart';
+import '../services/app_data_coordinator.dart';
+import '../services/post_cache_repository.dart';
+import '../services/profile_cache_repository.dart';
 
 const List<String> _taiwanCities = [
   '台北市',
@@ -104,6 +108,10 @@ class _SettingsPageState extends State<SettingsPage>
   final DeviceLocationService _deviceLocationService =
       DeviceLocationService.instance;
   final int _sessionEpoch = AppSession.instance.epoch;
+  final AppDataCoordinator _dataCoordinator = AppDataCoordinator.instance;
+  StreamSubscription<ProfileUpdate>? _profileSubscription;
+  StreamSubscription<PostUpdate>? _postSubscription;
+  StreamSubscription<AppDataUpdate>? _dataSubscription;
 
   bool _isLoading = true;
   bool _isLoggingOut = false;
@@ -274,6 +282,11 @@ class _SettingsPageState extends State<SettingsPage>
   void initState() {
     super.initState();
     _restoreSnapshot();
+    _profileSubscription = AuthService.profileUpdates.listen(_onProfileUpdate);
+    _postSubscription = PostCacheRepository.instance.updates.listen(
+      _onPostUpdate,
+    );
+    _dataSubscription = _dataCoordinator.updates.listen(_onDataUpdate);
     AppVoiceSettingsSync.instance.addListener(_handleVoiceSettingsSync);
     _pushService.addListener(_onPushStateChanged);
     _deviceLocationService.addListener(_onDeviceLocationChanged);
@@ -338,6 +351,64 @@ class _SettingsPageState extends State<SettingsPage>
     if (mounted) setState(() {});
   }
 
+  void _onProfileUpdate(ProfileUpdate update) {
+    if (!mounted ||
+        update.owner != AppSession.instance.userId ||
+        update.epoch != _sessionEpoch ||
+        update.userId != _userId) {
+      return;
+    }
+    setState(() => _userData = Map<String, dynamic>.from(update.document.data));
+    AppVoiceScopeRegistry.instance.changed(this);
+    _rememberSnapshot();
+  }
+
+  void _onPostUpdate(PostUpdate update) {
+    if (!mounted ||
+        update.ownerId != AppSession.instance.userId ||
+        AppSession.instance.epoch != _sessionEpoch ||
+        update.subjectId != _userId) {
+      return;
+    }
+    final snapshot = update.snapshot;
+    if (snapshot == null) return;
+    setState(() {
+      _posts = List<PostModel>.of(snapshot.items);
+      _sortPostsNewestFirst();
+      _hasMorePosts = snapshot.hasMore;
+      _isLoadingPosts = false;
+      _postsLoadError = false;
+      _voiceRevision++;
+    });
+    AppVoiceScopeRegistry.instance.changed(this);
+    _rememberSnapshot();
+  }
+
+  void _onDataUpdate(AppDataUpdate update) {
+    if (!mounted ||
+        update.kind != AppDataKind.settings ||
+        update.ownerId != AppSession.instance.userId ||
+        update.sessionEpoch != _sessionEpoch) {
+      return;
+    }
+    final userId = _userId;
+    if (userId == null || update.ownerId != userId) return;
+    final settings = _dataCoordinator.settingsFor(userId);
+    if (settings == null) return;
+    setState(() {
+      _proactiveCareEnabled = settings.analysis.proactiveCareEnabled;
+      _notificationPreferences = settings.notificationPreferences;
+      _pushHealth = settings.pushHealth;
+      _isLoading = false;
+    });
+    AppVoicePreferences.instance.updateRuntimeFeatureStatus(
+      'proactive_care_enabled',
+      _proactiveCareEnabled,
+    );
+    AppVoiceScopeRegistry.instance.changed(this);
+    _rememberSnapshot();
+  }
+
   void _onPushStateChanged() {
     if (!mounted) return;
     setState(() {
@@ -347,11 +418,12 @@ class _SettingsPageState extends State<SettingsPage>
     _rememberSnapshot();
   }
 
-  Future<void> _loadPosts() async {
+  Future<void> _loadPosts({bool forceRefresh = false}) async {
     try {
       final page = await _postService.listPosts(
         userId: _userId ?? '',
         limit: 12,
+        forceRefresh: forceRefresh,
       );
       if (!mounted) return;
       setState(() {
@@ -408,14 +480,6 @@ class _SettingsPageState extends State<SettingsPage>
     }
   }
 
-  Future<void> _refreshPosts() async {
-    setState(() {
-      _isLoadingPosts = true;
-      _hasMorePosts = true;
-    });
-    await _loadPosts();
-  }
-
   Future<void> _loadUserData() async {
     try {
       final user = await _authService.getCurrentUser();
@@ -424,14 +488,19 @@ class _SettingsPageState extends State<SettingsPage>
         return;
       }
       _userId = user.$id;
-      final locationFuture = _deviceLocationService.bindUser(user.$id);
+      unawaited(_deviceLocationService.bindUser(user.$id));
       final profileFuture = _authService
           .getUserProfile(user.$id)
           .then<Object?>((profile) => profile, onError: (Object _) => null);
-      final analysisFuture = _matchmakingService
-          .getMatchingAnalysis(user.$id)
-          .then<Object?>((analysis) => analysis, onError: (Object _) => null);
-      final preferencesFuture = _pushService.loadPreferences(notify: false);
+      final settingsFuture = _dataCoordinator.loadSettings(
+        user.$id,
+        fetchAnalysis: () => _matchmakingService.getMatchingAnalysis(user.$id),
+        fetchPreferences: () => _pushService.loadPreferences(notify: false),
+        fetchPushHealth: () async {
+          await _pushService.refreshHealth();
+          return _pushService.health;
+        },
+      );
 
       // The settings-only tab can render its controls from service defaults or
       // a session snapshot immediately. Profile/posts continue loading without
@@ -450,29 +519,27 @@ class _SettingsPageState extends State<SettingsPage>
       AppVoiceScopeRegistry.instance.changed(this);
       _rememberSnapshot();
 
-      final results = await Future.wait<Object?>([
-        analysisFuture,
-        preferencesFuture,
-        locationFuture.then<Object?>((_) => null, onError: (Object _) => null),
-      ]);
-      await _pushService.refreshHealth();
+      SettingsSnapshot? settings;
+      try {
+        settings = await settingsFuture;
+      } catch (_) {
+        // Profile data is still useful when optional settings services fail.
+      }
       if (!mounted || AppSession.instance.epoch != _sessionEpoch) return;
-      final analysis = results[0] as MatchingAnalysis?;
-      final notificationPreferences =
-          results[1] as NotificationPreferences? ??
-          const NotificationPreferences();
-      setState(() {
-        _proactiveCareEnabled = analysis?.proactiveCareEnabled ?? true;
-        _notificationPreferences = notificationPreferences;
-        _pushHealth = _pushService.health;
-        _isLoading = false;
-      });
+      if (settings != null) {
+        setState(() {
+          _proactiveCareEnabled = settings!.analysis.proactiveCareEnabled;
+          _notificationPreferences = settings.notificationPreferences;
+          _pushHealth = settings.pushHealth;
+          _isLoading = false;
+        });
+        AppVoicePreferences.instance.updateRuntimeFeatureStatus(
+          'proactive_care_enabled',
+          _proactiveCareEnabled,
+        );
+      }
       AppVoiceScopeRegistry.instance.changed(this);
       _rememberSnapshot();
-      AppVoicePreferences.instance.updateRuntimeFeatureStatus(
-        'proactive_care_enabled',
-        _proactiveCareEnabled,
-      );
     } catch (_) {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -625,7 +692,43 @@ class _SettingsPageState extends State<SettingsPage>
   @override
   Widget build(BuildContext context) {
     _syncVoiceNavigationState();
-    if (widget.settingsTab) return _buildSettingsTab(context);
+    if (widget.settingsTab) {
+      final page = _buildSettingsTab(context);
+      final userId = _userId ?? AppSession.instance.userId;
+      if (userId == null) return page;
+      return AppVoiceSurface(
+        ownerId: userId,
+        scope: 'settings',
+        ready: !_isLoading,
+        actions: const <String>[
+          'settings.open',
+          'settings.set',
+          'app.navigate',
+          'safety.blocked_users_query',
+        ],
+        targets: const <AppVoiceTarget>[],
+        screenContent: <String, dynamic>{
+          'kind': 'settings',
+          'content_permission': 'settings',
+          'title': '設定',
+          'item_count': 5,
+          'items': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'title': '定位',
+              'status': _deviceLocationService.state.subtitle,
+            },
+            <String, dynamic>{'title': '訊息通知', 'status': _pushHealth.detail},
+            <String, dynamic>{
+              'title': '阿月主動關心',
+              'status': _proactiveCareEnabled ? '已開啟' : '已關閉',
+            },
+            const <String, dynamic>{'title': '阿月語音助理'},
+            const <String, dynamic>{'title': '安全與隱私'},
+          ],
+        },
+        child: page,
+      );
+    }
     if (DreamyColors.isEtherealDrift(context)) return _buildDrift(context);
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -923,7 +1026,7 @@ class _SettingsPageState extends State<SettingsPage>
         ? _userData!['name'].toString()
         : '還沒命名的你');
     final photoId = _getPhotoId();
-    final published = await Navigator.push<bool>(
+    await Navigator.push<bool>(
       context,
       AppPageRoute(
         builder: (context) => CreatePostPage(
@@ -933,7 +1036,8 @@ class _SettingsPageState extends State<SettingsPage>
         ),
       ),
     );
-    if (published == true) await _refreshPosts();
+    // PostService publishes the committed post through PostCacheRepository;
+    // the subscription updates this page without a second list request.
   }
 
   Widget _buildPostsSection(BuildContext context) {
@@ -1469,6 +1573,9 @@ class _SettingsPageState extends State<SettingsPage>
   @override
   void dispose() {
     if (!widget.settingsTab) AppVoiceScopeRegistry.instance.unregister(this);
+    _profileSubscription?.cancel();
+    _postSubscription?.cancel();
+    _dataSubscription?.cancel();
     AppVoiceSettingsSync.instance.removeListener(_handleVoiceSettingsSync);
     _pushService.removeListener(_onPushStateChanged);
     _deviceLocationService.removeListener(_onDeviceLocationChanged);

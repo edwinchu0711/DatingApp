@@ -5,6 +5,12 @@ import 'app_voice_interaction.dart';
 import 'app_voice_models.dart';
 import 'app_voice_scope.dart';
 
+typedef AppVoiceSurfaceActionHandler =
+    Future<AppVoiceActionResult> Function(
+      AppVoiceAction action,
+      AppVoiceTarget? target,
+    );
+
 /// A route-owned, bounded snapshot. Polling unchanged data preserves references.
 class AppVoiceSurface extends StatefulWidget {
   const AppVoiceSurface({
@@ -17,12 +23,14 @@ class AppVoiceSurface extends StatefulWidget {
     this.ready = true,
     this.autoSelectSingle = false,
     this.screenContent = const <String, dynamic>{},
+    this.onVoiceAction,
   });
   final String ownerId, scope;
   final List<AppVoiceTarget> targets;
   final List<String> actions;
   final bool ready, autoSelectSingle;
   final Map<String, dynamic> screenContent;
+  final AppVoiceSurfaceActionHandler? onVoiceAction;
   final Widget child;
   @override
   State<AppVoiceSurface> createState() => _AppVoiceSurfaceState();
@@ -38,11 +46,13 @@ class _AppVoiceSurfaceState extends State<AppVoiceSurface>
   List<AppVoiceTarget> _targets = [];
   String? _selectedKey;
   ModalRoute<dynamic>? _route;
+  bool _tickerModeEnabled = true;
 
   @override
   bool get isCurrent =>
       mounted &&
       _route?.isCurrent == true &&
+      _tickerModeEnabled &&
       AppSession.instance.epoch == _epoch &&
       AppSession.instance.userId == widget.ownerId;
 
@@ -95,6 +105,7 @@ class _AppVoiceSurfaceState extends State<AppVoiceSurface>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _route = ModalRoute.of(context);
+    _tickerModeEnabled = TickerMode.valuesOf(context).enabled;
     _changed();
   }
 
@@ -109,6 +120,9 @@ class _AppVoiceSurfaceState extends State<AppVoiceSurface>
   AppVoicePageContext get voiceContext => AppVoicePageContext(
     scope: widget.scope,
     revision: _revision,
+    featureStatus: <String, dynamic>{
+      'surface_action_handler': widget.onVoiceAction != null,
+    },
     screen: {
       'surface_id': _surface,
       'ready': widget.ready && isCurrent,
@@ -135,14 +149,41 @@ class _AppVoiceSurfaceState extends State<AppVoiceSurface>
 
   @override
   Future<AppVoiceActionResult> executeVoiceAction(AppVoiceAction action) async {
-    final item = resolveTarget('${action.arguments['target_ref'] ?? ''}');
-    if (action.intent != 'ui.target.select' ||
-        item == null ||
-        action.baseRevision != _revision ||
-        action.scope != widget.scope) {
+    if (action.baseRevision != _revision || action.scope != widget.scope) {
       return const AppVoiceActionResult.failure(
         '畫面項目已更新，請重新選擇。',
         errorCode: 'stale_target',
+      );
+    }
+    final ref = '${action.arguments['target_ref'] ?? ''}';
+    final item = ref.isEmpty ? null : resolveTarget(ref);
+    if (ref.isNotEmpty && item == null) {
+      return const AppVoiceActionResult.failure(
+        '畫面項目已更新，請重新選擇。',
+        errorCode: 'stale_target',
+      );
+    }
+    if (action.intent != 'ui.target.select') {
+      if (!widget.actions.contains(action.intent) ||
+          (item != null && !item.actions.contains(action.intent))) {
+        return const AppVoiceActionResult.failure(
+          '目前畫面不支援這個操作。',
+          errorCode: 'unsupported',
+        );
+      }
+      final handler = widget.onVoiceAction;
+      if (handler == null) {
+        return const AppVoiceActionResult.failure(
+          '目前畫面不支援這個操作。',
+          errorCode: 'unsupported',
+        );
+      }
+      return handler(action, item);
+    }
+    if (item == null) {
+      return const AppVoiceActionResult.failure(
+        '請先指定目前畫面的項目。',
+        errorCode: 'ambiguous_target',
       );
     }
     select(item.key);

@@ -3,12 +3,14 @@ import '../services/appwrite_config.dart';
 import '../widgets/cached_app_image.dart';
 
 import 'package:flutter/material.dart';
+import 'package:appwrite/models.dart' as models;
 
 import '../models/post_model.dart';
 import '../navigation/app_page_route.dart';
 import '../services/post_service.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
+import '../widgets/profile_aware_avatar.dart';
 import 'create_post_page.dart';
 
 String relativeTime(DateTime created, {DateTime? now}) {
@@ -30,6 +32,7 @@ class PostDetailPage extends StatefulWidget {
   final VoidCallback? onDeleted;
   final ValueChanged<PostModel>? onUpdated;
   final PostService? postService;
+  final Future<models.Document> Function(String userId)? profileLoader;
 
   const PostDetailPage({
     super.key,
@@ -38,6 +41,7 @@ class PostDetailPage extends StatefulWidget {
     this.onDeleted,
     this.onUpdated,
     this.postService,
+    this.profileLoader,
   });
 
   @override
@@ -232,22 +236,12 @@ class _PostDetailPageState extends State<PostDetailPage> {
               shape: BoxShape.circle,
               border: Border.all(color: brand.withValues(alpha: 0.4)),
             ),
-            child: CircleAvatar(
-              radius: 18,
-              backgroundColor: DreamyColors.surface2(context),
-              backgroundImage: post.userPhotoId == null
-                  ? const AssetImage('assets/images/NavBar 使用者主頁.webp')
-                  : null,
-              child: post.userPhotoId == null
-                  ? null
-                  : CircleAvatar(
-                      radius: 18,
-                      backgroundImage: const AssetImage(
-                        GlowAvatar.kDefaultUserAvatarAsset,
-                      ),
-                      foregroundImage: AppImageProvider(post.userPhotoId!),
-                      onForegroundImageError: (_, _) {},
-                    ),
+            child: ProfileAwareAvatar(
+              userId: post.userId,
+              fallbackPhotoId: post.userPhotoId,
+              profileLoader: widget.profileLoader,
+              size: 36,
+              useOtterMascot: false,
             ),
           ),
           const SizedBox(width: 10),

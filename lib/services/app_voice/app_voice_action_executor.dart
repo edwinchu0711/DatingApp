@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../navigation/app_page_route.dart';
 import '../../pages/ayue_calendar_page.dart';
 import '../../pages/ayue_memory_page.dart';
+import '../../pages/blocked_users_page.dart';
 import '../../pages/chat_room_page.dart';
 import '../../pages/create_post_page.dart';
 import '../../pages/main_page.dart';
@@ -46,6 +47,13 @@ class _PendingMatchHubDecision {
   final Map<String, dynamic> card;
   final String action;
   final DateTime expiresAt;
+}
+
+class _BlockedVoiceUser {
+  const _BlockedVoiceUser({required this.id, required this.name});
+
+  final String id;
+  final String name;
 }
 
 class AppVoiceActionExecutor {
@@ -245,6 +253,7 @@ class AppVoiceActionExecutor {
         );
       }
     }
+    _interaction.resumeForAction();
     var pageScope = AppVoiceScopeRegistry.instance.current;
     if (_postIntents.contains(action.intent) &&
         pageScope?.voiceContext.scope != 'post') {
@@ -411,7 +420,14 @@ class AppVoiceActionExecutor {
         'post.select_recent_photos' => await _openPostWithRecentPhotos(
           action.arguments['count'] is int
               ? action.arguments['count'] as int
-              : 3,
+              : (action.arguments['positions'] is List
+                    ? (action.arguments['positions'] as List).length
+                    : 3),
+          positions: action.arguments['positions'] is List
+              ? (action.arguments['positions'] as List).whereType<int>().toList(
+                  growable: false,
+                )
+              : null,
         ),
         'calendar.query' => await _queryCalendar(
           action.arguments['range']?.toString() ?? 'upcoming',
@@ -447,7 +463,20 @@ class AppVoiceActionExecutor {
           action.arguments['question']?.toString() ?? '',
           boundTarget: boundTarget,
         ),
+        'ayue.private_open' => await _openPrivateAyue(
+          action.arguments['contact_name']?.toString() ?? '',
+          boundTarget: boundTarget,
+        ),
         'contacts.query' => await _listContacts(),
+        'safety.blocked_users_query' => await _readBlockedUsers(),
+        'safety.block_user' => await _blockUser(
+          action.arguments['contact_name']?.toString() ?? '',
+          boundTarget: boundTarget,
+        ),
+        'safety.unblock_user' => await _unblockUser(
+          action.arguments['contact_name']?.toString() ?? '',
+          boundTarget: boundTarget,
+        ),
         'self.query' => await _readSelfProfile(
           action.arguments['detail']?.toString() ?? 'summary',
         ),
@@ -460,8 +489,7 @@ class AppVoiceActionExecutor {
           boundTarget: boundTarget,
         ),
         'chat.request_send' => await _sendChatMessage(
-          action.arguments['contact_name']?.toString() ?? '',
-          action.arguments['message']?.toString() ?? '',
+          action,
           boundTarget: boundTarget,
         ),
         _ => const AppVoiceActionResult.failure('這項語音操作目前不支援。'),
@@ -535,8 +563,10 @@ class AppVoiceActionExecutor {
       return true;
     }
     if (_postIntents.contains(action.intent)) return true;
+    if (action.intent.startsWith('safety.')) return true;
     if (action.intent == 'chat.open' ||
         action.intent == 'chat.request_send' ||
+        action.intent == 'ayue.private_open' ||
         action.intent == 'ayue.private_query') {
       return true;
     }
@@ -650,6 +680,12 @@ class AppVoiceActionExecutor {
     if (name == 'profile' &&
         (action.intent.startsWith('profile.') ||
             action.intent == 'post.open')) {
+      return true;
+    }
+    if (name == 'public_profile' && action.intent == 'post.open') return true;
+    if (name == 'chat' &&
+        action.intent == 'chat.request_send' &&
+        scope.voiceContext.featureStatus['surface_action_handler'] == true) {
       return true;
     }
     if (name == 'post' && action.intent.startsWith('post.')) return true;
@@ -775,10 +811,17 @@ class AppVoiceActionExecutor {
   }
 
   Future<bool> _returnToRootAnimated(NavigatorState navigator) async {
+    final safeTop = MediaQuery.maybeOf(navigator.context)?.padding.top ?? 24;
     for (var popCount = 0; popCount < 12 && navigator.canPop(); popCount++) {
       final route = AppVoiceNavigationObserver.instance.currentRouteFor(
         navigator,
       );
+      if (route is PageRoute<dynamic> && _interaction.animationsEnabled) {
+        await _interaction.animateTap(
+          anchorIds: const <String>['voice.navigation.back'],
+          fallback: Offset(28, safeTop + 28),
+        );
+      }
       final handled = await navigator.maybePop();
       if (!handled) return !navigator.canPop();
       await AppVoiceNavigationObserver.instance.waitForRemoval(route);
@@ -855,6 +898,10 @@ class AppVoiceActionExecutor {
         if (!tab.success) return tab;
         await _animateVisibleAnchor('voice.profile.memory');
         return _pushAnimated(AyueMemoryPage(userId: userId), '阿月記住的事已開啟。');
+      case 'blocked_users':
+        final tab = await _openMainTab(3, '');
+        if (!tab.success) return tab;
+        return _pushAnimated(BlockedUsersPage(userId: userId), '封鎖名單已開啟。');
       case 'create_post':
         final tab = await _openMainTab(2, '');
         if (!tab.success) return tab;
@@ -2623,6 +2670,55 @@ class AppVoiceActionExecutor {
         '${location.isEmpty ? '' : '，地點 $location'}';
   }
 
+  Future<AppVoiceActionResult> _openPrivateAyue(
+    String contactName, {
+    AppVoiceTarget? boundTarget,
+  }) async {
+    final current = AppVoiceScopeRegistry.instance.context;
+    final currentContact =
+        current.featureStatus['contact_name']?.toString() ?? '';
+    if (current.scope == 'ayue_private' &&
+        contactName.trim().isNotEmpty &&
+        _normalizedContactName(currentContact) ==
+            _normalizedContactName(contactName)) {
+      return AppVoiceActionResult.success('$currentContact 的阿月悄悄話已經開啟。');
+    }
+    final userId = await _currentUserId();
+    if (userId == null) {
+      return const AppVoiceActionResult.failure('需要先登入才能開啟阿月悄悄話。');
+    }
+    final resolved = await _resolveContact(
+      userId,
+      contactName,
+      boundTarget: boundTarget,
+    );
+    final contact = resolved.$1;
+    if (contact == null) {
+      return AppVoiceActionResult.failure(resolved.$2, errorCode: resolved.$3);
+    }
+    if (navigatorKey.currentState == null) {
+      return const AppVoiceActionResult.failure('目前無法開啟阿月悄悄話。');
+    }
+    final chatReady = await _showContactChat(
+      userId,
+      contact,
+      currentChatReady:
+          boundTarget?.localId == contact.id && current.scope == 'chat',
+    );
+    if (!chatReady) {
+      return const AppVoiceActionResult.failure('目前無法開啟指定的聊天室。');
+    }
+    await _animateVisibleAnchor('voice.chat.private_ayue');
+    return _pushAnimated(
+      MediatorPrivateChatPage(
+        currentUserId: userId,
+        otherUserId: contact.id,
+        otherUserName: contact.name,
+      ),
+      '已開啟與 ${contact.name} 的阿月悄悄話。',
+    );
+  }
+
   Future<AppVoiceActionResult> _askPrivateAyue(
     String contactName,
     String question, {
@@ -2883,6 +2979,162 @@ class AppVoiceActionExecutor {
     }
   }
 
+  Future<List<_BlockedVoiceUser>> _loadBlockedVoiceUsers(String userId) async {
+    final ids = await _chat.getBlockedUserIds(userId);
+    return Future.wait(
+      ids.map((id) async {
+        try {
+          final profile = await _auth
+              .getUserProfile(id)
+              .timeout(const Duration(seconds: 5));
+          final name = profile.data['name']?.toString().trim() ?? '';
+          return _BlockedVoiceUser(
+            id: id,
+            name: name.isEmpty ? '未命名使用者' : name,
+          );
+        } catch (_) {
+          return _BlockedVoiceUser(id: id, name: '未命名使用者');
+        }
+      }),
+    );
+  }
+
+  Future<(_BlockedVoiceUser?, String, String)> _resolveBlockedVoiceUser(
+    String userId,
+    String requestedName, {
+    AppVoiceTarget? boundTarget,
+  }) async {
+    final users = await _loadBlockedVoiceUsers(userId);
+    if (boundTarget != null) {
+      if (!_targetStillCurrent(boundTarget)) {
+        return (null, '封鎖名單已更新，請重新選擇。', 'stale_target');
+      }
+      final matches = users
+          .where((user) => user.id == boundTarget.localId)
+          .toList();
+      return matches.length == 1
+          ? (matches.single, '', '')
+          : (null, '這位使用者已不在封鎖名單中。', 'not_found');
+    }
+    if (users.isEmpty) return (null, '目前沒有已封鎖使用者。', 'not_found');
+    final target = _normalizedContactName(requestedName);
+    if (target.isEmpty && users.length == 1) return (users.single, '', '');
+    final exact = users
+        .where((user) => _normalizedContactName(user.name) == target)
+        .toList();
+    if (exact.length == 1) return (exact.single, '', '');
+    final partial = users.where((user) {
+      final name = _normalizedContactName(user.name);
+      return target.isNotEmpty &&
+          (name.contains(target) || target.contains(name));
+    }).toList();
+    if (partial.length == 1) return (partial.single, '', '');
+    final candidates = (partial.isNotEmpty ? partial : users)
+        .take(5)
+        .map((user) => user.name)
+        .join('、');
+    return (null, '請說明要解除封鎖哪一位：$candidates。', 'ambiguous_target');
+  }
+
+  Future<AppVoiceActionResult> _readBlockedUsers() async {
+    final userId = await _currentUserId();
+    if (userId == null) {
+      return const AppVoiceActionResult.failure('需要先登入才能查看封鎖名單。');
+    }
+    try {
+      final users = await _loadBlockedVoiceUsers(userId);
+      if (navigatorKey.currentState != null) {
+        await _navigate('blocked_users');
+      }
+      if (users.isEmpty) {
+        return const AppVoiceActionResult.success('目前沒有已封鎖使用者。');
+      }
+      final names = users.take(10).map((user) => user.name).join('、');
+      return AppVoiceActionResult.success(
+        '目前已封鎖 ${users.length} 位使用者：$names。',
+        data: <String, dynamic>{
+          'count': users.length,
+          'items': [
+            for (final user in users.take(10))
+              <String, dynamic>{'kind': 'blocked_user', 'label': user.name},
+          ],
+        },
+      );
+    } catch (error) {
+      return AppVoiceActionResult.failure(
+        '目前無法讀取封鎖名單。',
+        errorCode: _voiceErrorCode(error),
+      );
+    }
+  }
+
+  Future<AppVoiceActionResult> _blockUser(
+    String contactName, {
+    AppVoiceTarget? boundTarget,
+  }) async {
+    final userId = await _currentUserId();
+    if (userId == null) {
+      return const AppVoiceActionResult.failure('需要先登入才能封鎖使用者。');
+    }
+    final resolved = await _resolveContact(
+      userId,
+      contactName,
+      boundTarget: boundTarget,
+    );
+    final contact = resolved.$1;
+    if (contact == null) {
+      return AppVoiceActionResult.failure(resolved.$2, errorCode: resolved.$3);
+    }
+    try {
+      final result = await _chat.blockUser(
+        blockerId: userId,
+        blockedId: contact.id,
+        source: 'app_voice',
+      );
+      if (navigatorKey.currentState != null) await _openMainTab(0, '');
+      return AppVoiceActionResult.success(
+        result.already ? '${contact.name}原本就在封鎖名單中。' : '已封鎖${contact.name}。',
+      );
+    } catch (error) {
+      return AppVoiceActionResult.failure(
+        '目前無法封鎖${contact.name}。',
+        errorCode: _voiceErrorCode(error),
+      );
+    }
+  }
+
+  Future<AppVoiceActionResult> _unblockUser(
+    String contactName, {
+    AppVoiceTarget? boundTarget,
+  }) async {
+    final userId = await _currentUserId();
+    if (userId == null) {
+      return const AppVoiceActionResult.failure('需要先登入才能解除封鎖。');
+    }
+    try {
+      final resolved = await _resolveBlockedVoiceUser(
+        userId,
+        contactName,
+        boundTarget: boundTarget,
+      );
+      final user = resolved.$1;
+      if (user == null) {
+        return AppVoiceActionResult.failure(
+          resolved.$2,
+          errorCode: resolved.$3,
+        );
+      }
+      await _chat.unblockUser(blockerId: userId, blockedId: user.id);
+      if (navigatorKey.currentState != null) await _navigate('blocked_users');
+      return AppVoiceActionResult.success('已解除封鎖${user.name}。');
+    } catch (error) {
+      return AppVoiceActionResult.failure(
+        '目前無法解除封鎖。',
+        errorCode: _voiceErrorCode(error),
+      );
+    }
+  }
+
   Future<AppVoiceActionResult> _readSelfProfile(String detail) async {
     final userId = await _currentUserId();
     if (userId == null) {
@@ -3088,10 +3340,11 @@ class AppVoiceActionExecutor {
   }
 
   Future<AppVoiceActionResult> _sendChatMessage(
-    String contactName,
-    String message, {
+    AppVoiceAction action, {
     AppVoiceTarget? boundTarget,
   }) async {
+    final contactName = action.arguments['contact_name']?.toString() ?? '';
+    final message = action.arguments['message']?.toString() ?? '';
     final content = message.trim();
     if (content.isEmpty) {
       return const AppVoiceActionResult.failure('要傳送的訊息是空的。');
@@ -3122,13 +3375,38 @@ class AppVoiceActionExecutor {
       if (!opened) {
         return const AppVoiceActionResult.failure('目前無法開啟指定的聊天室，訊息沒有送出。');
       }
-      if (_interaction.animationsEnabled) {
-        await _interaction.waitForAnchor('voice.chat.composer');
-        await _interaction.typeRegisteredText(
-          const <String>['voice.chat.composer'],
-          content,
-          tapFirst: true,
+      final visibleScope = AppVoiceScopeRegistry.instance.current;
+      if (visibleScope != null && visibleScope.voiceContext.scope == 'chat') {
+        final context = visibleScope.voiceContext;
+        final items = context.screen['items'] as List? ?? const <dynamic>[];
+        final selectedRef = context.screen['selected_ref']?.toString() ?? '';
+        final targetRef = selectedRef.isNotEmpty
+            ? selectedRef
+            : items
+                  .whereType<Map>()
+                  .map((item) => item['ref']?.toString() ?? '')
+                  .firstWhere((ref) => ref.isNotEmpty, orElse: () => '');
+        final visibleResult = await visibleScope.executeVoiceAction(
+          AppVoiceAction(
+            actionId: action.actionId,
+            intent: action.intent,
+            scope: context.scope,
+            baseRevision: context.revision,
+            confirmed: true,
+            arguments: <String, dynamic>{
+              'contact_name': contact.name,
+              'message': content,
+              if (targetRef.isNotEmpty) 'target_ref': targetRef,
+            },
+          ),
         );
+        if (visibleResult.success ||
+            !const <String>{
+              'unsupported',
+              'stale_target',
+            }.contains(visibleResult.errorCode)) {
+          return visibleResult;
+        }
       }
     }
     final sent = await _chat.sendMessage(
@@ -3222,7 +3500,10 @@ class AppVoiceActionExecutor {
     return (null, '請說明是哪一位：$candidates。', 'ambiguous_target');
   }
 
-  Future<AppVoiceActionResult> _openPostWithRecentPhotos(int count) async {
+  Future<AppVoiceActionResult> _openPostWithRecentPhotos(
+    int count, {
+    List<int>? positions,
+  }) async {
     _beginPostPageOpening();
     try {
       final tab = await _openMainTab(2, '');
@@ -3246,7 +3527,10 @@ class AppVoiceActionExecutor {
                   userId: user.$id,
                   userName: profile.data['name']?.toString() ?? user.name,
                   userPhotoId: profile.data['photo_id']?.toString(),
-                  initialRecentPhotoCount: count.clamp(1, 5).toInt(),
+                  initialRecentPhotoCount: positions == null
+                      ? count.clamp(1, 5).toInt()
+                      : null,
+                  initialRecentPhotoPositions: positions,
                   onInitialRecentPhotoResult: (result) {
                     if (!completed.isCompleted) completed.complete(result);
                   },

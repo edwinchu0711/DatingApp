@@ -887,6 +887,46 @@ void main() {
     expect(canonicalizeAppVoiceConfirmation('關閉訊息通知', expected), '關閉訊息通知');
   });
 
+  test('matching start confirmation accepts natural permission safely', () {
+    const expected = '確認開始配對';
+    for (final phrase in <String>[
+      '開始',
+      '開始吧',
+      '可以',
+      '可以開始了',
+      '好喔',
+      '好，那就開始吧',
+      '嗯，可以開始',
+      '對，可以開始',
+      '幫我開始配對',
+      '來吧',
+      '繼續',
+      'start',
+      'go ahead',
+    ]) {
+      expect(
+        canonicalizeAppVoiceConfirmation(phrase, expected),
+        expected,
+        reason: phrase,
+      );
+    }
+    for (final phrase in <String>[
+      '不要開始',
+      '先不要',
+      '取消',
+      '還沒開始',
+      '等一下',
+      '我不想開始',
+    ]) {
+      expect(
+        canonicalizeAppVoiceConfirmation(phrase, expected),
+        isNot(expected),
+        reason: phrase,
+      );
+    }
+    expect(canonicalizeAppVoiceConfirmation('開始', '確認發布'), '開始');
+  });
+
   test('confirmation event exposes the complete prompt immediately', () async {
     final client = _FakeClient();
     final coordinator = AppVoiceCoordinator(
@@ -908,6 +948,29 @@ void main() {
     expect(coordinator.message, '如果要繼續，請說「確認」。');
     expect(coordinator.conversation.last.text, '如果要繼續，請說「確認」。');
   });
+
+  test(
+    'matching confirmation fallback teaches the short start phrase',
+    () async {
+      final client = _FakeClient();
+      final coordinator = AppVoiceCoordinator(
+        navigatorKey: GlobalKey<NavigatorState>(),
+        client: client,
+        speech: _FakeSpeech(),
+      );
+      addTearDown(coordinator.dispose);
+
+      client.controller.add(
+        const AppVoiceEvent('confirmation_required', <String, dynamic>{
+          'confirmation_id': 'matching-confirmation',
+          'phrase': '確認開始配對',
+        }),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(coordinator.message, '要開始配對的話，說「開始」或「可以開始」。');
+    },
+  );
 
   test('assistant echo detection keeps a real interruption', () {
     expect(isLikelyAppVoiceAssistantEcho('我幫你關閉', '我幫你關閉訊息通知。'), isTrue);
@@ -1972,6 +2035,42 @@ void main() {
   });
 
   test(
+    'duplex matching permission sends the exact structured phrase',
+    () async {
+      final client = _FakeClient()..structuredConfirmation = true;
+      final coordinator = AppVoiceCoordinator(
+        profileNameLoader: (_) async => 'Sunny',
+        navigatorKey: GlobalKey<NavigatorState>(),
+        client: client,
+        speech: _FakeSpeech(),
+      );
+      addTearDown(coordinator.dispose);
+
+      client.controller.add(
+        const AppVoiceEvent('confirmation_required', <String, dynamic>{
+          'confirmation_id': 'start-matching-confirmation',
+          'phrase': '確認開始配對',
+        }),
+      );
+      client.controller.add(
+        const AppVoiceEvent('user_transcript', <String, dynamic>{
+          'text': '可以開始了',
+          'final': true,
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      expect(client.confirmationResponses, <Map<String, String>>[
+        <String, String>{
+          'confirmation_id': 'start-matching-confirmation',
+          'spoken_phrase': '確認開始配對',
+        },
+      ]);
+      expect(coordinator.message, '確認已收到，正在執行…');
+    },
+  );
+
+  test(
     'legacy server keeps notification confirmation after audio ends',
     () async {
       SharedPreferences.setMockInitialValues(<String, Object>{
@@ -2817,6 +2916,47 @@ void main() {
 
     expect(selectionResult?.success, isTrue);
     expect(AppVoiceScopeRegistry.instance.context.mediaCount, 3);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('voice can select the exact newest-photo position', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    List<int>? requestedPositions;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CreatePostPage(
+          userId: 'positioned-photo-user',
+          userName: '小歌',
+          positionedPhotoPicker: (positions) async {
+            requestedPositions = positions;
+            return <XFile>[XFile('/tmp/newest-position-3.jpg')];
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final result = await AppVoiceScopeRegistry.instance.current!
+        .executeVoiceAction(
+          const AppVoiceAction(
+            actionId: 'positioned-photo',
+            intent: 'post.select_recent_photos',
+            scope: 'post',
+            baseRevision: 0,
+            confirmed: true,
+            arguments: <String, dynamic>{
+              'positions': <int>[3],
+            },
+          ),
+        );
+    await tester.pump();
+
+    expect(result.success, isTrue, reason: result.message);
+    expect(result.message, contains('第 3 張'));
+    expect(requestedPositions, <int>[3]);
+    expect(AppVoiceScopeRegistry.instance.context.mediaCount, 1);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

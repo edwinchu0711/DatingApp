@@ -14,6 +14,7 @@ class CalendarCache {
     int ticket, {
     List<AyueCalendarEvent> googleEvents = const <AyueCalendarEvent>[],
     DateTime? googleSavedAt,
+    DateTime? savedAt,
   }) => AppCache.instance.save(user, 'calendar', '90-days', {
     'version': 3,
     'events': events.map(calendarEventJson).toList(),
@@ -21,7 +22,7 @@ class CalendarCache {
     if (googleSavedAt != null)
       'google_saved_at': googleSavedAt.toUtc().toIso8601String(),
     'mediator_access': access,
-    'saved_at': DateTime.now().toIso8601String(),
+    'saved_at': (savedAt ?? DateTime.now()).toUtc().toIso8601String(),
   }, ticket: ticket);
 }
 
