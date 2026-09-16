@@ -165,18 +165,22 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                   FloatingNavItem(
                     assetPath: 'assets/images/NavBar 訊息-1.webp',
                     label: '聊天',
+                    voiceAnchorId: 'voice.nav.chat',
                   ),
                   FloatingNavItem(
                     assetPath: 'assets/images/NavBar 愛心.webp',
                     label: '配對',
+                    voiceAnchorId: 'voice.nav.matching',
                   ),
                   FloatingNavItem(
                     assetPath: 'assets/images/NavBar 使用者主頁.webp',
                     label: '個人',
+                    voiceAnchorId: 'voice.nav.profile',
                   ),
                   FloatingNavItem(
                     assetPath: 'assets/images/otter_mascot_2.webp',
                     label: '設定',
+                    voiceAnchorId: 'voice.nav.settings',
                   ),
                 ],
               ),

@@ -13,6 +13,7 @@ import 'app_voice_action_executor.dart';
 import 'app_voice_capabilities.dart';
 import 'app_voice_client.dart';
 import 'app_voice_draft_store.dart';
+import 'app_voice_interaction.dart';
 import 'app_voice_models.dart';
 import 'app_voice_platform.dart';
 import 'app_voice_conversation.dart';
@@ -251,6 +252,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   final AppVoiceClient client;
   final AppVoiceSpeechDriver speech;
   final AppVoicePreferences preferences;
+  final AppVoiceInteractionController interaction;
   final Duration audioResponseInactivityTimeout;
   AppVoiceActionExecutor? _executor;
   late final StreamSubscription<AppVoiceEvent> _events;
@@ -471,6 +473,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     if (task.taskRef == _matchTaskRef) {
       final executor = _executor ??= AppVoiceActionExecutor(
         navigatorKey,
+        interaction: interaction,
         onMatchStatusChanged: _upsertLocalMatchTask,
       );
       unawaited(executor.cancelMatchSearchForVoice());
@@ -545,6 +548,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     if (_disposed) return;
     final executor = _executor ??= AppVoiceActionExecutor(
       navigatorKey,
+      interaction: interaction,
       onMatchStatusChanged: _upsertLocalMatchTask,
     );
     final result = await executor.openVoicePermissionSettingsFromUserGesture();
@@ -572,6 +576,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     final page = AppVoiceScopeRegistry.instance.context;
     final executor = _executor ??= AppVoiceActionExecutor(
       navigatorKey,
+      interaction: interaction,
       onMatchStatusChanged: _upsertLocalMatchTask,
     );
     final result = await executor.execute(
@@ -632,12 +637,14 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     AppVoiceSpeechDriver? speech,
     AppVoiceActionExecutor? executor,
     AppVoicePreferences? preferences,
+    AppVoiceInteractionController? interaction,
     Future<String> Function(String userId)? profileNameLoader,
     this.audioResponseInactivityTimeout = const Duration(seconds: 20),
   }) : _profileNameLoader = profileNameLoader ?? _loadProfileName,
        client = client ?? AppVoiceSocketClient(),
        speech = speech ?? AppVoiceSpeech(),
        preferences = preferences ?? AppVoicePreferences.instance,
+       interaction = interaction ?? AppVoiceInteractionController.instance,
        _executor = executor {
     _executor?.onMatchStatusChanged = _upsertLocalMatchTask;
     _lastScopeIdentity = _scopeIdentity(AppVoiceScopeRegistry.instance.context);
@@ -738,6 +745,9 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     if (!preferences.assistantEnabled) {
       unawaited(stopAndCollapse());
       return;
+    }
+    if (preferences.interactionMode == AppVoiceInteractionMode.direct) {
+      interaction.cancelVisuals();
     }
     if (client.connected) client.updateContext(_serverContext());
     _syncWakeWord();
@@ -1151,7 +1161,8 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     if (_submittedForTurn || value.trim().isEmpty) return;
     _recordConversation('user-${++_userTranscriptSequence}', true, value);
     final visibleAction = appVoiceVisibleChoiceAction(value);
-    if (_pendingConfirmationId == null &&
+    if (!client.supportsStructuredConfirmation &&
+        _pendingConfirmationId == null &&
         visibleAction != null &&
         AppVoiceVisibleChoiceRegistry.instance.hasActionableChoice) {
       _submittedForTurn = true;
@@ -1607,7 +1618,8 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
           if (_visibleChoiceActivationInFlight && visibleAction != null) {
             return;
           }
-          if (_pendingConfirmationId == null &&
+          if (!client.supportsStructuredConfirmation &&
+              _pendingConfirmationId == null &&
               visibleAction != null &&
               AppVoiceVisibleChoiceRegistry.instance.hasActionableChoice) {
             unawaited(_activateVisibleChoice(visibleAction));
@@ -1702,6 +1714,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
     final executor = _executor ??= AppVoiceActionExecutor(
       navigatorKey,
+      interaction: interaction,
       onMatchStatusChanged: _upsertLocalMatchTask,
     );
     late final AppVoiceActionResult result;
@@ -1748,6 +1761,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     phase = AppVoicePhase.processing;
     message = action == 'confirm' ? '正在按下確認…' : '正在按下取消…';
     notifyListeners();
+    await interaction.animateTap(anchorIds: <String>['voice.choice.$action']);
     final result = await AppVoiceVisibleChoiceRegistry.instance.activate(
       action,
     );
@@ -1809,6 +1823,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (!_bargeInInterrupted) {
       _bargeInInterrupted = true;
+      interaction.cancelVisuals();
       _audioResponseTimeoutTimer?.cancel();
       client.sendInterrupt();
       await speech.stopPlayback();
@@ -1827,6 +1842,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _handleAudioInterrupted(String responseId) async {
     if (responseId != _pendingResponseId) return;
+    interaction.cancelVisuals();
     _audioResponseTimeoutTimer?.cancel();
     _pendingResponseId = null;
     _bargeInEchoGate.endPlayback();
@@ -1884,6 +1900,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   };
 
   Future<void> stopAndCollapse() async {
+    interaction.cancelVisuals();
     _identityLoadGeneration++;
     _profileDisplayName = '';
     _profileOwnerId = null;
@@ -1936,6 +1953,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void dispose() {
     _disposed = true;
+    interaction.cancelVisuals();
     WidgetsBinding.instance.removeObserver(this);
     AppSession.instance.removeListener(_sessionChanged);
     preferences.removeListener(_voicePreferencesChanged);

@@ -5,6 +5,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_voice_capabilities.dart';
 
+enum AppVoiceInteractionMode { animated, direct }
+
 class AppVoicePreferences extends ChangeNotifier {
   static const String _visibleKey = 'app_voice_mascot_visible_v1';
   static const String _positionXKey = 'app_voice_mascot_position_x_v1';
@@ -15,6 +17,7 @@ class AppVoicePreferences extends ChangeNotifier {
   static const String _speechSpeedKey = 'app_voice_speech_speed_v1';
   static const String _responseLanguageKey = 'app_voice_response_language_v1';
   static const String _inputLanguageKey = 'app_voice_input_language_v1';
+  static const String _interactionModeKey = 'app_voice_interaction_mode_v1';
   static const List<String> inputLanguages = ['zh-en', 'zh-TW', 'en-US'];
   static const String _permissionPrefix = 'app_voice_permission_v1_';
   static const String _routinesKey = 'app_voice_routines_v1';
@@ -107,6 +110,7 @@ class AppVoicePreferences extends ChangeNotifier {
   String _speechSpeed = 'normal';
   String _responseLanguage = 'zh-TW';
   String _inputLanguage = 'zh-en';
+  AppVoiceInteractionMode _interactionMode = AppVoiceInteractionMode.animated;
   final Map<String, bool> _permissions = <String, bool>{
     for (final key in permissionKeys) key: !_disabledByDefault.contains(key),
   };
@@ -126,6 +130,7 @@ class AppVoicePreferences extends ChangeNotifier {
   String get speechSpeed => _speechSpeed;
   String get responseLanguage => _responseLanguage;
   String get inputLanguage => _inputLanguage;
+  AppVoiceInteractionMode get interactionMode => _interactionMode;
   String get recognitionLocale => _inputLanguage == 'en-US' ? 'en-US' : 'zh-TW';
   Map<String, bool> get permissions =>
       Map<String, bool>.unmodifiable(_permissions);
@@ -168,6 +173,11 @@ class AppVoicePreferences extends ChangeNotifier {
       final language = preferences.getString(_responseLanguageKey) ?? 'zh-TW';
       final input = preferences.getString(_inputLanguageKey) ?? 'zh-en';
       _inputLanguage = inputLanguages.contains(input) ? input : 'zh-en';
+      final interactionMode = preferences.getString(_interactionModeKey);
+      _interactionMode = AppVoiceInteractionMode.values.firstWhere(
+        (mode) => mode.name == interactionMode,
+        orElse: () => AppVoiceInteractionMode.animated,
+      );
       _responseLanguage = responseLanguages.contains(language)
           ? language
           : 'zh-TW';
@@ -399,6 +409,15 @@ class AppVoicePreferences extends ChangeNotifier {
     key: _responseLanguageKey,
     apply: (next) => _responseLanguage = next,
   );
+
+  Future<void> setInteractionMode(AppVoiceInteractionMode mode) async {
+    await load();
+    if (_interactionMode == mode) return;
+    _interactionMode = mode;
+    notifyListeners();
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString(_interactionModeKey, mode.name);
+  }
 
   Future<void> _setAllowedString({
     required String value,

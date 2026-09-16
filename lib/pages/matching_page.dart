@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
+import '../services/app_voice/app_voice_interaction.dart';
 import '../services/matchmaking_api_service.dart';
 import '../services/main_tab_snapshot_cache.dart';
 import '../services/visible_refresh_controller.dart';
@@ -505,26 +506,32 @@ class _MatchingPageState extends State<MatchingPage>
                 style: Theme.of(context).textTheme.headlineSmall,
               ),
               const SizedBox(height: 22),
-              _buildEntranceCard(
-                icon: Icons.auto_awesome,
-                title: '和阿月聊聊',
-                subtitle: '回到上次的一般對話',
-                badgeCount: _ayueUnreadCount,
-                onTap: _openAiChat,
+              AppVoiceInteractionAnchor(
+                anchorIds: const <String>['voice.matching.find_ayue'],
+                child: _buildEntranceCard(
+                  icon: Icons.auto_awesome,
+                  title: '和阿月聊聊',
+                  subtitle: '回到上次的一般對話',
+                  badgeCount: _ayueUnreadCount,
+                  onTap: _openAiChat,
+                ),
               ),
               const SizedBox(height: 12),
-              _buildEntranceCard(
-                icon: Icons.favorite_rounded,
-                title: '阿月牽線',
-                compact: true,
-                subtitle: !_hubSupported
-                    ? '邀請專區暫時離線，點此重新連線'
-                    : _hubPendingCount > 0
-                    ? '待你回覆 $_hubPendingCount 張牽線'
-                    : '近期、指定主題與活動牽線邀請都在這裡',
-                badgeCount: _hubPendingCount,
-                showUnreadDot: _hubUnreadCount > 0,
-                onTap: _openMatchHub,
+              AppVoiceInteractionAnchor(
+                anchorIds: const <String>['voice.matching.match_hub'],
+                child: _buildEntranceCard(
+                  icon: Icons.favorite_rounded,
+                  title: '阿月牽線',
+                  compact: true,
+                  subtitle: !_hubSupported
+                      ? '邀請專區暫時離線，點此重新連線'
+                      : _hubPendingCount > 0
+                      ? '待你回覆 $_hubPendingCount 張牽線'
+                      : '近期、指定主題與活動牽線邀請都在這裡',
+                  badgeCount: _hubPendingCount,
+                  showUnreadDot: _hubUnreadCount > 0,
+                  onTap: _openMatchHub,
+                ),
               ),
               if (!_isLoadingAnalysis && _invitations.isNotEmpty) ...[
                 const SizedBox(height: 16),
@@ -671,150 +678,157 @@ class _MatchingPageState extends State<MatchingPage>
               ),
               // 圓盤 + 找阿月標籤一體：點擊進入配對聊天室、長按加速雷達。
               // 按壓縮放由本頁面直接管理，避免長按被 PressableScale 內部手勢解除。
-              Semantics(
-                button: true,
-                label: '和阿月聊聊',
-                hint: '開啟阿月聊天室，探索同頻對象；長按可加速雷達掃描',
-                child: Listener(
-                  behavior: HitTestBehavior.opaque,
-                  onPointerDown: _onAyuePointerDown,
-                  onPointerUp: _onAyuePointerUp,
-                  onPointerCancel: _onAyuePointerCancel,
-                  child: GestureDetector(
-                    key: const ValueKey('matching_radar_gesture'),
+              AppVoiceInteractionAnchor(
+                anchorIds: const <String>['voice.matching.find_ayue'],
+                child: Semantics(
+                  button: true,
+                  label: '和阿月聊聊',
+                  hint: '開啟阿月聊天室，探索同頻對象；長按可加速雷達掃描',
+                  child: Listener(
                     behavior: HitTestBehavior.opaque,
-                    onTap: _onAyueTapUp,
-                    onTapCancel: _onAyueTapCancel,
-                    onLongPressStart: _onAyueLongPressStart,
-                    onLongPressEnd: _onAyueLongPressEnd,
-                    onLongPressCancel: _onAyueLongPressCancel,
-                    child: SizedBox(
-                      width: 268,
-                      height: 288,
-                      child: Center(
-                        child: AnimatedScale(
-                          scale: _ayuePressed ? 0.92 : 1,
-                          duration: const Duration(milliseconds: 150),
-                          curve: Curves.easeOut,
-                          child: Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              // 圓盤本體（阿月圖）
-                              Container(
-                                key: _ayueCircleKey,
-                                width: 176,
-                                height: 176,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  gradient: RadialGradient(
-                                    center: const Alignment(-0.36, -0.32),
-                                    colors: isDark
-                                        ? [
-                                            const Color(0xFF3A4256),
-                                            const Color(0xFF10141F),
-                                          ]
-                                        : [
-                                            const Color(0xFFFFFDFA),
-                                            const Color(0xFFFFF1E4),
-                                          ],
-                                  ),
-                                  border: Border.all(
-                                    color: tertiary.withValues(alpha: 0.5),
-                                    width: 2,
-                                  ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: tertiary.withValues(alpha: 0.32),
-                                      blurRadius: 34,
-                                      offset: const Offset(0, 14),
-                                    ),
-                                  ],
-                                ),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(12),
-                                  child: Image.asset(
-                                    kOtterMascot2Asset,
-                                    fit: BoxFit.contain,
-                                  ),
-                                ),
-                              ),
-                              if (_ayueUnreadCount > 0)
-                                Positioned(
-                                  top: 2,
-                                  right: 2,
-                                  child: Container(
-                                    constraints: const BoxConstraints(
-                                      minWidth: 24,
-                                      minHeight: 24,
-                                    ),
-                                    alignment: Alignment.center,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFFE53935),
-                                      borderRadius: BorderRadius.circular(
-                                        kDriftRadiusFull,
-                                      ),
-                                      border: Border.all(
-                                        color: DreamyColors.surface(context),
-                                        width: 2,
-                                      ),
-                                    ),
-                                    child: Text(
-                                      _ayueUnreadCount > 99
-                                          ? '99+'
-                                          : '$_ayueUnreadCount',
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: AppFontSize.small,
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              // 找阿月 標籤：貼在圓緣下方，與圓盤一體點擊，
-                              // 文字放大並強化玻璃感。
-                              Positioned(
-                                bottom: 4,
-                                child: Container(
-                                  key: _ayueLabelKey,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 22,
-                                    vertical: 9,
-                                  ),
+                    onPointerDown: _onAyuePointerDown,
+                    onPointerUp: _onAyuePointerUp,
+                    onPointerCancel: _onAyuePointerCancel,
+                    child: GestureDetector(
+                      key: const ValueKey('matching_radar_gesture'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _onAyueTapUp,
+                      onTapCancel: _onAyueTapCancel,
+                      onLongPressStart: _onAyueLongPressStart,
+                      onLongPressEnd: _onAyueLongPressEnd,
+                      onLongPressCancel: _onAyueLongPressCancel,
+                      child: SizedBox(
+                        width: 268,
+                        height: 288,
+                        child: Center(
+                          child: AnimatedScale(
+                            scale: _ayuePressed ? 0.92 : 1,
+                            duration: const Duration(milliseconds: 150),
+                            curve: Curves.easeOut,
+                            child: Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                // 圓盤本體（阿月圖）
+                                Container(
+                                  key: _ayueCircleKey,
+                                  width: 176,
+                                  height: 176,
                                   decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(
-                                      kDriftRadiusFull,
+                                    shape: BoxShape.circle,
+                                    gradient: RadialGradient(
+                                      center: const Alignment(-0.36, -0.32),
+                                      colors: isDark
+                                          ? [
+                                              const Color(0xFF3A4256),
+                                              const Color(0xFF10141F),
+                                            ]
+                                          : [
+                                              const Color(0xFFFFFDFA),
+                                              const Color(0xFFFFF1E4),
+                                            ],
                                     ),
-                                    color: tokens.surfaceContainerHighest
-                                        .withValues(alpha: isDark ? 0.55 : 0.7),
                                     border: Border.all(
-                                      color: tertiary.withValues(alpha: 0.35),
-                                      width: 1,
+                                      color: tertiary.withValues(alpha: 0.5),
+                                      width: 2,
                                     ),
                                     boxShadow: [
                                       BoxShadow(
-                                        color: tertiary.withValues(alpha: 0.2),
-                                        blurRadius: 14,
-                                        offset: const Offset(0, 6),
+                                        color: tertiary.withValues(alpha: 0.32),
+                                        blurRadius: 34,
+                                        offset: const Offset(0, 14),
                                       ),
                                     ],
                                   ),
-                                  child: Text(
-                                    '找 阿 月',
-                                    style: TextStyle(
-                                      color: DreamyColors.textPrimaryColor(
-                                        context,
-                                      ),
-                                      fontSize: AppFontSize.medium,
-                                      fontWeight: FontWeight.w800,
-                                      letterSpacing: 3,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(12),
+                                    child: Image.asset(
+                                      kOtterMascot2Asset,
+                                      fit: BoxFit.contain,
                                     ),
                                   ),
                                 ),
-                              ),
-                            ],
+                                if (_ayueUnreadCount > 0)
+                                  Positioned(
+                                    top: 2,
+                                    right: 2,
+                                    child: Container(
+                                      constraints: const BoxConstraints(
+                                        minWidth: 24,
+                                        minHeight: 24,
+                                      ),
+                                      alignment: Alignment.center,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFE53935),
+                                        borderRadius: BorderRadius.circular(
+                                          kDriftRadiusFull,
+                                        ),
+                                        border: Border.all(
+                                          color: DreamyColors.surface(context),
+                                          width: 2,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        _ayueUnreadCount > 99
+                                            ? '99+'
+                                            : '$_ayueUnreadCount',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: AppFontSize.small,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                // 找阿月 標籤：貼在圓緣下方，與圓盤一體點擊，
+                                // 文字放大並強化玻璃感。
+                                Positioned(
+                                  bottom: 4,
+                                  child: Container(
+                                    key: _ayueLabelKey,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 22,
+                                      vertical: 9,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(
+                                        kDriftRadiusFull,
+                                      ),
+                                      color: tokens.surfaceContainerHighest
+                                          .withValues(
+                                            alpha: isDark ? 0.55 : 0.7,
+                                          ),
+                                      border: Border.all(
+                                        color: tertiary.withValues(alpha: 0.35),
+                                        width: 1,
+                                      ),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: tertiary.withValues(
+                                            alpha: 0.2,
+                                          ),
+                                          blurRadius: 14,
+                                          offset: const Offset(0, 6),
+                                        ),
+                                      ],
+                                    ),
+                                    child: Text(
+                                      '找 阿 月',
+                                      style: TextStyle(
+                                        color: DreamyColors.textPrimaryColor(
+                                          context,
+                                        ),
+                                        fontSize: AppFontSize.medium,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 3,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -833,18 +847,21 @@ class _MatchingPageState extends State<MatchingPage>
     return Column(
       key: const ValueKey('matching-entry-buttons'),
       children: [
-        _buildEntranceCard(
-          icon: Icons.auto_awesome,
-          title: '阿月牽線',
-          compact: true,
-          subtitle: !_hubSupported
-              ? '邀請專區暫時離線，點此重新連線'
-              : _hubPendingCount > 0
-              ? '待你回覆 $_hubPendingCount 張牽線'
-              : '近期、指定主題與活動牽線邀請都在這裡',
-          badgeCount: _hubPendingCount,
-          showUnreadDot: _hubUnreadCount > 0,
-          onTap: _openMatchHub,
+        AppVoiceInteractionAnchor(
+          anchorIds: const <String>['voice.matching.match_hub'],
+          child: _buildEntranceCard(
+            icon: Icons.auto_awesome,
+            title: '阿月牽線',
+            compact: true,
+            subtitle: !_hubSupported
+                ? '邀請專區暫時離線，點此重新連線'
+                : _hubPendingCount > 0
+                ? '待你回覆 $_hubPendingCount 張牽線'
+                : '近期、指定主題與活動牽線邀請都在這裡',
+            badgeCount: _hubPendingCount,
+            showUnreadDot: _hubUnreadCount > 0,
+            onTap: _openMatchHub,
+          ),
         ),
       ],
     );

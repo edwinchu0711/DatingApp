@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' hide GlassCard;
 import 'package:provider/provider.dart';
 
+import '../../services/app_voice/app_voice_interaction.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/ethereal_drift_tokens.dart';
 import 'dreamy_colors.dart';
@@ -744,63 +745,68 @@ class FloatingNavBar extends StatelessWidget {
                           ).withValues(alpha: tokens.isDark ? 0.7 : 0.6);
 
                     return Expanded(
-                      child: PressableScale(
-                        onTap: () => onSelected(index),
-                        pressedScale: 0.94,
-                        child: Container(
-                          color: Colors.transparent,
-                          alignment: Alignment.center,
-                          child: AnimatedScale(
-                            scale: active ? (enableGlass ? 1.15 : 1.06) : 1.0,
-                            duration: const Duration(milliseconds: 260),
-                            curve: Curves.easeOutCubic,
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                item.assetPath != null
-                                    ? AnimatedOpacity(
-                                        duration: const Duration(
-                                          milliseconds: 200,
+                      child: AppVoiceInteractionAnchor(
+                        anchorIds: <String>[
+                          if (item.voiceAnchorId != null) item.voiceAnchorId!,
+                        ],
+                        child: PressableScale(
+                          onTap: () => onSelected(index),
+                          pressedScale: 0.94,
+                          child: Container(
+                            color: Colors.transparent,
+                            alignment: Alignment.center,
+                            child: AnimatedScale(
+                              scale: active ? (enableGlass ? 1.15 : 1.06) : 1.0,
+                              duration: const Duration(milliseconds: 260),
+                              curve: Curves.easeOutCubic,
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  item.assetPath != null
+                                      ? AnimatedOpacity(
+                                          duration: const Duration(
+                                            milliseconds: 200,
+                                          ),
+                                          opacity: active ? 1.0 : 0.6,
+                                          child: Image.asset(
+                                            item.assetPath!,
+                                            height: 28,
+                                            cacheWidth: 60,
+                                            fit: BoxFit.contain,
+                                            errorBuilder:
+                                                (context, error, stackTrace) {
+                                                  return Icon(
+                                                    item.icon ?? Icons.circle,
+                                                    size: 28,
+                                                    color: activeColor,
+                                                  );
+                                                },
+                                          ),
+                                        )
+                                      : Icon(
+                                          active
+                                              ? (item.activeIcon ?? item.icon)
+                                              : item.icon,
+                                          color: activeColor,
+                                          size: 28,
                                         ),
-                                        opacity: active ? 1.0 : 0.6,
-                                        child: Image.asset(
-                                          item.assetPath!,
-                                          height: 28,
-                                          cacheWidth: 60,
-                                          fit: BoxFit.contain,
-                                          errorBuilder:
-                                              (context, error, stackTrace) {
-                                                return Icon(
-                                                  item.icon ?? Icons.circle,
-                                                  size: 28,
-                                                  color: activeColor,
-                                                );
-                                              },
-                                        ),
-                                      )
-                                    : Icon(
-                                        active
-                                            ? (item.activeIcon ?? item.icon)
-                                            : item.icon,
-                                        color: activeColor,
-                                        size: 28,
-                                      ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  item.label,
-                                  style: TextStyle(
-                                    fontSize: AppFontSize.small,
-                                    fontWeight: active
-                                        ? FontWeight.bold
-                                        : FontWeight.w500,
-                                    color: activeColor,
-                                    height: 1.0,
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    item.label,
+                                    style: TextStyle(
+                                      fontSize: AppFontSize.small,
+                                      fontWeight: active
+                                          ? FontWeight.bold
+                                          : FontWeight.w500,
+                                      color: activeColor,
+                                      height: 1.0,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                         ),
@@ -858,11 +864,13 @@ class FloatingNavItem {
   final IconData? activeIcon;
   final String? assetPath;
   final String label;
+  final String? voiceAnchorId;
 
   const FloatingNavItem({
     this.icon,
     this.activeIcon,
     this.assetPath,
     required this.label,
+    this.voiceAnchorId,
   });
 }

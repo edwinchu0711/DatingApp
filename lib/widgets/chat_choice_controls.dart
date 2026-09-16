@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../services/ayue_v3_api_service.dart';
+import '../services/app_voice/app_voice_interaction.dart';
 import '../services/app_voice/app_voice_visible_choice_registry.dart';
 
 /// Confirmation controls rendered inside an ordinary AI chat bubble.
@@ -195,37 +196,49 @@ class _ChatChoiceControlsState extends State<ChatChoiceControls> {
       padding: const EdgeInsets.only(top: 10),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final cancel = OutlinedButton(
-            style: useCompactButtons
-                ? OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 36),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 4,
-                    ),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  )
-                : null,
-            onPressed: widget.onSelected == null
-                ? null
-                : () => widget.onSelected!(choice.id, 'cancel'),
-            child: Text(choice.cancelLabel),
+          final cancel = AppVoiceInteractionAnchor(
+            anchorIds: <String>[
+              'voice.choice.cancel',
+              'voice.choice.${choice.id}.cancel',
+            ],
+            child: OutlinedButton(
+              style: useCompactButtons
+                  ? OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 36),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 4,
+                      ),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    )
+                  : null,
+              onPressed: widget.onSelected == null
+                  ? null
+                  : () => widget.onSelected!(choice.id, 'cancel'),
+              child: Text(choice.cancelLabel),
+            ),
           );
-          final confirm = ElevatedButton(
-            style: useCompactButtons
-                ? ElevatedButton.styleFrom(
-                    minimumSize: const Size(0, 36),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 4,
-                    ),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  )
-                : null,
-            onPressed: widget.onSelected == null
-                ? null
-                : () => widget.onSelected!(choice.id, 'confirm'),
-            child: Text(choice.confirmLabel),
+          final confirm = AppVoiceInteractionAnchor(
+            anchorIds: <String>[
+              'voice.choice.confirm',
+              'voice.choice.${choice.id}.confirm',
+            ],
+            child: ElevatedButton(
+              style: useCompactButtons
+                  ? ElevatedButton.styleFrom(
+                      minimumSize: const Size(0, 36),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 4,
+                      ),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    )
+                  : null,
+              onPressed: widget.onSelected == null
+                  ? null
+                  : () => widget.onSelected!(choice.id, 'confirm'),
+              child: Text(choice.confirmLabel),
+            ),
           );
           final shouldWrap =
               constraints.maxWidth < 180 ||

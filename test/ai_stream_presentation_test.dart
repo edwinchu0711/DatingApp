@@ -548,8 +548,8 @@ void main() {
           confirmation = await scope.executeVoiceAction(
             const AppVoiceAction(
               actionId: 'voice-confirm-choice',
-              intent: 'ui.choice.activate',
-              arguments: <String, dynamic>{'action': 'confirm'},
+              intent: 'personality.explore',
+              arguments: <String, dynamic>{'message': '那我們開始吧'},
               confirmed: true,
             ),
           );

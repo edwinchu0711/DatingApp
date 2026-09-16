@@ -4,6 +4,7 @@ import '../widgets/adaptive_chat_title.dart';
 import '../widgets/chat_composer_input.dart';
 import '../services/app_session.dart';
 import '../services/app_voice/app_voice_conversation_updates.dart';
+import '../services/app_voice/app_voice_interaction.dart';
 import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_scope.dart';
 import '../services/app_voice/app_voice_visible_choice_registry.dart';
@@ -82,6 +83,11 @@ class MatchChatPage extends StatefulWidget {
   /// it. When set, the page renders the same UI for that conversation room.
   final String? aiRoomId;
 
+  /// Voice-created rooms must never silently fall back to the legacy room.
+  /// Otherwise a failed room load looks successful while messages are sent to
+  /// the wrong conversation.
+  final bool requireExactRoom;
+
   /// Optional card reference used when a user asks about one Hub card.
   final String? focusedMatchId;
   final String? focusedMatchNamespace;
@@ -98,6 +104,7 @@ class MatchChatPage extends StatefulWidget {
   const MatchChatPage({
     super.key,
     this.aiRoomId,
+    this.requireExactRoom = false,
     this.focusedMatchId,
     this.focusedMatchNamespace,
     this.focusedMatchRevision,
@@ -117,7 +124,7 @@ class MatchChatPage extends StatefulWidget {
 
 class _MatchChatPageState extends State<MatchChatPage>
     with RoomCacheMixin<MatchChatPage>
-    implements AppVoicePageScope {
+    implements AppVoiceSessionRoomScope {
   late final AuthService _authService = widget.authService ?? AuthService();
   late final MatchmakingApiService _matchmakingService =
       widget.matchmakingService ?? MatchmakingApiService();
@@ -214,6 +221,13 @@ class _MatchChatPageState extends State<MatchChatPage>
   }
 
   @override
+  String get voiceSessionRoomId => widget.aiRoomId?.trim() ?? '';
+
+  @override
+  bool get isDedicatedVoiceSessionRoom =>
+      widget.requireExactRoom && voiceSessionRoomId.isNotEmpty;
+
+  @override
   AppVoicePageContext get voiceContext => AppVoicePageContext(
     scope: widget.aiRoomId?.trim().isNotEmpty == true
         ? 'ayue_public_named'
@@ -229,6 +243,7 @@ class _MatchChatPageState extends State<MatchChatPage>
         'match.query',
         'match.ayue_query',
         'ayue.public_query',
+        'personality.explore',
       ],
       'content': _voiceScreenContent(),
     },
@@ -388,6 +403,13 @@ class _MatchChatPageState extends State<MatchChatPage>
           'public:${widget.aiRoomId}',
         );
         if (!mounted) return;
+        if (widget.requireExactRoom) {
+          const message = '這次語音專用聊天室無法載入，沒有切換到預設聊天室。';
+          setState(() => _isInitializing = false);
+          _showError(message);
+          widget.onInitialVoiceError?.call(message);
+          return;
+        }
         final fallbackPage =
             widget.initialVoiceMessage?.trim().isNotEmpty == true
             ? MatchChatPage(
@@ -418,8 +440,8 @@ class _MatchChatPageState extends State<MatchChatPage>
     if (prompt.isEmpty) return;
     _initialVoiceMessageSent = true;
     unawaited(
-      _sendMessage(
-        overrideText: prompt,
+      _typeAndSendVoicePrompt(
+        prompt,
         onReply: widget.onInitialVoiceReply,
         onError: widget.onInitialVoiceError,
         onResponse: widget.onInitialVoiceResponse,
@@ -427,11 +449,34 @@ class _MatchChatPageState extends State<MatchChatPage>
     );
   }
 
+  Future<void> _typeAndSendVoicePrompt(
+    String prompt, {
+    ValueChanged<String>? onReply,
+    ValueChanged<String>? onError,
+    ValueChanged<AyueV3FinalResponse>? onResponse,
+  }) async {
+    final interaction = AppVoiceInteractionController.instance;
+    if (interaction.animationsEnabled) {
+      await interaction.waitForAnchor('voice.ayue.public.composer');
+    }
+    await interaction.typeText(
+      _messageController,
+      prompt,
+      anchorIds: const <String>['voice.ayue.public.composer'],
+      tapFirst: true,
+    );
+    if (!mounted) return;
+    _messageController.clear();
+    await _sendMessage(
+      overrideText: prompt,
+      onReply: onReply,
+      onError: onError,
+      onResponse: onResponse,
+    );
+  }
+
   @override
   Future<AppVoiceActionResult> executeVoiceAction(AppVoiceAction action) async {
-    if (widget.aiRoomId?.trim().isNotEmpty == true) {
-      return const AppVoiceActionResult.failure('語音助理需要回到固定的阿月聊天室。');
-    }
     final prompt = switch (action.intent) {
       'personality.explore' => action.arguments['message']?.toString() ?? '',
       'match.ayue_query' ||
@@ -444,6 +489,11 @@ class _MatchChatPageState extends State<MatchChatPage>
       return const AppVoiceActionResult.failure('要詢問阿月的內容是空的。');
     }
     final choiceAction = _voiceChoiceAction(prompt);
+    if (widget.aiRoomId?.trim().isNotEmpty == true &&
+        !widget.requireExactRoom &&
+        choiceAction == null) {
+      return const AppVoiceActionResult.failure('語音助理需要回到本次語音專用的阿月聊天室。');
+    }
     final hubOnlyMessage = choiceAction == null
         ? null
         : _latestPendingHubOnlyChoiceMessage();
@@ -475,6 +525,9 @@ class _MatchChatPageState extends State<MatchChatPage>
     AyueV3FinalResponse? response;
     String? error;
     if (choiceAction != null) {
+      await AppVoiceInteractionController.instance.animateTap(
+        anchorIds: <String>['voice.choice.$choiceAction'],
+      );
       final completion = Completer<(AyueV3FinalResponse?, String?)>();
       _voiceChoiceOutcome = completion;
       final button = await AppVoiceVisibleChoiceRegistry.instance.activate(
@@ -493,8 +546,8 @@ class _MatchChatPageState extends State<MatchChatPage>
       response = outcome.$1;
       error = outcome.$2;
     } else {
-      await _sendMessage(
-        overrideText: prompt,
+      await _typeAndSendVoicePrompt(
+        prompt,
         onResponse: (value) => response = value,
         onError: (value) => error = value,
       );
@@ -3242,22 +3295,31 @@ class _MatchChatPageState extends State<MatchChatPage>
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: ChatComposerInput(
-                        key: const ValueKey('match-chat-composer-input'),
-                        controller: _messageController,
-                        enabled:
-                            !disabled &&
-                            (!_isSending || _processingChoiceId != null),
-                        onSubmitted: (_) => _sendMessage(),
-                        hint: '說一點最近的你...',
-                        fontSize: AppFontSize.medium,
-                        contentPadding: ChatComposerInput.adaptivePadding(
-                          context,
-                          isDrift: isDrift,
-                        ),
-                        borderWidth: 2,
-                        borderColor: DreamyColors.border(context).withValues(
-                          alpha: DreamyColors.isLight(context) ? 0.9 : 1.0,
+                      child: AppVoiceInteractionAnchor(
+                        anchorIds: const <String>[
+                          'voice.ayue.public.composer',
+                          'voice.intent.personality.explore',
+                          'voice.intent.match.ayue_query',
+                          'voice.intent.ayue.public_query',
+                        ],
+                        textController: _messageController,
+                        child: ChatComposerInput(
+                          key: const ValueKey('match-chat-composer-input'),
+                          controller: _messageController,
+                          enabled:
+                              !disabled &&
+                              (!_isSending || _processingChoiceId != null),
+                          onSubmitted: (_) => _sendMessage(),
+                          hint: '說一點最近的你...',
+                          fontSize: AppFontSize.medium,
+                          contentPadding: ChatComposerInput.adaptivePadding(
+                            context,
+                            isDrift: isDrift,
+                          ),
+                          borderWidth: 2,
+                          borderColor: DreamyColors.border(context).withValues(
+                            alpha: DreamyColors.isLight(context) ? 0.9 : 1.0,
+                          ),
                         ),
                       ),
                     ),

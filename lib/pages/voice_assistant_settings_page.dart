@@ -302,6 +302,36 @@ class _VoiceAssistantSettingsPageState
                     ),
                   ],
                 ),
+                _section(
+                  context,
+                  title: '操作呈現',
+                  subtitle: '決定阿月操作 App 時，要顯示操作過程或維持原本的快速執行。',
+                  children: [
+                    _dropdown(
+                      key: const Key('voice_assistant_interaction_mode'),
+                      icon: Icons.touch_app_rounded,
+                      title: '操作模式',
+                      value: _preferences.interactionMode.name,
+                      labels: const <String, String>{
+                        'animated': '動畫操作',
+                        'direct': '直接操作',
+                      },
+                      onChanged: (value) => _preferences.setInteractionMode(
+                        AppVoiceInteractionMode.values.firstWhere(
+                          (mode) => mode.name == value,
+                          orElse: () => AppVoiceInteractionMode.animated,
+                        ),
+                      ),
+                    ),
+                    const ListTile(
+                      leading: Icon(Icons.info_outline_rounded),
+                      title: Text('動畫只顯示 App 內可控制的操作'),
+                      subtitle: Text(
+                        '相簿、權限設定與其他 Android 系統畫面會先顯示入口點擊，再交由系統開啟。',
+                      ),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),

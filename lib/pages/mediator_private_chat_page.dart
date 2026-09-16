@@ -3,6 +3,7 @@ import '../navigation/app_page_route.dart';
 import '../widgets/chat_composer_input.dart';
 import '../services/app_session.dart';
 import '../services/app_voice/app_voice_conversation_updates.dart';
+import '../services/app_voice/app_voice_interaction.dart';
 import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_scope.dart';
 import '../services/app_voice/app_voice_visible_choice_registry.dart';
@@ -372,6 +373,18 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       return;
     }
     _initialVoiceMessageSent = true;
+    final interaction = AppVoiceInteractionController.instance;
+    if (interaction.animationsEnabled) {
+      await interaction.waitForAnchor('voice.ayue.private.composer');
+    }
+    await interaction.typeText(
+      _messageController,
+      prompt,
+      anchorIds: const <String>['voice.ayue.private.composer'],
+      tapFirst: true,
+    );
+    if (!mounted) return;
+    _messageController.clear();
     await _sendMessage(
       overrideText: prompt,
       onReply: widget.onInitialVoiceReply,
@@ -405,6 +418,9 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     AyueV3FinalResponse? response;
     String? error;
     if (choiceAction != null) {
+      await AppVoiceInteractionController.instance.animateTap(
+        anchorIds: <String>['voice.choice.$choiceAction'],
+      );
       // Voice actions can arrive before ChatChoiceControls has completed its
       // post-frame registry registration. Prefer the choice in this page's
       // own authoritative message list, and use the registry only as a
@@ -438,6 +454,20 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
         error = outcome.$2;
       }
     } else {
+      final interaction = AppVoiceInteractionController.instance;
+      if (interaction.animationsEnabled) {
+        await interaction.waitForAnchor('voice.ayue.private.composer');
+      }
+      await interaction.typeText(
+        _messageController,
+        prompt,
+        anchorIds: const <String>['voice.ayue.private.composer'],
+        tapFirst: true,
+      );
+      if (!mounted) {
+        return const AppVoiceActionResult.failure('悄悄話頁已關閉，沒有送出問題。');
+      }
+      _messageController.clear();
       await _sendMessage(
         overrideText: prompt,
         onResponse: (value) => response = value,
@@ -1130,21 +1160,28 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Expanded(
-                  child: ChatComposerInput(
-                    controller: _messageController,
-                    enabled:
-                        roomActionsEnabled &&
-                        (!_isSending || _processingChoiceId != null),
-                    onSubmitted: (_) => _sendMessage(),
-                    hint: '問阿月關於這個人...',
-                    fontSize: AppFontSize.medium,
-                    contentPadding: ChatComposerInput.adaptivePadding(
-                      context,
-                      isDrift: isDrift,
-                    ),
-                    borderWidth: 2,
-                    borderColor: DreamyColors.border(context).withValues(
-                      alpha: DreamyColors.isLight(context) ? 0.9 : 1.0,
+                  child: AppVoiceInteractionAnchor(
+                    anchorIds: const <String>[
+                      'voice.ayue.private.composer',
+                      'voice.intent.ayue.private_query',
+                    ],
+                    textController: _messageController,
+                    child: ChatComposerInput(
+                      controller: _messageController,
+                      enabled:
+                          roomActionsEnabled &&
+                          (!_isSending || _processingChoiceId != null),
+                      onSubmitted: (_) => _sendMessage(),
+                      hint: '問阿月關於這個人...',
+                      fontSize: AppFontSize.medium,
+                      contentPadding: ChatComposerInput.adaptivePadding(
+                        context,
+                        isDrift: isDrift,
+                      ),
+                      borderWidth: 2,
+                      borderColor: DreamyColors.border(context).withValues(
+                        alpha: DreamyColors.isLight(context) ? 0.9 : 1.0,
+                      ),
                     ),
                   ),
                 ),

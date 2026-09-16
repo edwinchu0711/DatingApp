@@ -20,6 +20,7 @@ import '../services/match_test_service.dart';
 import '../services/post_service.dart';
 import '../services/notification_api_service.dart';
 import '../services/push_notification_service.dart';
+import '../services/app_voice/app_voice_interaction.dart';
 import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_preferences.dart';
 import '../services/app_voice/app_voice_scope.dart';
@@ -955,12 +956,19 @@ class _SettingsPageState extends State<SettingsPage>
                   letterSpacing: -0.01,
                 ),
               ),
-              DriftGlassCircleButton(
-                onTap: _openCreatePost,
-                icon: Icons.add_rounded,
-                size: 34,
-                filled: true,
-                iconColor: DreamyColors.textPrimaryColor(context),
+              AppVoiceInteractionAnchor(
+                anchorIds: const <String>[
+                  'voice.destination.create_post',
+                  'voice.intent.post.open_draft',
+                  'voice.intent.post.select_recent_photos',
+                ],
+                child: DriftGlassCircleButton(
+                  onTap: _openCreatePost,
+                  icon: Icons.add_rounded,
+                  size: 34,
+                  filled: true,
+                  iconColor: DreamyColors.textPrimaryColor(context),
+                ),
               ),
             ],
           ),
@@ -1010,7 +1018,16 @@ class _SettingsPageState extends State<SettingsPage>
   Widget _buildPostsGrid(BuildContext context) {
     return Column(
       children: [
-        ProfilePostGrid(posts: _posts, onPostTap: _openPostDetail),
+        ProfilePostGrid(
+          posts: _posts,
+          onPostTap: _openPostDetail,
+          voiceAnchorIdBuilder: (post) {
+            final index = _posts.indexWhere((item) => item.id == post.id);
+            return index < 0
+                ? ''
+                : '$_voiceSurface-$_voiceRevision-${index + 1}';
+          },
+        ),
         if (_isLoadingMorePosts)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 16),
@@ -1104,6 +1121,7 @@ class _SettingsPageState extends State<SettingsPage>
             icon: Icons.person_outline,
             title: '編輯個人資料',
             subtitle: '讓 阿月看見更立體的你',
+            voiceAnchorIds: const <String>['voice.profile.edit'],
             trailing: Icon(
               Icons.chevron_right,
               color: DreamyColors.textSubColor(context),
@@ -1123,6 +1141,7 @@ class _SettingsPageState extends State<SettingsPage>
             icon: Icons.psychology_alt_outlined,
             title: '阿月記住的事',
             subtitle: '查看並撤銷不正確的長期偏好',
+            voiceAnchorIds: const <String>['voice.profile.memory'],
             trailing: Icon(
               Icons.chevron_right,
               color: DreamyColors.textSubColor(context),
@@ -1157,15 +1176,18 @@ class _SettingsPageState extends State<SettingsPage>
             icon: Icons.my_location_rounded,
             title: '定位',
             subtitle: _deviceLocationService.state.subtitle,
-            trailing: Switch(
-              value: _deviceLocationService.state.enabled,
-              onChanged:
-                  _userId == null ||
-                      _deviceLocationService.state.isBusy ||
-                      !_deviceLocationService.state.isSupported
-                  ? null
-                  : _updateDeviceLocation,
-              activeThumbColor: DreamyColors.brand(context),
+            trailing: AppVoiceInteractionAnchor(
+              anchorIds: const <String>['voice.setting.location.enabled'],
+              child: Switch(
+                value: _deviceLocationService.state.enabled,
+                onChanged:
+                    _userId == null ||
+                        _deviceLocationService.state.isBusy ||
+                        !_deviceLocationService.state.isSupported
+                    ? null
+                    : _updateDeviceLocation,
+                activeThumbColor: DreamyColors.brand(context),
+              ),
             ),
           ),
           _settingTile(
@@ -1184,12 +1206,17 @@ class _SettingsPageState extends State<SettingsPage>
                         : _repairNotifications,
                     icon: const Icon(Icons.refresh_rounded),
                   ),
-                Switch(
-                  value: _notificationPreferences.globalEnabled,
-                  onChanged: _isSavingNotifications
-                      ? null
-                      : _updateGlobalNotifications,
-                  activeThumbColor: DreamyColors.brand(context),
+                AppVoiceInteractionAnchor(
+                  anchorIds: const <String>[
+                    'voice.setting.notifications.global',
+                  ],
+                  child: Switch(
+                    value: _notificationPreferences.globalEnabled,
+                    onChanged: _isSavingNotifications
+                        ? null
+                        : _updateGlobalNotifications,
+                    activeThumbColor: DreamyColors.brand(context),
+                  ),
                 ),
               ],
             ),
@@ -1204,13 +1231,18 @@ class _SettingsPageState extends State<SettingsPage>
                     height: 20,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : Switch(
-                    value: _proactiveCareEnabled,
-                    onChanged: _updateProactiveCare,
-                    activeThumbColor: DreamyColors.brand(context),
-                    activeTrackColor: DreamyColors.brand(
-                      context,
-                    ).withValues(alpha: 0.36),
+                : AppVoiceInteractionAnchor(
+                    anchorIds: const <String>[
+                      'voice.setting.ai.proactive_care',
+                    ],
+                    child: Switch(
+                      value: _proactiveCareEnabled,
+                      onChanged: _updateProactiveCare,
+                      activeThumbColor: DreamyColors.brand(context),
+                      activeTrackColor: DreamyColors.brand(
+                        context,
+                      ).withValues(alpha: 0.36),
+                    ),
                   ),
           ),
           if (appVoicePlatformSupported())
@@ -1218,6 +1250,7 @@ class _SettingsPageState extends State<SettingsPage>
               icon: Icons.record_voice_over_outlined,
               title: '阿月語音助理',
               subtitle: '喊醒詞、功能權限、聲音與語言',
+              voiceAnchorIds: const <String>['voice.settings.voice'],
               trailing: Icon(
                 Icons.chevron_right_rounded,
                 color: DreamyColors.textSubColor(context),
@@ -1241,15 +1274,18 @@ class _SettingsPageState extends State<SettingsPage>
             icon: Icons.blur_on_outlined,
             title: '流體玻璃導覽列',
             subtitle: '啟用毛玻璃背景與果凍滑動效果',
-            trailing: Switch(
-              value: themeProvider.enableLiquidGlass,
-              onChanged: (value) {
-                themeProvider.setLiquidGlassEnabled(value);
-              },
-              activeThumbColor: DreamyColors.brand(context),
-              activeTrackColor: DreamyColors.brand(
-                context,
-              ).withValues(alpha: 0.36),
+            trailing: AppVoiceInteractionAnchor(
+              anchorIds: const <String>['voice.setting.ui.liquid_glass'],
+              child: Switch(
+                value: themeProvider.enableLiquidGlass,
+                onChanged: (value) {
+                  themeProvider.setLiquidGlassEnabled(value);
+                },
+                activeThumbColor: DreamyColors.brand(context),
+                activeTrackColor: DreamyColors.brand(
+                  context,
+                ).withValues(alpha: 0.36),
+              ),
             ),
           ),
           if (DreamyColors.isEtherealDrift(context))
@@ -1259,15 +1295,18 @@ class _SettingsPageState extends State<SettingsPage>
               subtitle: themeProvider.otterDarkMode
                   ? '深夜療癒（Midnight Navy）'
                   : '日間水彩（暖米色）',
-              trailing: Switch(
-                value: themeProvider.otterDarkMode,
-                onChanged: (value) {
-                  themeProvider.setOtterDarkMode(value);
-                },
-                activeThumbColor: DreamyColors.brand(context),
-                activeTrackColor: DreamyColors.brand(
-                  context,
-                ).withValues(alpha: 0.36),
+              trailing: AppVoiceInteractionAnchor(
+                anchorIds: const <String>['voice.setting.ui.dark_mode'],
+                child: Switch(
+                  value: themeProvider.otterDarkMode,
+                  onChanged: (value) {
+                    themeProvider.setOtterDarkMode(value);
+                  },
+                  activeThumbColor: DreamyColors.brand(context),
+                  activeTrackColor: DreamyColors.brand(
+                    context,
+                  ).withValues(alpha: 0.36),
+                ),
               ),
             ),
           if (isMatchTestAccountId(_userId))
@@ -1328,8 +1367,9 @@ class _SettingsPageState extends State<SettingsPage>
     required String subtitle,
     Widget? trailing,
     VoidCallback? onTap,
+    List<String> voiceAnchorIds = const <String>[],
   }) {
-    return PressableScale(
+    final tile = PressableScale(
       onTap: onTap,
       pressedScale: 0.98,
       child: Container(
@@ -1367,6 +1407,9 @@ class _SettingsPageState extends State<SettingsPage>
         ),
       ),
     );
+    return voiceAnchorIds.isEmpty
+        ? tile
+        : AppVoiceInteractionAnchor(anchorIds: voiceAnchorIds, child: tile);
   }
 
   Widget _buildLogoutButton() {
@@ -1477,6 +1520,7 @@ class _ProfileEditPageState extends State<ProfileEditPage>
   String? _selectedRegion;
   int _voiceRevision = 0;
   bool _applyingVoicePatch = false;
+  late final Future<void> _voiceInitialization;
   final Set<String> _voiceFields = <String>{};
   final GlobalKey _nameVoiceKey = GlobalKey();
   final GlobalKey _phoneVoiceKey = GlobalKey();
@@ -1517,13 +1561,14 @@ class _ProfileEditPageState extends State<ProfileEditPage>
       controller.addListener(_noteProfileManualEdit);
     }
     AppVoiceScopeRegistry.instance.register(this);
-    unawaited(_initializeVoiceProfile());
+    _voiceInitialization = _initializeVoiceProfile();
+    unawaited(_voiceInitialization);
   }
 
   Future<void> _initializeVoiceProfile() async {
     await _loadProfileLocation();
     if (!mounted || widget.initialVoicePatch.isEmpty) return;
-    _applyVoiceProfilePatch(widget.initialVoicePatch);
+    await _applyVoiceProfilePatch(widget.initialVoicePatch);
   }
 
   void _noteProfileManualEdit() {
@@ -1542,10 +1587,17 @@ class _ProfileEditPageState extends State<ProfileEditPage>
     }
     if (action.intent == 'profile.patch') {
       final changes = action.arguments['changes'];
+      if (changes is Map &&
+          (changes.containsKey('city') || changes.containsKey('district'))) {
+        await _voiceInitialization;
+      }
+      if (!mounted) {
+        return const AppVoiceActionResult.failure('個人資料頁已關閉，沒有套用草稿。');
+      }
       if (changes is! Map) {
         return const AppVoiceActionResult.failure('沒有可套用的個人資料。');
       }
-      _applyVoiceProfilePatch(Map<String, dynamic>.from(changes));
+      await _applyVoiceProfilePatch(Map<String, dynamic>.from(changes));
       return const AppVoiceActionResult.success('個人資料語音草稿已更新。');
     }
     if (action.intent == 'profile.request_commit') {
@@ -1557,78 +1609,98 @@ class _ProfileEditPageState extends State<ProfileEditPage>
     return const AppVoiceActionResult.failure('這個個人資料操作目前不支援。');
   }
 
-  void _applyVoiceProfilePatch(Map<String, dynamic> changes) {
-    _applyingVoicePatch = true;
-    final applied = <String>{};
-    setState(() {
-      void assign(
-        String field,
-        TextEditingController controller,
-        Object? value,
-      ) {
-        final text = value?.toString().trim() ?? '';
-        if (text.isEmpty) return;
-        controller.value = TextEditingValue(
-          text: text,
-          selection: TextSelection.collapsed(offset: text.length),
-        );
-        applied.add(field);
-      }
+  Future<void> _applyVoiceProfilePatch(Map<String, dynamic> changes) async {
+    final fields =
+        <
+          ({
+            String name,
+            TextEditingController controller,
+            String value,
+            GlobalKey? key,
+          })
+        >[];
 
-      if (changes.containsKey('name')) {
-        assign('name', _nameController, changes['name']);
+    void collect(
+      String name,
+      TextEditingController controller,
+      Object? value, {
+      GlobalKey? key,
+    }) {
+      final text = value?.toString().trim() ?? '';
+      if (text.isNotEmpty) {
+        fields.add((name: name, controller: controller, value: text, key: key));
       }
-      if (changes.containsKey('phone')) {
-        final phone = changes['phone']?.toString() ?? '';
-        if (RegExp(r'^09\d{8}$').hasMatch(phone)) {
-          assign('phone', _phoneController, phone);
+    }
+
+    if (changes.containsKey('name')) {
+      collect('name', _nameController, changes['name'], key: _nameVoiceKey);
+    }
+    if (changes.containsKey('phone')) {
+      final phone = changes['phone']?.toString() ?? '';
+      if (RegExp(r'^09\d{8}$').hasMatch(phone)) {
+        collect('phone', _phoneController, phone, key: _phoneVoiceKey);
+      }
+    }
+    if (changes.containsKey('age')) {
+      final age = int.tryParse(changes['age']?.toString() ?? '');
+      if (age != null && age >= 18 && age <= 120) {
+        collect('age', _ageController, age, key: _ageVoiceKey);
+      }
+    }
+    if (changes.containsKey('userinfo')) {
+      collect(
+        'userinfo',
+        _userinfoController,
+        changes['userinfo'],
+        key: _userinfoVoiceKey,
+      );
+    }
+    if (!_deviceLocationService.state.enabled) {
+      if (changes.containsKey('city')) {
+        collect('city', _locationCityController, changes['city']);
+      }
+      if (changes.containsKey('district')) {
+        collect('district', _locationDistrictController, changes['district']);
+      }
+    }
+
+    final applied = <String>{};
+    _applyingVoicePatch = true;
+    try {
+      for (final field in fields) {
+        if (!mounted) return;
+        final target = field.key?.currentContext;
+        if (target != null && target.mounted) {
+          await Scrollable.ensureVisible(target, alignment: .25);
         }
-      }
-      if (changes.containsKey('age')) {
-        final age = int.tryParse(changes['age']?.toString() ?? '');
-        if (age != null && age >= 18 && age <= 120) {
-          assign('age', _ageController, age);
-        }
-      }
-      if (changes.containsKey('userinfo')) {
-        assign('userinfo', _userinfoController, changes['userinfo']);
+        if (!mounted) return;
+        await AppVoiceInteractionController.instance.typeText(
+          field.controller,
+          field.value,
+          anchorIds: <String>['voice.profile.${field.name}'],
+        );
+        applied.add(field.name);
       }
       final region = changes['region']?.toString();
       if (region != null && _taiwanCities.contains(region)) {
+        await AppVoiceInteractionController.instance.animateTap(
+          anchorIds: const <String>['voice.profile.region'],
+        );
         _selectedRegion = region;
         applied.add('region');
       }
-      if (!_deviceLocationService.state.enabled) {
-        if (changes.containsKey('city')) {
-          assign('city', _locationCityController, changes['city']);
-        }
-        if (changes.containsKey('district')) {
-          assign('district', _locationDistrictController, changes['district']);
-        }
+      if (mounted && applied.isNotEmpty) {
+        setState(() {
+          _voiceRevision++;
+          _voiceFields
+            ..clear()
+            ..addAll(applied);
+        });
       }
-      if (applied.isNotEmpty) {
-        _voiceRevision++;
-        _voiceFields
-          ..clear()
-          ..addAll(applied);
-      }
-    });
-    _applyingVoicePatch = false;
-    AppVoiceScopeRegistry.instance.changed(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final key = applied.contains('name')
-          ? _nameVoiceKey
-          : applied.contains('phone')
-          ? _phoneVoiceKey
-          : applied.contains('age')
-          ? _ageVoiceKey
-          : _userinfoVoiceKey;
-      final target = key.currentContext;
-      if (target != null) {
-        unawaited(Scrollable.ensureVisible(target, alignment: 0.25));
-      }
-    });
+    } finally {
+      _applyingVoicePatch = false;
+    }
+    if (mounted) AppVoiceScopeRegistry.instance.changed(this);
   }
 
   void _onDeviceLocationChanged() {
@@ -1794,73 +1866,92 @@ class _ProfileEditPageState extends State<ProfileEditPage>
                     radius: 28,
                     child: Column(
                       children: [
-                        AnimatedInputField(
-                          key: _nameVoiceKey,
-                          controller: _nameController,
-                          label: '暱稱',
-                          prefixIcon: Icons.person_outline,
-                          borderColor: _voiceFields.contains('name')
-                              ? Theme.of(context).colorScheme.primary
-                              : null,
-                          fillColor: _voiceFields.contains('name')
-                              ? Theme.of(
-                                  context,
-                                ).colorScheme.primary.withValues(alpha: 0.08)
-                              : null,
+                        AppVoiceInteractionAnchor(
+                          anchorIds: const <String>['voice.profile.name'],
+                          textController: _nameController,
+                          child: AnimatedInputField(
+                            key: _nameVoiceKey,
+                            controller: _nameController,
+                            label: '暱稱',
+                            prefixIcon: Icons.person_outline,
+                            borderColor: _voiceFields.contains('name')
+                                ? Theme.of(context).colorScheme.primary
+                                : null,
+                            fillColor: _voiceFields.contains('name')
+                                ? Theme.of(
+                                    context,
+                                  ).colorScheme.primary.withValues(alpha: 0.08)
+                                : null,
+                          ),
                         ),
                         const SizedBox(height: 16),
-                        AnimatedInputField(
-                          key: _phoneVoiceKey,
-                          controller: _phoneController,
-                          label: '電話',
-                          prefixIcon: Icons.phone_outlined,
-                          keyboardType: TextInputType.phone,
-                          borderColor: _voiceFields.contains('phone')
-                              ? Theme.of(context).colorScheme.primary
-                              : null,
-                          fillColor: _voiceFields.contains('phone')
-                              ? Theme.of(
-                                  context,
-                                ).colorScheme.primary.withValues(alpha: 0.08)
-                              : null,
+                        AppVoiceInteractionAnchor(
+                          anchorIds: const <String>['voice.profile.phone'],
+                          textController: _phoneController,
+                          child: AnimatedInputField(
+                            key: _phoneVoiceKey,
+                            controller: _phoneController,
+                            label: '電話',
+                            prefixIcon: Icons.phone_outlined,
+                            keyboardType: TextInputType.phone,
+                            borderColor: _voiceFields.contains('phone')
+                                ? Theme.of(context).colorScheme.primary
+                                : null,
+                            fillColor: _voiceFields.contains('phone')
+                                ? Theme.of(
+                                    context,
+                                  ).colorScheme.primary.withValues(alpha: 0.08)
+                                : null,
+                          ),
                         ),
                         const SizedBox(height: 16),
-                        AnimatedInputField(
-                          key: _ageVoiceKey,
-                          controller: _ageController,
-                          label: '年齡',
-                          prefixIcon: Icons.cake_outlined,
-                          keyboardType: TextInputType.number,
-                          borderColor: _voiceFields.contains('age')
-                              ? Theme.of(context).colorScheme.primary
-                              : null,
-                          fillColor: _voiceFields.contains('age')
-                              ? Theme.of(
-                                  context,
-                                ).colorScheme.primary.withValues(alpha: 0.08)
-                              : null,
+                        AppVoiceInteractionAnchor(
+                          anchorIds: const <String>['voice.profile.age'],
+                          textController: _ageController,
+                          child: AnimatedInputField(
+                            key: _ageVoiceKey,
+                            controller: _ageController,
+                            label: '年齡',
+                            prefixIcon: Icons.cake_outlined,
+                            keyboardType: TextInputType.number,
+                            borderColor: _voiceFields.contains('age')
+                                ? Theme.of(context).colorScheme.primary
+                                : null,
+                            fillColor: _voiceFields.contains('age')
+                                ? Theme.of(
+                                    context,
+                                  ).colorScheme.primary.withValues(alpha: 0.08)
+                                : null,
+                          ),
                         ),
                         const SizedBox(height: 16),
-                        _buildRegionDropdown(),
+                        AppVoiceInteractionAnchor(
+                          anchorIds: const <String>['voice.profile.region'],
+                          child: _buildRegionDropdown(),
+                        ),
                         const SizedBox(height: 16),
                         _buildProfileLocationEditor(),
                         const SizedBox(height: 16),
-                        AnimatedInputField(
-                          key: _userinfoVoiceKey,
-                          controller: _userinfoController,
-                          label: '自介',
-                          hint: '寫一點只有懂你的人才會懂的事',
-                          prefixIcon: Icons.description_outlined,
-                          maxLines: 5,
-                          maxLength: 500,
-                          borderColor: _voiceFields.contains('userinfo')
-                              ? Theme.of(context).colorScheme.primary
-                              : null,
-                          fillColor: _voiceFields.contains('userinfo')
-                              ? Theme.of(
-                                  context,
-                                ).colorScheme.primary.withValues(alpha: 0.08)
-                              : null,
+                        AppVoiceInteractionAnchor(
+                          anchorIds: const <String>['voice.profile.userinfo'],
+                          textController: _userinfoController,
+                          child: AnimatedInputField(
+                            key: _userinfoVoiceKey,
+                            controller: _userinfoController,
+                            label: '自介',
+                            hint: '寫一點只有懂你的人才會懂的事',
+                            prefixIcon: Icons.description_outlined,
+                            maxLines: 5,
+                            maxLength: 500,
+                            borderColor: _voiceFields.contains('userinfo')
+                                ? Theme.of(context).colorScheme.primary
+                                : null,
+                            fillColor: _voiceFields.contains('userinfo')
+                                ? Theme.of(
+                                    context,
+                                  ).colorScheme.primary.withValues(alpha: 0.08)
+                                : null,
+                          ),
                         ),
                       ],
                     ),
@@ -2021,22 +2112,30 @@ class _ProfileEditPageState extends State<ProfileEditPage>
             label: const Text('重新讀取所在地'),
           ),
         ] else ...[
-          AnimatedInputField(
-            controller: _locationCityController,
-            label: '城市／縣市',
-            hint: '例如：高雄市',
-            prefixIcon: Icons.location_city_outlined,
-            maxLength: 20,
-            counterText: '',
+          AppVoiceInteractionAnchor(
+            anchorIds: const <String>['voice.profile.city'],
+            textController: _locationCityController,
+            child: AnimatedInputField(
+              controller: _locationCityController,
+              label: '城市／縣市',
+              hint: '例如：高雄市',
+              prefixIcon: Icons.location_city_outlined,
+              maxLength: 20,
+              counterText: '',
+            ),
           ),
           const SizedBox(height: 12),
-          AnimatedInputField(
-            controller: _locationDistrictController,
-            label: '行政區',
-            hint: '例如：鹽埕區',
-            prefixIcon: Icons.place_outlined,
-            maxLength: 20,
-            counterText: '',
+          AppVoiceInteractionAnchor(
+            anchorIds: const <String>['voice.profile.district'],
+            textController: _locationDistrictController,
+            child: AnimatedInputField(
+              controller: _locationDistrictController,
+              label: '行政區',
+              hint: '例如：鹽埕區',
+              prefixIcon: Icons.place_outlined,
+              maxLength: 20,
+              counterText: '',
+            ),
           ),
         ],
       ],
@@ -2370,6 +2469,7 @@ class DriftSettingsPage extends StatelessWidget {
             icon: Icons.person_outline_rounded,
             title: '編輯個人資料',
             subtitle: '讓 阿月看見更立體的你',
+            voiceAnchorIds: const <String>['voice.profile.edit'],
             trailing: Icon(
               Icons.chevron_right_rounded,
               color: DreamyColors.brand(context),
@@ -2391,6 +2491,7 @@ class DriftSettingsPage extends StatelessWidget {
             icon: Icons.psychology_alt_outlined,
             title: '阿月記住的事',
             subtitle: '查看並撤銷不正確的長期偏好',
+            voiceAnchorIds: const <String>['voice.profile.memory'],
             trailing: Icon(
               Icons.chevron_right_rounded,
               color: DreamyColors.brand(context),
@@ -2429,16 +2530,19 @@ class DriftSettingsPage extends StatelessWidget {
             icon: Icons.my_location_rounded,
             title: '定位',
             subtitle: deviceLocationState.subtitle,
-            trailing: Switch(
-              value: deviceLocationState.enabled,
-              onChanged:
-                  userId == null ||
-                      deviceLocationState.isBusy ||
-                      !deviceLocationState.isSupported
-                  ? null
-                  : onDeviceLocationChanged,
-              activeThumbColor: DreamyColors.brand(context),
-              activeTrackColor: DreamyColors.bubbleUser(context),
+            trailing: AppVoiceInteractionAnchor(
+              anchorIds: const <String>['voice.setting.location.enabled'],
+              child: Switch(
+                value: deviceLocationState.enabled,
+                onChanged:
+                    userId == null ||
+                        deviceLocationState.isBusy ||
+                        !deviceLocationState.isSupported
+                    ? null
+                    : onDeviceLocationChanged,
+                activeThumbColor: DreamyColors.brand(context),
+                activeTrackColor: DreamyColors.bubbleUser(context),
+              ),
             ),
           ),
           _driftDivider(context),
@@ -2458,13 +2562,18 @@ class DriftSettingsPage extends StatelessWidget {
                         : onRepairNotifications,
                     icon: const Icon(Icons.refresh_rounded),
                   ),
-                Switch(
-                  value: notificationPreferences.globalEnabled,
-                  onChanged: isSavingNotifications
-                      ? null
-                      : onUpdateGlobalNotifications,
-                  activeThumbColor: DreamyColors.brand(context),
-                  activeTrackColor: DreamyColors.bubbleUser(context),
+                AppVoiceInteractionAnchor(
+                  anchorIds: const <String>[
+                    'voice.setting.notifications.global',
+                  ],
+                  child: Switch(
+                    value: notificationPreferences.globalEnabled,
+                    onChanged: isSavingNotifications
+                        ? null
+                        : onUpdateGlobalNotifications,
+                    activeThumbColor: DreamyColors.brand(context),
+                    activeTrackColor: DreamyColors.bubbleUser(context),
+                  ),
                 ),
               ],
             ),
@@ -2484,11 +2593,16 @@ class DriftSettingsPage extends StatelessWidget {
                       color: DreamyColors.brand(context),
                     ),
                   )
-                : Switch(
-                    value: proactiveCareEnabled,
-                    onChanged: onUpdateProactiveCare,
-                    activeThumbColor: DreamyColors.brand(context),
-                    activeTrackColor: DreamyColors.bubbleUser(context),
+                : AppVoiceInteractionAnchor(
+                    anchorIds: const <String>[
+                      'voice.setting.ai.proactive_care',
+                    ],
+                    child: Switch(
+                      value: proactiveCareEnabled,
+                      onChanged: onUpdateProactiveCare,
+                      activeThumbColor: DreamyColors.brand(context),
+                      activeTrackColor: DreamyColors.bubbleUser(context),
+                    ),
                   ),
           ),
           _driftDivider(context),
@@ -2498,6 +2612,7 @@ class DriftSettingsPage extends StatelessWidget {
               icon: Icons.record_voice_over_outlined,
               title: '阿月語音助理',
               subtitle: '喊醒詞、功能權限、聲音與語言',
+              voiceAnchorIds: const <String>['voice.settings.voice'],
               trailing: Icon(
                 Icons.chevron_right_rounded,
                 color: DreamyColors.brand(context),
@@ -2518,11 +2633,15 @@ class DriftSettingsPage extends StatelessWidget {
             icon: Icons.blur_on_outlined,
             title: '流體玻璃導覽列',
             subtitle: '啟用毛玻璃背景與果凍滑動效果',
-            trailing: Switch(
-              value: themeProvider.enableLiquidGlass,
-              onChanged: (value) => themeProvider.setLiquidGlassEnabled(value),
-              activeThumbColor: DreamyColors.brand(context),
-              activeTrackColor: DreamyColors.bubbleUser(context),
+            trailing: AppVoiceInteractionAnchor(
+              anchorIds: const <String>['voice.setting.ui.liquid_glass'],
+              child: Switch(
+                value: themeProvider.enableLiquidGlass,
+                onChanged: (value) =>
+                    themeProvider.setLiquidGlassEnabled(value),
+                activeThumbColor: DreamyColors.brand(context),
+                activeTrackColor: DreamyColors.bubbleUser(context),
+              ),
             ),
           ),
           _driftDivider(context),
@@ -2533,11 +2652,14 @@ class DriftSettingsPage extends StatelessWidget {
             subtitle: themeProvider.otterDarkMode
                 ? '深夜療癒（Midnight Navy）'
                 : '日間水彩（暖米色）',
-            trailing: Switch(
-              value: themeProvider.otterDarkMode,
-              onChanged: (value) => themeProvider.setOtterDarkMode(value),
-              activeThumbColor: DreamyColors.brand(context),
-              activeTrackColor: DreamyColors.bubbleUser(context),
+            trailing: AppVoiceInteractionAnchor(
+              anchorIds: const <String>['voice.setting.ui.dark_mode'],
+              child: Switch(
+                value: themeProvider.otterDarkMode,
+                onChanged: (value) => themeProvider.setOtterDarkMode(value),
+                activeThumbColor: DreamyColors.brand(context),
+                activeTrackColor: DreamyColors.bubbleUser(context),
+              ),
             ),
           ),
           if (isMatchTestAccountId(userId)) ...[
@@ -2612,8 +2734,9 @@ class DriftSettingsPage extends StatelessWidget {
     required String subtitle,
     Widget? trailing,
     VoidCallback? onTap,
+    List<String> voiceAnchorIds = const <String>[],
   }) {
-    return PressableScale(
+    final tile = PressableScale(
       onTap: onTap,
       pressedScale: 0.98,
       child: Container(
@@ -2658,6 +2781,9 @@ class DriftSettingsPage extends StatelessWidget {
         ),
       ),
     );
+    return voiceAnchorIds.isEmpty
+        ? tile
+        : AppVoiceInteractionAnchor(anchorIds: voiceAnchorIds, child: tile);
   }
 
   Widget _driftDivider(BuildContext context) => Container(

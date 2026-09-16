@@ -1,4 +1,5 @@
 import '../services/app_voice/app_voice_models.dart';
+import '../services/app_voice/app_voice_interaction.dart';
 import '../services/app_voice/app_voice_surface.dart';
 import 'package:dating_app/theme/app_typography.dart';
 import '../navigation/app_page_route.dart';
@@ -1465,42 +1466,45 @@ class _ChatRoomPageState extends State<ChatRoomPage>
           ),
         ),
         const SizedBox(width: 8),
-        Tooltip(
-          message: '阿月悄悄話',
-          child: InkWell(
-            customBorder: const CircleBorder(),
-            onTap: _openMediatorPrivateChat,
-            child: SizedBox(
-              width: isDrift ? 36 : 40,
-              height: isDrift ? 36 : 40,
-              child: Stack(
-                clipBehavior: Clip.none,
-                alignment: Alignment.center,
-                children: [
-                  Image.asset(
-                    'assets/images/講悄悄話.webp',
-                    width: isDrift ? 32 : 36,
-                    height: isDrift ? 32 : 36,
-                    fit: BoxFit.contain,
-                  ),
-                  if (_hasMediatorUnread)
-                    Positioned(
-                      top: 0,
-                      right: 0,
-                      child: Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: const Color(0xFFE53935),
-                          border: Border.all(
-                            color: DreamyColors.surface(context),
-                            width: 1.5,
+        AppVoiceInteractionAnchor(
+          anchorIds: const <String>['voice.chat.private_ayue'],
+          child: Tooltip(
+            message: '阿月悄悄話',
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: _openMediatorPrivateChat,
+              child: SizedBox(
+                width: isDrift ? 36 : 40,
+                height: isDrift ? 36 : 40,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  alignment: Alignment.center,
+                  children: [
+                    Image.asset(
+                      'assets/images/講悄悄話.webp',
+                      width: isDrift ? 32 : 36,
+                      height: isDrift ? 32 : 36,
+                      fit: BoxFit.contain,
+                    ),
+                    if (_hasMediatorUnread)
+                      Positioned(
+                        top: 0,
+                        right: 0,
+                        child: Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: const Color(0xFFE53935),
+                            border: Border.all(
+                              color: DreamyColors.surface(context),
+                              width: 1.5,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -2067,32 +2071,40 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                             ),
                             const SizedBox(width: 8),
                             Expanded(
-                              child: ChatComposerInput(
-                                controller: _messageController,
-                                focusNode: _messageFocusNode,
-                                enabled: roomActionsEnabled && !controlsLocked,
-                                onTap: () {
-                                  if (_showImagePicker) {
-                                    setState(() {
-                                      _showImagePicker = false;
-                                    });
-                                  }
-                                },
-                                onSubmitted: (_) => _sendMessage(),
-                                hint: cooling ? '冷卻中…' : '傳一點真實的你...',
-                                fontSize: AppFontSize.medium,
-                                contentPadding:
-                                    ChatComposerInput.adaptivePadding(
-                                      context,
-                                      isDrift: isDrift,
-                                    ),
-                                borderWidth: 2,
-                                borderColor: DreamyColors.border(context)
-                                    .withValues(
-                                      alpha: DreamyColors.isLight(context)
-                                          ? 0.9
-                                          : 1.0,
-                                    ),
+                              child: AppVoiceTargetAnchor(
+                                targetKey: widget.otherUserId,
+                                additionalAnchorIds: const <String>[
+                                  'voice.chat.composer',
+                                ],
+                                textController: _messageController,
+                                child: ChatComposerInput(
+                                  controller: _messageController,
+                                  focusNode: _messageFocusNode,
+                                  enabled:
+                                      roomActionsEnabled && !controlsLocked,
+                                  onTap: () {
+                                    if (_showImagePicker) {
+                                      setState(() {
+                                        _showImagePicker = false;
+                                      });
+                                    }
+                                  },
+                                  onSubmitted: (_) => _sendMessage(),
+                                  hint: cooling ? '冷卻中…' : '傳一點真實的你...',
+                                  fontSize: AppFontSize.medium,
+                                  contentPadding:
+                                      ChatComposerInput.adaptivePadding(
+                                        context,
+                                        isDrift: isDrift,
+                                      ),
+                                  borderWidth: 2,
+                                  borderColor: DreamyColors.border(context)
+                                      .withValues(
+                                        alpha: DreamyColors.isLight(context)
+                                            ? 0.9
+                                            : 1.0,
+                                      ),
+                                ),
                               ),
                             ),
                             const SizedBox(width: 8),

@@ -29,6 +29,7 @@ import '../push_notification_service.dart';
 import 'app_voice_models.dart';
 import 'app_voice_capabilities.dart';
 import 'app_voice_dates.dart';
+import 'app_voice_interaction.dart';
 import 'app_voice_navigation_observer.dart';
 import 'app_voice_conversation_updates.dart';
 import 'app_voice_preferences.dart';
@@ -54,6 +55,7 @@ class AppVoiceActionExecutor {
   final ChatService _chat;
   final AyueV3ApiService _ayueV3;
   final AppVoicePreferences _preferences;
+  final AppVoiceInteractionController _interaction;
   final DateTime Function() _now;
   void Function(AyueMatchStatus status)? onMatchStatusChanged;
   late final AppVoiceDates _dates = AppVoiceDates(_ayueV3, now: _now);
@@ -78,6 +80,7 @@ class AppVoiceActionExecutor {
     ChatService? chat,
     AyueV3ApiService? ayueV3,
     AppVoicePreferences? preferences,
+    AppVoiceInteractionController? interaction,
     DateTime Function()? now,
     this.onMatchStatusChanged,
   }) : _auth = auth ?? AuthService(),
@@ -85,9 +88,15 @@ class AppVoiceActionExecutor {
        _chat = chat ?? ChatService(),
        _ayueV3 = ayueV3 ?? AyueV3ApiService(),
        _preferences = preferences ?? AppVoicePreferences.instance,
+       _interaction =
+           interaction ??
+           AppVoiceInteractionController(
+             preferences: preferences ?? AppVoicePreferences.instance,
+           ),
        _now = now ?? DateTime.now;
 
   void clearVoiceSessionState() {
+    _interaction.cancelVisuals();
     _dates.clear();
     _pendingPublicChoice = null;
     _pendingMatchHubDecision = null;
@@ -135,6 +144,19 @@ class AppVoiceActionExecutor {
       if (AppVoiceScopeRegistry.instance.context.scope == 'post') return;
       await Future<void>.delayed(const Duration(milliseconds: 25));
     }
+  }
+
+  Future<AppVoicePageScope?> _waitForProfileEditScope() async {
+    for (var attempt = 0; attempt < 40; attempt++) {
+      final scope = AppVoiceScopeRegistry.instance.current;
+      if (scope != null &&
+          scope is! AppVoiceTargetScope &&
+          scope.voiceContext.scope == 'profile') {
+        return scope;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+    return null;
   }
 
   void _startMatchProgressWatch(String userId) {
@@ -261,6 +283,11 @@ class AppVoiceActionExecutor {
           errorCode: 'permission_denied',
         );
       }
+    }
+    final scriptedInteraction = _usesScriptedInteraction(action);
+    if (!scriptedInteraction) {
+      await _interaction.animateAction(action, target: boundTarget);
+      await _previewVisibleText(action, target: boundTarget);
     }
     if (action.intent == 'ui.target.select') {
       if (boundTarget == null || pageScope == null) {
@@ -451,6 +478,73 @@ class AppVoiceActionExecutor {
     }
   }
 
+  Future<void> _previewVisibleText(
+    AppVoiceAction action, {
+    AppVoiceTarget? target,
+  }) async {
+    String preview = '';
+    if (action.intent == 'chat.request_send') {
+      preview = action.arguments['message']?.toString() ?? '';
+    } else if (action.intent == 'calendar.create' ||
+        action.intent == 'calendar.update') {
+      preview = <String>[
+        for (final key in const <String>['title', 'location', 'notes'])
+          if ('${action.arguments[key] ?? ''}'.trim().isNotEmpty)
+            '${action.arguments[key]}'.trim(),
+      ].join(' · ');
+    } else if (action.intent == 'date.update') {
+      final changes = action.arguments['changes'];
+      if (changes is Map) {
+        preview = <String>[
+          for (final key in const <String>['activity', 'location', 'notes'])
+            if ('${changes[key] ?? ''}'.trim().isNotEmpty)
+              '${changes[key]}'.trim(),
+        ].join(' · ');
+      }
+    }
+    if (preview.trim().isEmpty) return;
+    final anchorIds = <String>[
+      if (target?.ref.trim().isNotEmpty == true) target!.ref,
+      if (action.intent == 'chat.request_send' && target != null)
+        'voice.chat.composer',
+      if (action.intent.startsWith('calendar.')) 'voice.calendar.editor',
+    ];
+    if (action.intent == 'chat.request_send' &&
+        target != null &&
+        await _interaction.typeRegisteredText(
+          anchorIds,
+          preview,
+          tapFirst: false,
+        )) {
+      return;
+    }
+    await _interaction.previewText(
+      preview,
+      anchorIds: anchorIds,
+      tapFirst: false,
+    );
+  }
+
+  bool _usesScriptedInteraction(AppVoiceAction action) {
+    if (action.intent == 'app.navigate' ||
+        action.intent == 'settings.open' ||
+        action.intent == 'settings.set') {
+      return true;
+    }
+    if (action.intent == 'profile.open' || action.intent == 'profile.patch') {
+      return true;
+    }
+    if (_postIntents.contains(action.intent)) return true;
+    if (action.intent == 'chat.open' ||
+        action.intent == 'chat.request_send' ||
+        action.intent == 'ayue.private_query') {
+      return true;
+    }
+    if (action.intent == 'match.ayue_query') return true;
+    return action.intent == 'ayue.public_query' &&
+        action.arguments['domain']?.toString() == 'matching';
+  }
+
   bool _targetStillCurrent(AppVoiceTarget target) {
     final scope = AppVoiceScopeRegistry.instance.current;
     return scope is AppVoiceTargetScope &&
@@ -487,9 +581,8 @@ class AppVoiceActionExecutor {
     }
     if (action.intent == 'match.ayue_query') {
       return <String>[
-        if (<String>[
-              '開始找',
-              '幫我找',
+        if (_isMatchStartQuestion(question) ||
+            <String>[
               '取消搜尋',
               '接受',
               '婉拒',
@@ -526,9 +619,8 @@ class AppVoiceActionExecutor {
       permissions.add('calendar_write');
     }
     if (domain == 'matching' &&
-        (<String>[
-              '開始找',
-              '幫我找',
+        (_isMatchStartQuestion(question) ||
+            <String>[
               '取消搜尋',
               '接受',
               '婉拒',
@@ -548,7 +640,11 @@ class AppVoiceActionExecutor {
   bool _scopeHandles(AppVoicePageScope scope, AppVoiceAction action) {
     final name = scope.voiceContext.scope;
     if (action.intent == 'ui.choice.activate' &&
-        const <String>{'ayue_public', 'ayue_private'}.contains(name)) {
+        const <String>{
+          'ayue_public',
+          'ayue_public_named',
+          'ayue_private',
+        }.contains(name)) {
       return true;
     }
     if (name == 'profile' &&
@@ -557,13 +653,32 @@ class AppVoiceActionExecutor {
       return true;
     }
     if (name == 'post' && action.intent.startsWith('post.')) return true;
-    if (name == 'ayue_public') {
-      if (_isDirectMatchingCommand(action)) return false;
-      return const <String>{
+    if (const <String>{'ayue_public', 'ayue_public_named'}.contains(name)) {
+      if (!const <String>{
         'match.ayue_query',
         'ayue.public_query',
         'personality.explore',
-      }.contains(action.intent);
+      }.contains(action.intent)) {
+        return false;
+      }
+      if (_visibleChoiceAction(action) != null &&
+          AppVoiceVisibleChoiceRegistry.instance.hasActionableChoice) {
+        return true;
+      }
+      final activeVoiceRoomId = _voiceMatchingRoomId?.trim() ?? '';
+      final exactVoiceRoom =
+          scope is AppVoiceSessionRoomScope &&
+          scope.isDedicatedVoiceSessionRoom &&
+          activeVoiceRoomId.isNotEmpty &&
+          scope.voiceSessionRoomId == activeVoiceRoomId;
+      if (_isDirectMatchingCommand(action)) {
+        final question = action.arguments['question']?.toString() ?? '';
+        return exactVoiceRoom && _isMatchStartQuestion(question);
+      }
+      // Legacy and manually opened named rooms must not capture a fresh voice
+      // session. The executor creates one dedicated room first; once that page
+      // is active, later turns stay on its local streaming controller.
+      return exactVoiceRoom;
     }
     if (name == 'ayue_private' && action.intent == 'ayue.private_query') {
       final currentName =
@@ -600,6 +715,11 @@ class AppVoiceActionExecutor {
     return null;
   }
 
+  Future<void> _animateVisibleAnchor(String anchorId) async {
+    if (!await _interaction.waitForAnchor(anchorId)) return;
+    await _interaction.animateTap(anchorIds: <String>[anchorId]);
+  }
+
   String? _visibleChoiceAction(AppVoiceAction action) {
     if (action.intent == 'ui.choice.activate') {
       final requested = action.arguments['action']?.toString() ?? '';
@@ -611,12 +731,14 @@ class AppVoiceActionExecutor {
       'match.ayue_query',
       'ayue.public_query',
       'ayue.private_query',
+      'personality.explore',
     }.contains(action.intent)) {
       return null;
     }
-    return _delegatedChoiceAction(
-      action.arguments['question']?.toString() ?? '',
-    );
+    final phrase = action.intent == 'personality.explore'
+        ? action.arguments['message']?.toString() ?? ''
+        : action.arguments['question']?.toString() ?? '';
+    return _delegatedChoiceAction(phrase);
   }
 
   Future<AppVoiceActionResult> _openMainTab(int index, String message) async {
@@ -640,6 +762,14 @@ class AppVoiceActionExecutor {
     if (!MainPageController.instance.ready) {
       return const AppVoiceActionResult.failure('主頁導覽尚未就緒，請稍後再試。');
     }
+    final anchorId = switch (index) {
+      0 => 'voice.nav.chat',
+      1 => 'voice.nav.matching',
+      2 => 'voice.nav.profile',
+      3 => 'voice.nav.settings',
+      _ => '',
+    };
+    if (anchorId.isNotEmpty) await _animateVisibleAnchor(anchorId);
     await MainPageController.instance.select(index);
     return AppVoiceActionResult.success(message);
   }
@@ -669,12 +799,14 @@ class AppVoiceActionExecutor {
     if (destination == 'profile_edit') {
       final tab = await _openMainTab(2, '');
       if (!tab.success) return tab;
-      return _openProfile(const <String, dynamic>{});
+      await _animateVisibleAnchor('voice.profile.edit');
+      return _openProfile(const <String, dynamic>{}, parentReady: true);
     }
     switch (destination) {
       case 'voice_settings':
         final tab = await _openMainTab(3, '');
         if (!tab.success) return tab;
+        await _animateVisibleAnchor('voice.settings.voice');
         return _pushAnimated(
           VoiceAssistantSettingsPage(
             proactiveCareEnabled:
@@ -686,6 +818,7 @@ class AppVoiceActionExecutor {
       case 'matching_ayue':
         final tab = await _openMainTab(1, '');
         if (!tab.success) return tab;
+        await _animateVisibleAnchor('voice.matching.find_ayue');
         final matchingUserId = await _currentUserId();
         if (matchingUserId == null) {
           return const AppVoiceActionResult.failure('登入狀態尚未恢復，請稍後再試。');
@@ -697,7 +830,10 @@ class AppVoiceActionExecutor {
             errorCode: 'room_create_failed',
           );
         }
-        return _pushAnimated(MatchChatPage(aiRoomId: aiRoomId), '配對阿月已開啟。');
+        return _pushAnimated(
+          MatchChatPage(aiRoomId: aiRoomId, requireExactRoom: true),
+          '配對阿月已開啟。',
+        );
     }
     final userId = await _currentUserId();
     if (userId == null) {
@@ -705,14 +841,24 @@ class AppVoiceActionExecutor {
     }
     switch (destination) {
       case 'calendar':
+        final tab = await _openMainTab(0, '');
+        if (!tab.success) return tab;
+        await _animateVisibleAnchor('voice.chat.calendar');
         return _pushAnimated(AyueCalendarPage(userId: userId), '阿月行事曆已開啟。');
       case 'match_hub':
-        return _ensureMatchHubPage(userId);
+        final tab = await _openMainTab(1, '');
+        if (!tab.success) return tab;
+        await _animateVisibleAnchor('voice.matching.match_hub');
+        return _ensureMatchHubPage(userId, tabReady: true);
       case 'memory':
         final tab = await _openMainTab(2, '');
         if (!tab.success) return tab;
+        await _animateVisibleAnchor('voice.profile.memory');
         return _pushAnimated(AyueMemoryPage(userId: userId), '阿月記住的事已開啟。');
       case 'create_post':
+        final tab = await _openMainTab(2, '');
+        if (!tab.success) return tab;
+        await _animateVisibleAnchor('voice.destination.create_post');
         final user = await _auth.getCurrentUser();
         if (user == null) {
           return const AppVoiceActionResult.failure('目前無法取得發文身分，請稍後再試。');
@@ -756,7 +902,15 @@ class AppVoiceActionExecutor {
     return AppVoiceActionResult.success(message);
   }
 
-  Future<AppVoiceActionResult> _openProfile(Map<String, dynamic> patch) async {
+  Future<AppVoiceActionResult> _openProfile(
+    Map<String, dynamic> patch, {
+    bool parentReady = false,
+  }) async {
+    if (!parentReady) {
+      final tab = await _openMainTab(2, '');
+      if (!tab.success) return tab;
+      await _animateVisibleAnchor('voice.profile.edit');
+    }
     final user = await _auth.getCurrentUser();
     if (user == null) {
       return const AppVoiceActionResult.failure('需要先登入才能編輯個人資料。');
@@ -766,18 +920,37 @@ class AppVoiceActionExecutor {
     if (navigator == null) {
       return const AppVoiceActionResult.failure('目前無法開啟個人資料。');
     }
+    final animatePatch = patch.isNotEmpty && _interaction.animationsEnabled;
     unawaited(
       navigator.push<void>(
         AppPageRoute<void>(
           builder: (_) => ProfileEditPage(
             userData: profile.data,
             userId: user.$id,
-            initialVoicePatch: patch,
+            initialVoicePatch: animatePatch ? const <String, dynamic>{} : patch,
             onProfileUpdated: AppVoiceSettingsSync.instance.changed,
           ),
         ),
       ),
     );
+    if (animatePatch) {
+      final scope = await _waitForProfileEditScope();
+      if (scope == null) {
+        return const AppVoiceActionResult.failure('個人資料頁尚未準備完成，請再試一次。');
+      }
+      final context = scope.voiceContext;
+      final applied = await scope.executeVoiceAction(
+        AppVoiceAction(
+          actionId: 'animated-profile-${DateTime.now().microsecondsSinceEpoch}',
+          intent: 'profile.patch',
+          arguments: <String, dynamic>{'changes': patch},
+          scope: context.scope,
+          baseRevision: context.revision,
+          confirmed: true,
+        ),
+      );
+      if (!applied.success) return applied;
+    }
     return const AppVoiceActionResult.success('個人資料已開啟並填入語音草稿。');
   }
 
@@ -787,6 +960,9 @@ class AppVoiceActionExecutor {
     }
     _beginPostPageOpening();
     try {
+      final tab = await _openMainTab(2, '');
+      if (!tab.success) return tab;
+      await _animateVisibleAnchor('voice.destination.create_post');
       final user = await _auth.getCurrentUser();
       if (user == null) {
         return const AppVoiceActionResult.failure('需要先登入才能撰寫貼文。');
@@ -796,6 +972,7 @@ class AppVoiceActionExecutor {
       if (navigator == null) {
         return const AppVoiceActionResult.failure('目前無法開啟貼文頁。');
       }
+      final animateTyping = _interaction.animationsEnabled;
       unawaited(
         navigator
             .push<bool>(
@@ -804,7 +981,8 @@ class AppVoiceActionExecutor {
                   userId: user.$id,
                   userName: profile.data['name']?.toString() ?? user.name,
                   userPhotoId: profile.data['photo_id']?.toString(),
-                  initialCaption: caption,
+                  initialCaption: animateTyping ? null : caption,
+                  skipDraftRestore: animateTyping,
                 ),
               ),
             )
@@ -813,6 +991,24 @@ class AppVoiceActionExecutor {
             }),
       );
       await _waitForPostPageScope();
+      if (animateTyping) {
+        final scope = AppVoiceScopeRegistry.instance.current;
+        final context = scope?.voiceContext;
+        if (scope == null || context?.scope != 'post') {
+          return const AppVoiceActionResult.failure('貼文頁尚未準備完成，請再試一次。');
+        }
+        final typed = await scope.executeVoiceAction(
+          AppVoiceAction(
+            actionId: 'animated-post-${DateTime.now().microsecondsSinceEpoch}',
+            intent: 'post.open_draft',
+            arguments: <String, dynamic>{'caption': caption},
+            scope: context!.scope,
+            baseRevision: context.revision,
+            confirmed: true,
+          ),
+        );
+        if (!typed.success) return typed;
+      }
       return const AppVoiceActionResult.success('貼文草稿已開啟；可以手動選圖，或請我選相簿最近的照片。');
     } finally {
       _releasePostPageOpening();
@@ -851,6 +1047,7 @@ class AppVoiceActionExecutor {
     }
     final question = action.arguments['question']?.toString().trim() ?? '';
     if (question.isEmpty) return false;
+    if (_isMatchStartQuestion(question)) return true;
     if (_pendingMatchHubDecision != null &&
         _isDelegatedConfirmation(question)) {
       return true;
@@ -882,9 +1079,6 @@ class AppVoiceActionExecutor {
         '目前沒有等待確認的牽線操作，請先說要接受、婉拒或撤回哪一則。',
       );
     }
-    if (_isMatchStartQuestion(question)) {
-      return _startMatchSearch(userId);
-    }
     if (_isMatchProgressQuestion(question)) {
       return _readMatchProgress(userId, question);
     }
@@ -915,6 +1109,10 @@ class AppVoiceActionExecutor {
     }.contains(compact)) {
       return true;
     }
+    if (compact.contains('配對') &&
+        const <String>['新的人', '新人', '新對象', '新配對'].any(compact.contains)) {
+      return true;
+    }
     return const <String>[
       '幫我找新的配對',
       '找新的配對',
@@ -936,41 +1134,6 @@ class AppVoiceActionExecutor {
       'startmatching',
       'findmatchingpartner',
     ].any(compact.contains);
-  }
-
-  Future<AppVoiceActionResult> _startMatchSearch(String userId) async {
-    try {
-      final status = await _ayueV3.requestMatchSearch(
-        userId: userId,
-        confirmed: true,
-      );
-      if (!const <String>{
-        'queued',
-        'already_queued',
-        'already_searching',
-        'already_active',
-      }.contains(status)) {
-        return AppVoiceActionResult.failure(
-          status == 'awaiting_confirmation'
-              ? '配對服務仍在等待確認，這次沒有重複送出。'
-              : '目前無法開始新的配對搜尋。',
-          errorCode: 'not_ready',
-        );
-      }
-      _startMatchProgressWatch(userId);
-      final navigation = await _openMainTab(1, '');
-      final active =
-          status == 'already_searching' || status == 'already_active';
-      final summary = active ? '目前已有配對正在進行。' : '已開始尋找新的配對對象。';
-      return AppVoiceActionResult.success(
-        navigation.success ? '$summary 已開啟配對頁面。' : '$summary 配對會在背景繼續。',
-      );
-    } on AyueV3ApiException catch (error) {
-      return AppVoiceActionResult.failure(
-        error.toString(),
-        errorCode: _voiceErrorCode(error),
-      );
-    }
   }
 
   bool _isMatchProgressQuestion(String question) {
@@ -1422,7 +1585,10 @@ class AppVoiceActionExecutor {
     }
   }
 
-  Future<AppVoiceActionResult> _ensureMatchHubPage(String userId) async {
+  Future<AppVoiceActionResult> _ensureMatchHubPage(
+    String userId, {
+    bool tabReady = false,
+  }) async {
     if (navigatorKey.currentState == null &&
         AppSession.instance.userId == null) {
       return const AppVoiceActionResult.failure('目前無法開啟阿月牽線頁。');
@@ -1434,8 +1600,10 @@ class AppVoiceActionExecutor {
       AppVoiceConversationUpdates.instance.publishMatchHub(userId);
       return const AppVoiceActionResult.success('阿月牽線已開啟。');
     }
-    final tab = await _openMainTab(1, '');
-    if (!tab.success) return tab;
+    if (!tabReady) {
+      final tab = await _openMainTab(1, '');
+      if (!tab.success) return tab;
+    }
     final opened = await _pushAnimated(
       MatchHubPage(userId: userId),
       '阿月牽線已開啟。',
@@ -1569,27 +1737,18 @@ class AppVoiceActionExecutor {
     if (userId == null) {
       return const AppVoiceActionResult.failure('需要先登入才能詢問配對阿月。');
     }
-    String? matchingRoomId;
-    final matchingHubOrStatusRequest =
-        _isMatchProgressQuestion(prompt) ||
-        _mentionsMatchHub(prompt) ||
-        (_pendingMatchHubDecision != null &&
-            _delegatedChoiceAction(prompt) != null);
+    String? voiceRoomId;
+    Future<String?>? voiceRoomFuture;
+    final directMatchingRequest =
+        domain == 'matching' &&
+        (_isMatchProgressQuestion(prompt) ||
+            _mentionsMatchHub(prompt) ||
+            (_pendingMatchHubDecision != null &&
+                _delegatedChoiceAction(prompt) != null));
+    final requiresVoiceRoom = domain != 'calendar' && !directMatchingRequest;
     if (domain == 'matching') {
-      if (!matchingHubOrStatusRequest) {
-        // Reserve the voice-session room before the direct matching shortcuts.
-        // Start/progress requests can return early, so creating it only in the
-        // later chat-navigation branch would leave those sessions unscoped.
-        matchingRoomId = await _ensureVoiceMatchingRoom(userId);
-      }
       final direct = await _tryDirectMatchingOperation(userId, prompt);
       if (direct != null) return direct;
-      if (!matchingHubOrStatusRequest && matchingRoomId == null) {
-        return const AppVoiceActionResult.failure(
-          '目前無法建立這次語音的配對阿月聊天室，請稍後再試。',
-          errorCode: 'room_create_failed',
-        );
-      }
     }
     final choiceAction = _delegatedChoiceAction(prompt);
     final pendingChoice = _pendingPublicChoice;
@@ -1620,27 +1779,26 @@ class AppVoiceActionExecutor {
         );
       }
     }
+    if (requiresVoiceRoom) {
+      // Conversational Public Ayue capabilities — including personality
+      // exploration — share one newly created room for this voice session.
+      // Validation above runs first so a rejected request creates no room.
+      voiceRoomFuture = _ensureVoiceMatchingRoom(userId);
+    }
     if (!useStructuredChoice) {
       final canNavigate =
           navigatorKey.currentState != null ||
           (AppSession.instance.userId != null &&
               await _waitForNavigator() != null);
       if (canNavigate) {
-        // Room creation and tab selection are independent. Start them
-        // together so opening a matching conversation does not wait for two
-        // serial network/UI round trips. The room is still session-scoped and
-        // reused by every later matching turn.
-        final matchingRoomFuture = domain == 'matching'
-            ? Future<String?>.value(matchingRoomId)
-            : Future<String?>.value(null);
+        // The room request already runs beside the visible tab transition, so
+        // the exact UI sequence does not add a serial network delay.
         final tab = await _openMainTab(1, '');
         if (!tab.success) return tab;
-        final aiRoomId = await matchingRoomFuture;
-        if (domain == 'matching' &&
-            !matchingHubOrStatusRequest &&
-            aiRoomId == null) {
+        final aiRoomId = voiceRoomFuture == null ? null : await voiceRoomFuture;
+        if (requiresVoiceRoom && aiRoomId == null) {
           return const AppVoiceActionResult.failure(
-            '目前無法建立這次語音的配對阿月聊天室，請稍後再試。',
+            '目前無法建立這次語音專用的阿月聊天室，請稍後再試。',
             errorCode: 'room_create_failed',
           );
         }
@@ -1653,6 +1811,15 @@ class AppVoiceActionExecutor {
         );
       }
     }
+    if (voiceRoomFuture != null) {
+      voiceRoomId = await voiceRoomFuture;
+      if (voiceRoomId == null) {
+        return const AppVoiceActionResult.failure(
+          '目前無法建立這次語音專用的阿月聊天室，請稍後再試。',
+          errorCode: 'room_create_failed',
+        );
+      }
+    }
     try {
       AyueV3FinalResponse? response;
       await for (final event in _ayueV3.streamPublicMessage(
@@ -1661,7 +1828,7 @@ class AppVoiceActionExecutor {
         choiceId: useStructuredChoice ? pendingChoice.id : null,
         choiceAction: useStructuredChoice ? choiceAction : null,
         deviceLocation: deviceLocation,
-        aiRoomId: matchingRoomId,
+        aiRoomId: voiceRoomId,
       )) {
         if (event.type == 'run_started') {
           AppVoiceConversationUpdates.instance.publishPublic(userId);
@@ -1721,6 +1888,7 @@ class AppVoiceActionExecutor {
       final tab = await _openMainTab(1, '');
       if (!tab.success) return tab;
     }
+    await _animateVisibleAnchor('voice.matching.find_ayue');
     final navigator = navigatorKey.currentState ?? await _waitForNavigator();
     if (navigator == null) {
       return const AppVoiceActionResult.failure('目前無法開啟阿月聊天室。');
@@ -1736,6 +1904,7 @@ class AppVoiceActionExecutor {
             AppPageRoute<void>(
               builder: (_) => MatchChatPage(
                 aiRoomId: aiRoomId,
+                requireExactRoom: aiRoomId?.trim().isNotEmpty == true,
                 initialVoiceMessage: prompt,
                 allowVoiceDeviceLocation: allowDeviceLocation,
                 onInitialVoiceResponse: (response) {
@@ -2415,48 +2584,11 @@ class AppVoiceActionExecutor {
   ].any(question.contains);
 
   bool _isDelegatedConfirmation(String question) {
-    final normalized = question.toLowerCase().replaceAll(
-      RegExp(r'[\s，,。.!！?？、]'),
-      '',
-    );
-    return const <String>{
-      '確認',
-      '確定',
-      '取消',
-      'confirm',
-      'confirmed',
-      'cancel',
-      'yes',
-      'no',
-    }.contains(normalized);
+    return _delegatedChoiceAction(question) != null;
   }
 
-  String? _delegatedChoiceAction(String question) {
-    final normalized = question.toLowerCase().replaceAll(
-      RegExp(r'[\s，,。.!！?？、]'),
-      '',
-    );
-    if (const <String>{
-      '確認',
-      '確定',
-      'confirm',
-      'confirmed',
-      'yes',
-    }.contains(normalized)) {
-      return 'confirm';
-    }
-    if (const <String>{
-      '取消',
-      '這次先不用',
-      '這次不用',
-      '先不用',
-      'cancel',
-      'no',
-    }.contains(normalized)) {
-      return 'cancel';
-    }
-    return null;
-  }
+  String? _delegatedChoiceAction(String question) =>
+      appVoiceVisibleChoiceAction(question);
 
   void _updatePublicChoice(AyueV3FinalResponse response) {
     final previous = _pendingPublicChoice;
@@ -2522,6 +2654,9 @@ class AppVoiceActionExecutor {
         userId: userId,
         contact: contact,
         prompt: prompt,
+        currentChatReady:
+            boundTarget?.localId == contact.id &&
+            AppVoiceScopeRegistry.instance.context.scope == 'chat',
       );
     }
     try {
@@ -2595,9 +2730,16 @@ class AppVoiceActionExecutor {
     required String userId,
     required MatchContact contact,
     required String prompt,
+    bool currentChatReady = false,
   }) async {
-    final tab = await _openMainTab(0, '');
-    if (!tab.success) return tab;
+    if (!await _showContactChat(
+      userId,
+      contact,
+      currentChatReady: currentChatReady,
+    )) {
+      return const AppVoiceActionResult.failure('目前無法開啟指定的聊天室。');
+    }
+    await _animateVisibleAnchor('voice.chat.private_ayue');
     final navigator = await _waitForNavigator();
     if (navigator == null) {
       return const AppVoiceActionResult.failure('目前無法開啟阿月悄悄話。');
@@ -2654,17 +2796,37 @@ class AppVoiceActionExecutor {
     if (contact == null) {
       return AppVoiceActionResult.failure(resolved.$2, errorCode: resolved.$3);
     }
+    final opened = await _showContactChat(
+      userId,
+      contact,
+      currentChatReady:
+          boundTarget?.localId == contact.id &&
+          AppVoiceScopeRegistry.instance.context.scope == 'chat',
+    );
+    return opened
+        ? AppVoiceActionResult.success('${contact.name}的聊天室已開啟。')
+        : const AppVoiceActionResult.failure('目前無法開啟指定的聊天室。');
+  }
+
+  Future<bool> _showContactChat(
+    String userId,
+    MatchContact contact, {
+    bool currentChatReady = false,
+  }) async {
+    if (currentChatReady) return true;
     final tab = await _openMainTab(0, '');
-    if (!tab.success) return tab;
-    return _pushAnimated(
+    if (!tab.success) return false;
+    await _animateVisibleAnchor('voice.chat.contact.${contact.id}');
+    final opened = await _pushAnimated(
       ChatRoomPage(
         currentUserId: userId,
         otherUserId: contact.id,
         otherUserName: contact.name,
         mediatorUnreadCount: contact.mediatorUnreadCount,
       ),
-      '${contact.name}的聊天室已開啟。',
+      '',
     );
+    return opened.success;
   }
 
   Future<AppVoiceActionResult> _listContacts([String searchQuery = '']) async {
@@ -2947,6 +3109,28 @@ class AppVoiceActionExecutor {
     if (contact == null) {
       return AppVoiceActionResult.failure(resolved.$2, errorCode: resolved.$3);
     }
+    var opened = false;
+    final canNavigate = navigatorKey.currentState != null;
+    if (canNavigate) {
+      opened = await _showContactChat(
+        userId,
+        contact,
+        currentChatReady:
+            boundTarget?.localId == contact.id &&
+            AppVoiceScopeRegistry.instance.context.scope == 'chat',
+      );
+      if (!opened) {
+        return const AppVoiceActionResult.failure('目前無法開啟指定的聊天室，訊息沒有送出。');
+      }
+      if (_interaction.animationsEnabled) {
+        await _interaction.waitForAnchor('voice.chat.composer');
+        await _interaction.typeRegisteredText(
+          const <String>['voice.chat.composer'],
+          content,
+          tapFirst: true,
+        );
+      }
+    }
     final sent = await _chat.sendMessage(
       senderId: userId,
       receiverId: contact.id,
@@ -2957,12 +3141,18 @@ class AppVoiceActionExecutor {
     if (sent.isFailed) {
       return const AppVoiceActionResult.failure('訊息因安全檢查或網路問題沒有送出。');
     }
-    final opened = await _openSentMessageChat(userId, contact);
+    if (opened || boundTarget != null) {
+      _interaction.clearRegisteredText(<String>[
+        if (boundTarget?.ref.trim().isNotEmpty == true) boundTarget!.ref,
+        'voice.chat.composer',
+      ]);
+    }
+    final chatVisible = opened || await _openSentMessageChat(userId, contact);
     // Delivery is authoritative. A route transition failure after the Server
     // accepted the message must never be reported as a send failure, otherwise
     // a spoken retry can create a duplicate message.
     return AppVoiceActionResult.success(
-      opened
+      chatVisible
           ? '訊息已傳送給${contact.name}，聊天室已開啟。'
           : '訊息已傳送給${contact.name}，但聊天室暫時無法開啟。',
     );
@@ -3035,6 +3225,9 @@ class AppVoiceActionExecutor {
   Future<AppVoiceActionResult> _openPostWithRecentPhotos(int count) async {
     _beginPostPageOpening();
     try {
+      final tab = await _openMainTab(2, '');
+      if (!tab.success) return tab;
+      await _animateVisibleAnchor('voice.destination.create_post');
       final user = await _auth.getCurrentUser();
       if (user == null) {
         return const AppVoiceActionResult.failure('需要先登入才能選取貼文照片。');
@@ -3329,6 +3522,9 @@ class AppVoiceActionExecutor {
     if (user == null) {
       return const AppVoiceActionResult.failure('需要先登入才能修改設定。');
     }
+    final tab = await _openMainTab(3, '');
+    if (!tab.success) return tab;
+    await _animateVisibleAnchor('voice.setting.$key');
     switch (key) {
       case 'notifications.global':
         await PushNotificationService.instance.setPreference(
@@ -3397,7 +3593,9 @@ class AppVoiceActionExecutor {
 
   Future<AppVoiceActionResult> _settingSuccess() {
     AppVoiceSettingsSync.instance.changed();
-    return _openMainTab(3, '設定已更新。');
+    return Future<AppVoiceActionResult>.value(
+      const AppVoiceActionResult.success('設定已更新。'),
+    );
   }
 
   void _showVisualUndo({

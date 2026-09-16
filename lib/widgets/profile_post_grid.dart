@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/post_model.dart';
 import '../services/appwrite_config.dart';
+import '../services/app_voice/app_voice_interaction.dart';
 import 'cached_app_image.dart';
 
 class ProfilePostGrid extends StatelessWidget {
@@ -9,6 +10,7 @@ class ProfilePostGrid extends StatelessWidget {
   final ValueChanged<PostModel> onPostTap;
   final bool showMultipleImageBadge;
   final Widget Function(PostModel post)? imageBuilder;
+  final String Function(PostModel post)? voiceAnchorIdBuilder;
 
   const ProfilePostGrid({
     super.key,
@@ -16,6 +18,7 @@ class ProfilePostGrid extends StatelessWidget {
     required this.onPostTap,
     this.showMultipleImageBadge = true,
     this.imageBuilder,
+    this.voiceAnchorIdBuilder,
   });
 
   @override
@@ -35,7 +38,7 @@ class ProfilePostGrid extends StatelessWidget {
         final row = index ~/ 2;
         final hasRightNeighbor = index.isEven && index + 1 < posts.length;
         final hasRowBelow = row + 1 < rowCount;
-        return GestureDetector(
+        final tile = GestureDetector(
           onTap: () => onPostTap(post),
           child: ColoredBox(
             color: Colors.white,
@@ -79,6 +82,13 @@ class ProfilePostGrid extends StatelessWidget {
             ),
           ),
         );
+        final voiceAnchorId = voiceAnchorIdBuilder?.call(post).trim() ?? '';
+        return voiceAnchorId.isEmpty
+            ? tile
+            : AppVoiceInteractionAnchor(
+                anchorIds: <String>[voiceAnchorId],
+                child: tile,
+              );
       },
     );
   }

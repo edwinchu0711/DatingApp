@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../app_session.dart';
+import 'app_voice_interaction.dart';
 import 'app_voice_models.dart';
 import 'app_voice_scope.dart';
 
@@ -154,6 +155,9 @@ class _AppVoiceSurfaceState extends State<AppVoiceSurface>
   @override
   Widget build(BuildContext context) => _SurfaceSelection(
     selectedKey: _selectedKey,
+    targetRefs: <String, String>{
+      for (final target in _targets) target.key: target.ref,
+    },
     select: select,
     child: widget.child,
   );
@@ -162,14 +166,17 @@ class _AppVoiceSurfaceState extends State<AppVoiceSurface>
 class _SurfaceSelection extends InheritedWidget {
   const _SurfaceSelection({
     required this.selectedKey,
+    required this.targetRefs,
     required this.select,
     required super.child,
   });
   final String? selectedKey;
+  final Map<String, String> targetRefs;
   final ValueChanged<String> select;
   @override
   bool updateShouldNotify(_SurfaceSelection oldWidget) =>
-      selectedKey != oldWidget.selectedKey;
+      selectedKey != oldWidget.selectedKey ||
+      targetRefs != oldWidget.targetRefs;
 }
 
 /// Selection is shared by touch and voice; nested action buttons keep their callbacks.
@@ -186,24 +193,61 @@ class AppVoiceTargetMarker extends StatelessWidget {
     final selection = context
         .dependOnInheritedWidgetOfExactType<_SurfaceSelection>();
     final selected = selection?.selectedKey == targetKey;
-    return Semantics(
-      selected: selected,
-      child: GestureDetector(
-        onTap: () => selection?.select(targetKey),
-        child: DecoratedBox(
-          position: DecorationPosition.foreground,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: selected
-                  ? Theme.of(context).colorScheme.primary
-                  : Colors.transparent,
-              width: 2,
+    final ref = selection?.targetRefs[targetKey] ?? '';
+    return AppVoiceInteractionAnchor(
+      anchorIds: <String>[if (ref.isNotEmpty) ref, 'voice.target.$targetKey'],
+      child: Semantics(
+        selected: selected,
+        child: GestureDetector(
+          onTap: () => selection?.select(targetKey),
+          child: DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: selected
+                    ? Theme.of(context).colorScheme.primary
+                    : Colors.transparent,
+                width: 2,
+              ),
             ),
+            child: child,
           ),
-          child: child,
         ),
       ),
+    );
+  }
+}
+
+/// Registers a target's visual position without changing its tap behavior or
+/// selected decoration. Useful for text fields and nested buttons.
+class AppVoiceTargetAnchor extends StatelessWidget {
+  const AppVoiceTargetAnchor({
+    super.key,
+    required this.targetKey,
+    required this.child,
+    this.additionalAnchorIds = const <String>[],
+    this.textController,
+  });
+
+  final String targetKey;
+  final Widget child;
+  final List<String> additionalAnchorIds;
+  final TextEditingController? textController;
+
+  @override
+  Widget build(BuildContext context) {
+    final selection = context
+        .dependOnInheritedWidgetOfExactType<_SurfaceSelection>();
+    final ref = selection?.targetRefs[targetKey] ?? '';
+    return AppVoiceInteractionAnchor(
+      anchorIds: <String>[
+        if (ref.isNotEmpty) ref,
+        'voice.target.$targetKey',
+        ...additionalAnchorIds,
+      ],
+      textController: textController,
+      child: child,
     );
   }
 }

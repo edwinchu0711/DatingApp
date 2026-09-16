@@ -1,4 +1,5 @@
 import '../services/app_voice/app_voice_surface.dart';
+import '../services/app_voice/app_voice_interaction.dart';
 import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 import '../services/app_session.dart';
@@ -490,12 +491,18 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
             ),
           ],
         ),
-        floatingActionButton: FloatingActionButton.extended(
-          onPressed: _canEdit ? _createEvent : null,
-          icon: const Icon(Icons.add, size: 18),
-          label: const Text(
-            '新增行程',
-            style: TextStyle(fontSize: AppFontSize.medium),
+        floatingActionButton: AppVoiceInteractionAnchor(
+          anchorIds: const <String>[
+            'voice.calendar.editor',
+            'voice.intent.calendar.create',
+          ],
+          child: FloatingActionButton.extended(
+            onPressed: _canEdit ? _createEvent : null,
+            icon: const Icon(Icons.add, size: 18),
+            label: const Text(
+              '新增行程',
+              style: TextStyle(fontSize: AppFontSize.medium),
+            ),
           ),
         ),
         body: ListView(

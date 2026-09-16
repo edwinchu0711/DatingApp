@@ -9,6 +9,7 @@ import '../widgets/cached_app_image.dart';
 import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
+import '../services/app_voice/app_voice_interaction.dart';
 import '../services/chat_list_cache.dart';
 import '../services/matchmaking_api_service.dart';
 import '../services/public_display_name.dart';
@@ -299,78 +300,81 @@ class ChatListPageState extends State<ChatListPage> {
                     final contact = _contacts[index - 1];
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 12),
-                      child: GlassCard(
-                        radius: 24,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 14,
-                        ),
-                        onTap: () async {
-                          if (_currentUserId == null) return;
-                          await Navigator.push(
-                            context,
-                            _dreamRoute(
-                              ChatRoomPage(
-                                currentUserId: _currentUserId!,
-                                otherUserId: contact.id,
-                                otherUserName: contact.name,
-                                otherUserPhotoId: contact.photoId,
-                                mediatorUnreadCount:
-                                    contact.mediatorUnreadCount,
-                              ),
-                            ),
-                          );
-                          await _loadUsers();
-                        },
-                        child: Row(
-                          children: [
-                            Builder(
-                              builder: (avatarCtx) => GestureDetector(
-                                onLongPress: () =>
-                                    _showProfileMenu(avatarCtx, contact),
-                                child: _buildAvatar(contact.photoId),
-                              ),
-                            ),
-                            const SizedBox(width: 14),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    contact.name,
-                                    style: Theme.of(
-                                      context,
-                                    ).textTheme.titleMedium,
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    contact.latestMessage,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: DreamyColors.textSubColor(
-                                        context,
-                                      ).withValues(alpha: 0.8),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            if (contact.unread)
-                              Container(
-                                width: 10,
-                                height: 10,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: DreamyColors.brand(context),
+                      child: AppVoiceInteractionAnchor(
+                        anchorIds: <String>['voice.chat.contact.${contact.id}'],
+                        child: GlassCard(
+                          radius: 24,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 14,
+                          ),
+                          onTap: () async {
+                            if (_currentUserId == null) return;
+                            await Navigator.push(
+                              context,
+                              _dreamRoute(
+                                ChatRoomPage(
+                                  currentUserId: _currentUserId!,
+                                  otherUserId: contact.id,
+                                  otherUserName: contact.name,
+                                  otherUserPhotoId: contact.photoId,
+                                  mediatorUnreadCount:
+                                      contact.mediatorUnreadCount,
                                 ),
-                              )
-                            else
-                              Icon(
-                                Icons.chevron_right,
-                                color: DreamyColors.textSubColor(context),
                               ),
-                          ],
+                            );
+                            await _loadUsers();
+                          },
+                          child: Row(
+                            children: [
+                              Builder(
+                                builder: (avatarCtx) => GestureDetector(
+                                  onLongPress: () =>
+                                      _showProfileMenu(avatarCtx, contact),
+                                  child: _buildAvatar(contact.photoId),
+                                ),
+                              ),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      contact.name,
+                                      style: Theme.of(
+                                        context,
+                                      ).textTheme.titleMedium,
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      contact.latestMessage,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: DreamyColors.textSubColor(
+                                          context,
+                                        ).withValues(alpha: 0.8),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (contact.unread)
+                                Container(
+                                  width: 10,
+                                  height: 10,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: DreamyColors.brand(context),
+                                  ),
+                                )
+                              else
+                                Icon(
+                                  Icons.chevron_right,
+                                  color: DreamyColors.textSubColor(context),
+                                ),
+                            ],
+                          ),
                         ),
                       ),
                     );
@@ -579,10 +583,13 @@ class ChatListPageState extends State<ChatListPage> {
               Positioned.fill(
                 child: Align(
                   alignment: Alignment.centerRight,
-                  child: IconButton(
-                    tooltip: '阿月行事曆',
-                    onPressed: _currentUserId == null ? null : _openCalendar,
-                    icon: const Icon(Icons.calendar_month_outlined),
+                  child: AppVoiceInteractionAnchor(
+                    anchorIds: const <String>['voice.chat.calendar'],
+                    child: IconButton(
+                      tooltip: '阿月行事曆',
+                      onPressed: _currentUserId == null ? null : _openCalendar,
+                      icon: const Icon(Icons.calendar_month_outlined),
+                    ),
                   ),
                 ),
               ),
@@ -624,56 +631,61 @@ class ChatListPageState extends State<ChatListPage> {
   }
 
   Widget _buildDriftMatchAvatar(_ChatListContact contact) {
-    return Builder(
-      builder: (avatarCtx) => GestureDetector(
-        onTap: () async {
-          if (_currentUserId == null) return;
-          await Navigator.push(
-            context,
-            _dreamRoute(
-              ChatRoomPage(
-                currentUserId: _currentUserId!,
-                otherUserId: contact.id,
-                otherUserName: contact.name,
-                otherUserPhotoId: contact.photoId,
-                mediatorUnreadCount: contact.mediatorUnreadCount,
+    return AppVoiceInteractionAnchor(
+      anchorIds: <String>['voice.chat.contact.${contact.id}'],
+      child: Builder(
+        builder: (avatarCtx) => GestureDetector(
+          onTap: () async {
+            if (_currentUserId == null) return;
+            await Navigator.push(
+              context,
+              _dreamRoute(
+                ChatRoomPage(
+                  currentUserId: _currentUserId!,
+                  otherUserId: contact.id,
+                  otherUserName: contact.name,
+                  otherUserPhotoId: contact.photoId,
+                  mediatorUnreadCount: contact.mediatorUnreadCount,
+                ),
               ),
-            ),
-          );
-          await _loadUsers();
-        },
-        onLongPress: () => _showProfileMenu(avatarCtx, contact),
-        child: SizedBox(
-          width: _matchTileWidth,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 46,
-                height: 46,
-                padding: const EdgeInsets.all(2),
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: DreamyColors.bubbleUser(context),
-                    width: 1.5,
+            );
+            await _loadUsers();
+          },
+          onLongPress: () => _showProfileMenu(avatarCtx, contact),
+          child: SizedBox(
+            width: _matchTileWidth,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 46,
+                  height: 46,
+                  padding: const EdgeInsets.all(2),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: DreamyColors.bubbleUser(context),
+                      width: 1.5,
+                    ),
+                  ),
+                  child: ClipOval(
+                    child: _driftAvatarImage(contact.photoId, 46),
                   ),
                 ),
-                child: ClipOval(child: _driftAvatarImage(contact.photoId, 46)),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                contact.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: DreamyColors.textPrimaryColor(context),
-                  fontSize: AppFontSize.small,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.05,
+                const SizedBox(height: 4),
+                Text(
+                  contact.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: DreamyColors.textPrimaryColor(context),
+                    fontSize: AppFontSize.small,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.05,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -700,101 +712,104 @@ class ChatListPageState extends State<ChatListPage> {
   }
 
   Widget _buildDriftMessageRow(_ChatListContact contact) {
-    return InkWell(
-      onTap: () async {
-        if (_currentUserId == null) return;
-        await Navigator.push(
-          context,
-          _dreamRoute(
-            ChatRoomPage(
-              currentUserId: _currentUserId!,
-              otherUserId: contact.id,
-              otherUserName: contact.name,
-              otherUserPhotoId: contact.photoId,
-              mediatorUnreadCount: contact.mediatorUnreadCount,
-            ),
-          ),
-        );
-        await _loadUsers();
-      },
-      borderRadius: BorderRadius.circular(kDriftRadiusDefault),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Row(
-          children: [
-            Builder(
-              builder: (avatarCtx) => GestureDetector(
-                onLongPress: () => _showProfileMenu(avatarCtx, contact),
-                child: SizedBox(
-                  width: 40,
-                  height: 40,
-                  child: ClipOval(
-                    child: _driftAvatarImage(contact.photoId, 40),
-                  ),
-                ),
+    return AppVoiceInteractionAnchor(
+      anchorIds: <String>['voice.chat.contact.${contact.id}'],
+      child: InkWell(
+        onTap: () async {
+          if (_currentUserId == null) return;
+          await Navigator.push(
+            context,
+            _dreamRoute(
+              ChatRoomPage(
+                currentUserId: _currentUserId!,
+                otherUserId: contact.id,
+                otherUserName: contact.name,
+                otherUserPhotoId: contact.photoId,
+                mediatorUnreadCount: contact.mediatorUnreadCount,
               ),
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    crossAxisAlignment: CrossAxisAlignment.baseline,
-                    textBaseline: TextBaseline.alphabetic,
-                    children: [
-                      Text(
-                        contact.name,
-                        style: TextStyle(
-                          color: DreamyColors.textPrimaryColor(context),
-                          fontSize: AppFontSize.medium,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      Text(
-                        contact.unread ? '12:05' : '昨天',
-                        style: TextStyle(
-                          color: contact.unread
-                              ? DreamyColors.brand(context)
-                              : DreamyColors.textSubColor(context),
-                          fontSize: AppFontSize.small,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.05,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    contact.latestMessage,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: contact.unread
-                          ? DreamyColors.textPrimaryColor(context)
-                          : DreamyColors.textSubColor(context),
-                      fontSize: AppFontSize.medium,
-                      fontWeight: contact.unread
-                          ? FontWeight.w600
-                          : FontWeight.w400,
+          );
+          await _loadUsers();
+        },
+        borderRadius: BorderRadius.circular(kDriftRadiusDefault),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Row(
+            children: [
+              Builder(
+                builder: (avatarCtx) => GestureDetector(
+                  onLongPress: () => _showProfileMenu(avatarCtx, contact),
+                  child: SizedBox(
+                    width: 40,
+                    height: 40,
+                    child: ClipOval(
+                      child: _driftAvatarImage(contact.photoId, 40),
                     ),
                   ),
-                ],
-              ),
-            ),
-            if (contact.unread) ...[
-              const SizedBox(width: 8),
-              Container(
-                width: 7,
-                height: 7,
-                decoration: const BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: kDriftPrimary,
                 ),
               ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        Text(
+                          contact.name,
+                          style: TextStyle(
+                            color: DreamyColors.textPrimaryColor(context),
+                            fontSize: AppFontSize.medium,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(
+                          contact.unread ? '12:05' : '昨天',
+                          style: TextStyle(
+                            color: contact.unread
+                                ? DreamyColors.brand(context)
+                                : DreamyColors.textSubColor(context),
+                            fontSize: AppFontSize.small,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.05,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      contact.latestMessage,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: contact.unread
+                            ? DreamyColors.textPrimaryColor(context)
+                            : DreamyColors.textSubColor(context),
+                        fontSize: AppFontSize.medium,
+                        fontWeight: contact.unread
+                            ? FontWeight.w600
+                            : FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (contact.unread) ...[
+                const SizedBox(width: 8),
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: kDriftPrimary,
+                  ),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );

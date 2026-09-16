@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../services/app_session.dart';
 import '../services/onboarding_access_controller.dart';
 import '../services/app_voice/app_voice_coordinator.dart';
+import '../services/app_voice/app_voice_interaction.dart';
 import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_preferences.dart';
 import '../services/app_voice/app_voice_platform.dart';
@@ -55,6 +56,9 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
 
   void _preferencesChanged() {
     if (!_preferences.mascotVisible) unawaited(_coordinator.stopAndCollapse());
+    if (_preferences.interactionMode == AppVoiceInteractionMode.direct) {
+      _coordinator.interaction.cancelVisuals();
+    }
     if (mounted) setState(() {});
   }
 
@@ -69,6 +73,7 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
   @override
   void dispose() {
     _preferences.removeListener(_preferencesChanged);
+    _coordinator.interaction.clearEnvironment();
     if (_ownsCoordinator) _coordinator.dispose();
     super.dispose();
   }
@@ -138,6 +143,7 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
       child: AnimatedBuilder(
         animation: Listenable.merge([
           _coordinator,
+          _coordinator.interaction,
           _preferences,
           AppSession.instance,
           OnboardingAccessController.instance,
@@ -158,6 +164,14 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
           );
           return LayoutBuilder(
             builder: (context, constraints) {
+              _coordinator.interaction.updateEnvironment(
+                constraints.biggest,
+                reduceMotion: media.disableAnimations,
+              );
+              final interactionPreviewOnLeft =
+                  _coordinator.interaction.typingPreview.isNotEmpty &&
+                  _coordinator.interaction.position.dx >
+                      constraints.maxWidth * .62;
               final position = _positionFor(constraints, padding);
               final bubbleWidth = (constraints.maxWidth - 24).clamp(0.0, 286.0);
               final maxBubbleX = (constraints.maxWidth - bubbleWidth - 12)
@@ -172,8 +186,30 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
                 clipBehavior: Clip.none,
                 children: [
                   widget.child,
+                  AnimatedPositioned(
+                    key: const Key('app_voice_interaction_cursor_position'),
+                    duration: AppVoiceInteractionController.movementDuration,
+                    curve: Curves.easeOutCubic,
+                    left:
+                        _coordinator.interaction.position.dx -
+                        (interactionPreviewOnLeft ? 168 : 22),
+                    top: _coordinator.interaction.position.dy - 24,
+                    child: IgnorePointer(
+                      child: AnimatedOpacity(
+                        duration: const Duration(milliseconds: 100),
+                        opacity: _coordinator.interaction.visible ? 1 : 0,
+                        child: RepaintBoundary(
+                          child: _AppVoiceInteractionCursor(
+                            controller: _coordinator.interaction,
+                            previewOnLeft: interactionPreviewOnLeft,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                   if (_coordinator.expanded && _fullScreen)
                     Positioned.fill(
+                      key: const Key('app_voice_fullscreen_layer'),
                       child: _VoiceConversationSheet(
                         coordinator: _coordinator,
                         onMinimize: () => setState(() => _fullScreen = false),
@@ -255,6 +291,139 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
             },
           );
         },
+      ),
+    );
+  }
+}
+
+class _AppVoiceInteractionCursor extends StatelessWidget {
+  const _AppVoiceInteractionCursor({
+    required this.controller,
+    required this.previewOnLeft,
+  });
+
+  final AppVoiceInteractionController controller;
+  final bool previewOnLeft;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final preview = controller.typingPreview;
+    return SizedBox(
+      key: const Key('app_voice_interaction_cursor'),
+      width: preview.isEmpty ? 48 : 190,
+      height: preview.isEmpty ? 52 : 96,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          if (controller.pulse > 0)
+            Positioned(
+              left: previewOnLeft ? 148 : 2,
+              top: 5,
+              child: TweenAnimationBuilder<double>(
+                key: ValueKey<int>(controller.pulse),
+                tween: Tween<double>(begin: .55, end: 1.45),
+                duration: const Duration(milliseconds: 260),
+                curve: Curves.easeOut,
+                builder: (context, value, _) => Opacity(
+                  opacity: (1.45 - value).clamp(0, 1),
+                  child: Transform.scale(
+                    scale: value,
+                    child: Container(
+                      key: const Key('app_voice_interaction_ripple'),
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: colors.primary.withValues(alpha: .8),
+                          width: 2,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          Positioned(
+            left: previewOnLeft ? 146 : 0,
+            child: AnimatedScale(
+              scale: controller.pressed ? .84 : 1,
+              duration: const Duration(milliseconds: 80),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: colors.primaryContainer.withValues(alpha: .96),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: colors.primary.withValues(alpha: .55),
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: colors.shadow.withValues(alpha: .24),
+                      blurRadius: 10,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      Icon(
+                        Icons.touch_app_rounded,
+                        color: colors.onPrimaryContainer,
+                        size: 25,
+                      ),
+                      Positioned(
+                        right: 0,
+                        bottom: 0,
+                        child: ClipOval(
+                          child: Image.asset(
+                            'assets/images/NavBar 愛心.webp',
+                            width: 17,
+                            height: 17,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (preview.isNotEmpty)
+            Positioned(
+              key: const Key('app_voice_typing_preview'),
+              left: previewOnLeft ? 0 : 48,
+              top: 8,
+              child: Material(
+                elevation: 4,
+                color: colors.surface.withValues(alpha: .97),
+                borderRadius: BorderRadius.circular(14),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 138),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 7,
+                    ),
+                    child: Text(
+                      preview,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        height: 1.3,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -997,43 +1166,73 @@ class _VoiceTaskTray extends StatelessWidget {
                     runSpacing: 2,
                     children: [
                       if (task.retryable)
-                        TextButton(
-                          key: ValueKey('app_voice_retry_${task.taskRef}'),
-                          onPressed: () => onRetry(task),
-                          child: const Text('重試'),
+                        AppVoiceInteractionAnchor(
+                          anchorIds: <String>[
+                            'voice.task.retry',
+                            'voice.task.${task.taskRef}.retry',
+                          ],
+                          child: TextButton(
+                            key: ValueKey('app_voice_retry_${task.taskRef}'),
+                            onPressed: () => onRetry(task),
+                            child: const Text('重試'),
+                          ),
                         ),
                       if (task.interaction!.fields.isNotEmpty)
-                        TextButton(
-                          key: ValueKey('app_voice_edit_${task.taskRef}'),
-                          onPressed: () => _editTask(context, task),
-                          child: const Text('修改後重試'),
+                        AppVoiceInteractionAnchor(
+                          anchorIds: <String>[
+                            'voice.task.edit',
+                            'voice.task.${task.taskRef}.edit',
+                          ],
+                          child: TextButton(
+                            key: ValueKey('app_voice_edit_${task.taskRef}'),
+                            onPressed: () => _editTask(context, task),
+                            child: const Text('修改後重試'),
+                          ),
                         ),
-                      TextButton(
-                        key: ValueKey('app_voice_dismiss_${task.taskRef}'),
-                        onPressed: () => onDismiss(task),
-                        child: const Text('結束'),
+                      AppVoiceInteractionAnchor(
+                        anchorIds: <String>[
+                          'voice.task.dismiss',
+                          'voice.task.${task.taskRef}.dismiss',
+                        ],
+                        child: TextButton(
+                          key: ValueKey('app_voice_dismiss_${task.taskRef}'),
+                          onPressed: () => onDismiss(task),
+                          child: const Text('結束'),
+                        ),
                       ),
                     ],
                   ),
                 ] else if (task.undoable)
                   Align(
                     alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      key: ValueKey('app_voice_undo_${task.taskRef}'),
-                      onPressed: () => onUndo(task),
-                      icon: const Icon(Icons.undo_rounded, size: 17),
-                      label: const Text('復原'),
+                    child: AppVoiceInteractionAnchor(
+                      anchorIds: <String>[
+                        'voice.task.undo',
+                        'voice.task.${task.taskRef}.undo',
+                      ],
+                      child: TextButton.icon(
+                        key: ValueKey('app_voice_undo_${task.taskRef}'),
+                        onPressed: () => onUndo(task),
+                        icon: const Icon(Icons.undo_rounded, size: 17),
+                        label: const Text('復原'),
+                      ),
                     ),
                   ),
               ],
             ),
           ),
           if (task.cancellable)
-            IconButton(
-              key: ValueKey('app_voice_cancel_${task.taskRef}'),
-              tooltip: '取消任務',
-              onPressed: () => onCancel(task),
-              icon: const Icon(Icons.close_rounded, size: 18),
+            AppVoiceInteractionAnchor(
+              anchorIds: <String>[
+                'voice.task.cancel',
+                'voice.task.${task.taskRef}.cancel',
+              ],
+              child: IconButton(
+                key: ValueKey('app_voice_cancel_${task.taskRef}'),
+                tooltip: '取消任務',
+                onPressed: () => onCancel(task),
+                icon: const Icon(Icons.close_rounded, size: 18),
+              ),
             ),
         ],
       ),

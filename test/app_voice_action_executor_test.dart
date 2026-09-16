@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:appwrite/models.dart' as models;
 import 'package:dating_app/services/app_voice/app_voice_action_executor.dart';
 import 'package:dating_app/services/app_voice/app_voice_conversation_updates.dart';
+import 'package:dating_app/services/app_voice/app_voice_interaction.dart';
 import 'package:dating_app/services/app_voice/app_voice_models.dart';
 import 'package:dating_app/services/app_voice/app_voice_navigation_observer.dart';
 import 'package:dating_app/services/app_voice/app_voice_preferences.dart';
@@ -100,6 +101,28 @@ class _BlockingProfileScope implements AppVoicePageScope {
       completion.future;
 }
 
+class _VoiceSessionRoomScope implements AppVoiceSessionRoomScope {
+  _VoiceSessionRoomScope(this.voiceSessionRoomId);
+
+  @override
+  final String voiceSessionRoomId;
+
+  @override
+  bool get isDedicatedVoiceSessionRoom => true;
+
+  int calls = 0;
+
+  @override
+  AppVoicePageContext get voiceContext =>
+      const AppVoicePageContext(scope: 'ayue_public_named');
+
+  @override
+  Future<AppVoiceActionResult> executeVoiceAction(AppVoiceAction action) async {
+    calls++;
+    return const AppVoiceActionResult.success('沿用本次語音專用聊天室。');
+  }
+}
+
 class _MainTabHarness extends StatefulWidget {
   const _MainTabHarness();
 
@@ -127,6 +150,29 @@ class _MainTabHarnessState extends State<_MainTabHarness> {
 
   @override
   Widget build(BuildContext context) => const Scaffold(body: Text('main'));
+}
+
+class _RecordingInteraction extends AppVoiceInteractionController {
+  _RecordingInteraction({required super.preferences});
+
+  final List<String> taps = <String>[];
+
+  @override
+  bool get animationsEnabled => true;
+
+  @override
+  Future<bool> waitForAnchor(
+    String id, {
+    Duration timeout = const Duration(milliseconds: 900),
+  }) async => true;
+
+  @override
+  Future<void> animateTap({
+    Iterable<String> anchorIds = const <String>[],
+    Offset? fallback,
+  }) async {
+    if (anchorIds.isNotEmpty) taps.add(anchorIds.first);
+  }
 }
 
 AppVoiceAction _action(String intent, [Map<String, dynamic>? arguments]) =>
@@ -213,6 +259,8 @@ void main() {
       final preferences = AppVoicePreferences();
       await preferences.load();
       await preferences.setPermission('navigation', true);
+      final interaction = _RecordingInteraction(preferences: preferences);
+      addTearDown(interaction.dispose);
       var roomCreateCalls = 0;
       final ayueV3 = AyueV3ApiService(
         client: MockClient((request) async {
@@ -244,6 +292,7 @@ void main() {
         auth: _ExecutorAuth(),
         ayueV3: ayueV3,
         preferences: preferences,
+        interaction: interaction,
       );
 
       final first = executor.execute(
@@ -259,6 +308,16 @@ void main() {
         tester.widget<MatchChatPage>(find.byType(MatchChatPage)).aiRoomId,
         'voice-matching-room',
       );
+      expect(
+        tester
+            .widget<MatchChatPage>(find.byType(MatchChatPage))
+            .requireExactRoom,
+        isTrue,
+      );
+      expect(interaction.taps.take(2), <String>[
+        'voice.nav.matching',
+        'voice.matching.find_ayue',
+      ]);
 
       navigatorKey.currentState!.pop();
       await tester.pumpAndSettle();
@@ -300,13 +359,15 @@ void main() {
   );
 
   test(
-    'matching Ayue stays in the permanent headless room across follow-ups',
+    'matching Ayue reuses one room until the voice session is cleared',
     () async {
       var streamCalls = 0;
+      var roomCreateCalls = 0;
       final client = MockClient((request) async {
         if (request.method == 'POST' && request.url.path == '/api/ai_rooms') {
+          roomCreateCalls++;
           return http.Response(
-            '{"room":{"room_id":"voice-matching-room"}}',
+            '{"room":{"room_id":"voice-matching-room-$roomCreateCalls"}}',
             200,
             headers: const <String, String>{
               'content-type': 'application/json; charset=utf-8',
@@ -315,8 +376,11 @@ void main() {
         }
         expect(request.url.path, '/api/direct_chat/stream');
         final body = jsonDecode(request.body);
-        expect(body['ai_room_id'], 'voice-matching-room');
         streamCalls++;
+        expect(
+          body['ai_room_id'],
+          streamCalls <= 2 ? 'voice-matching-room-1' : 'voice-matching-room-2',
+        );
         return _finalAyueReply(streamCalls == 1 ? '配對還在進行中。' : '還沒有新的配對結果。');
       });
       final preferences = AppVoicePreferences();
@@ -342,71 +406,135 @@ void main() {
           confirmed: true,
         ),
       );
+      executor.clearVoiceSessionState();
+      final nextSession = await executor.execute(
+        const AppVoiceAction(
+          actionId: 'matching-next-session',
+          intent: 'match.ayue_query',
+          arguments: <String, dynamic>{'question': '我想重新聊聊配對條件'},
+          confirmed: true,
+        ),
+      );
 
       expect(result.success, isTrue, reason: result.message);
       expect(followUp.success, isTrue, reason: followUp.message);
+      expect(nextSession.success, isTrue, reason: nextSession.message);
       expect(result.message, contains('還在進行中'));
       expect(followUp.message, contains('沒有新的配對結果'));
-      expect(streamCalls, 2);
+      expect(roomCreateCalls, 2);
+      expect(streamCalls, 3);
       final update = await updateFuture;
       expect(update.surface, AppVoiceConversationSurface.publicAyue);
       expect(update.userId, 'voice-owner');
     },
   );
 
-  testWidgets('confirmed new match starts the canonical search directly', (
-    tester,
-  ) async {
-    final previousUser = AppSession.instance.user;
-    final previousMode = AppSession.instance.mode;
-    AppSession.instance.user = _ExecutorAuth().owner.toMap();
-    AppSession.instance.mode = SessionMode.online;
-    addTearDown(() {
-      AppSession.instance.user = previousUser;
-      AppSession.instance.mode = previousMode;
-    });
-    Map<String, dynamic>? requestBody;
-    Uri? requestUri;
+  test(
+    'an old visible voice room cannot capture the next voice session',
+    () async {
+      var roomCreateCalls = 0;
+      var streamCalls = 0;
+      final client = MockClient((request) async {
+        if (request.method == 'POST' && request.url.path == '/api/ai_rooms') {
+          roomCreateCalls++;
+          return http.Response(
+            '{"room":{"room_id":"voice-session-room-$roomCreateCalls"}}',
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }
+        expect(request.url.path, '/api/direct_chat/stream');
+        streamCalls++;
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        expect(body['ai_room_id'], 'voice-session-room-$roomCreateCalls');
+        return _finalAyueReply('第 $roomCreateCalls 次語音工作階段。');
+      });
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _ExecutorAuth(),
+        ayueV3: AyueV3ApiService(client: client),
+        preferences: preferences,
+      );
+
+      final first = await executor.execute(
+        _action('personality.explore', <String, dynamic>{'message': '開始探索'}),
+      );
+      final oldPage = _VoiceSessionRoomScope('voice-session-room-1');
+      AppVoiceScopeRegistry.instance.register(oldPage);
+      addTearDown(() => AppVoiceScopeRegistry.instance.unregister(oldPage));
+      final sameSession = await executor.execute(
+        const AppVoiceAction(
+          actionId: 'same-session-personality',
+          intent: 'personality.explore',
+          arguments: <String, dynamic>{'message': '我會先觀察'},
+          confirmed: true,
+        ),
+      );
+
+      executor.clearVoiceSessionState();
+      final nextSession = await executor.execute(
+        const AppVoiceAction(
+          actionId: 'next-session-personality',
+          intent: 'personality.explore',
+          arguments: <String, dynamic>{'message': '重新開始探索'},
+          confirmed: true,
+        ),
+      );
+
+      expect(first.success, isTrue, reason: first.message);
+      expect(sameSession.success, isTrue, reason: sameSession.message);
+      expect(nextSession.success, isTrue, reason: nextSession.message);
+      expect(oldPage.calls, 1);
+      expect(roomCreateCalls, 2);
+      expect(streamCalls, 2);
+    },
+  );
+
+  test('new match request is sent inside a dedicated voice room', () async {
+    final paths = <String>[];
+    Map<String, dynamic>? streamBody;
     final ayue = AyueV3ApiService(
       client: MockClient((request) async {
-        requestUri = request.url;
-        requestBody = jsonDecode(request.body) as Map<String, dynamic>;
-        return http.Response(
-          '{"status":"queued"}',
-          200,
-          headers: const <String, String>{
-            'content-type': 'application/json; charset=utf-8',
-          },
-        );
+        paths.add(request.url.path);
+        if (request.url.path == '/api/ai_rooms') {
+          return http.Response(
+            '{"room":{"room_id":"voice-new-match-room"}}',
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }
+        expect(request.url.path, '/api/direct_chat/stream');
+        streamBody = jsonDecode(request.body) as Map<String, dynamic>;
+        return _finalAyueReply('好，我會在這個新聊天室幫你找新的配對。');
       }),
-    );
-    final navigatorKey = GlobalKey<NavigatorState>();
-    await tester.pumpWidget(
-      MaterialApp(navigatorKey: navigatorKey, home: const _MainTabHarness()),
     );
     final preferences = AppVoicePreferences();
     await preferences.load();
     await preferences.setPermission('match_ayue', true);
     await preferences.setPermission('match_actions', true);
     final executor = AppVoiceActionExecutor(
-      navigatorKey,
+      GlobalKey<NavigatorState>(),
       auth: _ExecutorAuth(),
       ayueV3: ayue,
       preferences: preferences,
     );
 
-    final pending = executor.execute(
-      _action('match.ayue_query', <String, dynamic>{'question': '新的配對'}),
+    final result = await executor.execute(
+      _action('match.ayue_query', <String, dynamic>{'question': '我要配對新的人'}),
     );
-    await tester.pumpAndSettle();
-    final result = await pending;
 
     expect(result.success, isTrue, reason: result.message);
-    expect(result.message, contains('已開始尋找新的配對對象'));
-    expect(requestUri?.path, '/api/match/request');
-    expect(requestBody?['confirmed'], isTrue);
-    expect(requestBody?['force_new'], isTrue);
-    expect(requestBody?['source'], 'explicit_next');
+    expect(result.message, contains('新聊天室'));
+    expect(paths, <String>['/api/ai_rooms', '/api/direct_chat/stream']);
+    expect(paths, isNot(contains('/api/match/request')));
+    expect(streamBody?['ai_room_id'], 'voice-new-match-room');
+    expect(streamBody?['message'], '我要配對新的人');
   });
 
   test(
@@ -1131,12 +1259,23 @@ void main() {
     },
   );
 
-  test('personality exploration uses the same permanent public room', () async {
-    final sentMessages = <String>[];
+  test('personality exploration uses the voice-session room', () async {
+    var roomCreateCalls = 0;
+    final sentBodies = <Map<String, dynamic>>[];
     final client = MockClient((request) async {
+      if (request.method == 'POST' && request.url.path == '/api/ai_rooms') {
+        roomCreateCalls++;
+        return http.Response(
+          '{"room":{"room_id":"voice-personality-room-$roomCreateCalls"}}',
+          200,
+          headers: const <String, String>{
+            'content-type': 'application/json; charset=utf-8',
+          },
+        );
+      }
+      expect(request.url.path, '/api/direct_chat/stream');
       final body = jsonDecode(request.body) as Map<String, dynamic>;
-      expect(body, isNot(contains('ai_room_id')));
-      sentMessages.add(body['message']?.toString() ?? '');
+      sentBodies.add(body);
       return _finalAyueReply('在人多的場合，你通常先觀察還是先開口？');
     });
     final preferences = AppVoicePreferences();
@@ -1151,10 +1290,27 @@ void main() {
     final result = await executor.execute(
       _action('personality.explore', <String, dynamic>{'message': '開始個性探索'}),
     );
+    final followUp = await executor.execute(
+      const AppVoiceAction(
+        actionId: 'personality-follow-up',
+        intent: 'personality.explore',
+        arguments: <String, dynamic>{'message': '我通常會先觀察'},
+        confirmed: true,
+      ),
+    );
 
     expect(result.success, isTrue, reason: result.message);
+    expect(followUp.success, isTrue, reason: followUp.message);
     expect(result.message, contains('先觀察還是先開口'));
-    expect(sentMessages, <String>['開始個性探索']);
+    expect(roomCreateCalls, 1);
+    expect(sentBodies.map((body) => body['message']), <String>[
+      '開始個性探索',
+      '我通常會先觀察',
+    ]);
+    expect(
+      sentBodies.map((body) => body['ai_room_id']),
+      everyElement('voice-personality-room-1'),
+    );
   });
 
   test('named date request enters the existing private Ayue room', () async {

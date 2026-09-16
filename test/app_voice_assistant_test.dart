@@ -966,6 +966,7 @@ void main() {
       await first.setVoiceName('Sulafat');
       await first.setSpeechSpeed('fast');
       await first.setResponseLanguage('en-US');
+      await first.setInteractionMode(AppVoiceInteractionMode.direct);
 
       final restored = AppVoicePreferences();
       await restored.load();
@@ -978,6 +979,7 @@ void main() {
       expect(AppVoicePreferences.voiceNames, hasLength(30));
       expect(restored.speechSpeed, 'fast');
       expect(restored.responseLanguage, 'en-US');
+      expect(restored.interactionMode, AppVoiceInteractionMode.direct);
       expect(restored.allows('navigation'), isTrue);
       expect(restored.allows('match_read'), isTrue);
       expect(restored.allows('private_ayue'), isFalse);
@@ -1047,7 +1049,12 @@ void main() {
       );
       expect(find.byKey(const Key('voice_assistant_voice')), findsOneWidget);
       expect(find.byKey(const Key('voice_assistant_language')), findsOneWidget);
-      expect(find.byType(OtterDropdownField<String>), findsNWidgets(4));
+      expect(find.byType(OtterDropdownField<String>), findsNWidgets(5));
+      expect(
+        find.byKey(const Key('voice_assistant_interaction_mode')),
+        findsOneWidget,
+      );
+      expect(preferences.interactionMode, AppVoiceInteractionMode.animated);
       final voiceDropdown = find.descendant(
         of: find.byKey(const Key('voice_assistant_voice')),
         matching: find.byType(OtterDropdownField<String>),
@@ -1637,6 +1644,81 @@ void main() {
       expect(client.actionResults.single.$1, 'wrong-new-message');
       expect(client.actionResults.single.$2.success, isTrue);
       expect(client.actionResults.single.$2.message, contains('沒有傳送新的聊天訊息'));
+    },
+  );
+
+  test(
+    'structured protocol lets the canonical action return the choice result',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'app_voice_consent_demo-free-gemini-live-v2': true,
+      });
+      final previousUser = AppSession.instance.user;
+      final previousReady = AppSession.instance.profileReady;
+      final previousMode = AppSession.instance.mode;
+      AppSession.instance.user = <String, dynamic>{
+        r'$id': 'structured-choice-user',
+        'name': 'Sunny',
+      };
+      AppSession.instance.profileReady = true;
+      AppSession.instance.mode = SessionMode.online;
+      addTearDown(() {
+        AppSession.instance.user = previousUser;
+        AppSession.instance.profileReady = previousReady;
+        AppSession.instance.mode = previousMode;
+      });
+      final client = _FakeClient()
+        ..liveAudio = true
+        ..fullDuplex = true
+        ..structuredConfirmation = true;
+      final coordinator = AppVoiceCoordinator(
+        profileNameLoader: (_) async => 'Sunny',
+        navigatorKey: GlobalKey<NavigatorState>(),
+        client: client,
+        speech: _FakeSpeech()
+          ..livePcm = true
+          ..duplexInput = true,
+      );
+      addTearDown(coordinator.dispose);
+      await coordinator.toggle();
+      final owner = Object();
+      var pressed = '';
+      AppVoiceVisibleChoiceRegistry.instance.register(
+        owner,
+        choiceId: 'restart-personality',
+        isCurrentRoute: () => true,
+        isVisible: () => true,
+        isAvailable: () => true,
+        onSelected: (choiceId, action) async {
+          pressed = '$choiceId:$action';
+        },
+      );
+      addTearDown(
+        () => AppVoiceVisibleChoiceRegistry.instance.unregister(owner),
+      );
+
+      client.controller.add(
+        const AppVoiceEvent('user_transcript', <String, dynamic>{
+          'text': '那我們開始吧',
+          'final': true,
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(pressed, isEmpty);
+
+      client.controller.add(
+        const AppVoiceEvent('action_proposal', <String, dynamic>{
+          'action_id': 'canonical-visible-choice',
+          'intent': 'ui.choice.activate',
+          'arguments': <String, dynamic>{'action': 'confirm'},
+          'confirmed': true,
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(pressed, 'restart-personality:confirm');
+      expect(client.actionResults, hasLength(1));
+      expect(client.actionResults.single.$1, 'canonical-visible-choice');
+      expect(client.actionResults.single.$2.success, isTrue);
     },
   );
 
@@ -2364,6 +2446,28 @@ void main() {
     );
     await tester.tap(find.byKey(const Key('app_voice_expand')));
     await tester.pump();
+    final layeredStack = tester.widget<Stack>(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is Stack &&
+            widget.children.any(
+              (child) =>
+                  child.key ==
+                  const Key('app_voice_interaction_cursor_position'),
+            ) &&
+            widget.children.any(
+              (child) => child.key == const Key('app_voice_fullscreen_layer'),
+            ),
+      ),
+    );
+    final cursorLayer = layeredStack.children.indexWhere(
+      (child) =>
+          child.key == const Key('app_voice_interaction_cursor_position'),
+    );
+    final fullScreenLayer = layeredStack.children.indexWhere(
+      (child) => child.key == const Key('app_voice_fullscreen_layer'),
+    );
+    expect(cursorLayer, lessThan(fullScreenLayer));
     final status = tester.widget<Text>(
       find.byKey(const Key('app_voice_fullscreen_status')),
     );
