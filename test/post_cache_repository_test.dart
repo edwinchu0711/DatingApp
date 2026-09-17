@@ -77,6 +77,38 @@ void main() {
   });
 
   test(
+    'transient network failures retry before exposing a cold-load error',
+    () async {
+      var calls = 0;
+      final result = await repository.load(
+        subjectId: 'owner',
+        fetch: () async {
+          calls++;
+          if (calls < 3) throw StateError('connection reset');
+          return page([post('recovered')]);
+        },
+      );
+      expect(result.items.single.id, 'recovered');
+      expect(calls, 3);
+    },
+  );
+
+  test('non-transient query errors are not retried', () async {
+    var calls = 0;
+    await expectLater(
+      repository.load(
+        subjectId: 'owner',
+        fetch: () async {
+          calls++;
+          throw StateError('invalid query');
+        },
+      ),
+      throwsStateError,
+    );
+    expect(calls, 1);
+  });
+
+  test(
     'created post is immediate and triggers first-page reconciliation',
     () async {
       await repository.load(

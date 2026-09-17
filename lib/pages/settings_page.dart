@@ -436,7 +436,8 @@ class _SettingsPageState extends State<SettingsPage>
       });
       AppVoiceScopeRegistry.instance.changed(this);
       _rememberSnapshot();
-    } catch (_) {
+    } catch (error) {
+      debugPrint('Failed to load profile posts: $error');
       if (!mounted) return;
       setState(() {
         _isLoadingPosts = false;

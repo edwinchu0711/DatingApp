@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:appwrite/appwrite.dart';
+
 import '../models/post_model.dart';
 import 'app_session.dart';
 import 'cache/app_cache.dart';
@@ -45,6 +47,10 @@ class PostCacheRepository {
   static final PostCacheRepository instance = PostCacheRepository();
 
   static const ttl = Duration(minutes: 5);
+  static const _retryDelays = <Duration>[
+    Duration(milliseconds: 400),
+    Duration(seconds: 1),
+  ];
 
   final Map<(String, int, int, String), PostSnapshot> _memory = {};
   final Map<(String, int, int, String, int, int), Future<PostsPage>> _pending =
@@ -189,7 +195,31 @@ class PostCacheRepository {
     if (existing != null) return existing;
 
     final operation = () async {
-      final page = await fetch();
+      PostsPage? page;
+      Object? lastError;
+      StackTrace? lastStack;
+      for (var attempt = 0; attempt <= _retryDelays.length; attempt++) {
+        if (!_current(ownerId, epoch, generation)) {
+          throw StateError('Account changed');
+        }
+        try {
+          page = await fetch();
+          break;
+        } catch (error, stack) {
+          lastError = error;
+          lastStack = stack;
+          if (attempt == _retryDelays.length || !_isRetryable(error)) {
+            Error.throwWithStackTrace(error, stack);
+          }
+          await Future<void>.delayed(_retryDelays[attempt]);
+        }
+      }
+      if (page == null) {
+        Error.throwWithStackTrace(
+          lastError ?? StateError('貼文載入失敗'),
+          lastStack ?? StackTrace.current,
+        );
+      }
       if (!_current(ownerId, epoch, generation)) {
         throw StateError('Account changed');
       }
@@ -208,6 +238,27 @@ class PostCacheRepository {
         _pending.remove(requestKey);
       }
     });
+  }
+
+  bool _isRetryable(Object error) {
+    if (error is AppwriteException) {
+      final code = error.code ?? 0;
+      return code == 0 ||
+          code == 408 ||
+          code == 409 ||
+          code == 425 ||
+          code == 429 ||
+          code >= 500;
+    }
+    final value = error.toString().toLowerCase();
+    return value.contains('connection') ||
+        value.contains('socket') ||
+        value.contains('network') ||
+        value.contains('timeout') ||
+        value.contains('handshake') ||
+        value.contains('502') ||
+        value.contains('503') ||
+        value.contains('504');
   }
 
   void _rememberPage(
