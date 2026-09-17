@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:dating_app/services/app_session.dart';
 import 'package:dating_app/services/ayue_v3_api_service.dart';
 import 'package:dating_app/services/matchmaking_api_service.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -171,14 +172,16 @@ void main() {
       late Map<String, dynamic> sent;
       final client = MockClient((request) async {
         sent = jsonDecode(request.body) as Map<String, dynamic>;
-        return http.Response(
-          jsonEncode({
-            'detail': {
-              'message': '配對狀態已變更',
-              'current_status': 'accepted',
-              'current_revision': 4,
-            },
-          }),
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'detail': {
+                'message': '配對狀態已變更',
+                'current_status': 'accepted',
+                'current_revision': 4,
+              },
+            }),
+          ),
           409,
           headers: {'content-type': 'application/json; charset=utf-8'},
         );
@@ -680,6 +683,125 @@ void main() {
       expect(sent['assessment_action'], 'cancel');
     },
   );
+
+  test('agent streams attach a best-effort Appwrite owner JWT', () async {
+    final previousUser = AppSession.instance.user;
+    final previousMode = AppSession.instance.mode;
+    AppSession.instance.user = <String, dynamic>{r'$id': 'owner'};
+    AppSession.instance.mode = SessionMode.online;
+    addTearDown(() {
+      AppSession.instance.user = previousUser;
+      AppSession.instance.mode = previousMode;
+    });
+    late http.Request captured;
+    final service = AyueV3ApiService(
+      agentJwtProvider: () async => 'appwrite-owner-jwt',
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response.bytes(
+          utf8.encode(
+            '${jsonEncode({
+              'type': 'final',
+              'response': {'reply': '完成'},
+            })}\n',
+          ),
+          200,
+        );
+      }),
+    );
+
+    await service
+        .streamPublicMessage(userId: 'owner', message: '我今天有什麼行程？')
+        .toList();
+
+    expect(captured.headers['Authorization'], 'Bearer appwrite-owner-jwt');
+  });
+
+  test(
+    'relationship memories are owner-authenticated and person scoped',
+    () async {
+      final previousUser = AppSession.instance.user;
+      final previousMode = AppSession.instance.mode;
+      AppSession.instance.user = <String, dynamic>{r'$id': 'owner'};
+      AppSession.instance.mode = SessionMode.online;
+      addTearDown(() {
+        AppSession.instance.user = previousUser;
+        AppSession.instance.mode = previousMode;
+      });
+      late http.Request captured;
+      final service = AyueV3ApiService(
+        agentJwtProvider: () async => 'owner-jwt',
+        client: MockClient((request) async {
+          captured = request;
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'memories': [
+                  {
+                    'memory_id': 'memory-1',
+                    'other_user_id': 'other',
+                    'other_display_name': '小明',
+                    'topic': '聊天感受',
+                    'statement': '本人覺得和對方聊天很自在',
+                    'version': 2,
+                    'updated_at': 1000,
+                  },
+                ],
+              }),
+            ),
+            200,
+          );
+        }),
+      );
+
+      final memories = await service.getRelationshipMemories(
+        'owner',
+        otherUserId: 'other',
+      );
+
+      expect(captured.headers['Authorization'], 'Bearer owner-jwt');
+      expect(captured.url.queryParameters['other_id'], 'other');
+      expect(memories.single.statement, '本人覺得和對方聊天很自在');
+      expect(memories.single.version, 2);
+    },
+  );
+
+  test('agent JWT is never sent to a non-production origin', () async {
+    final previousUser = AppSession.instance.user;
+    final previousMode = AppSession.instance.mode;
+    AppSession.instance.user = <String, dynamic>{r'$id': 'owner'};
+    AppSession.instance.mode = SessionMode.online;
+    addTearDown(() {
+      AppSession.instance.user = previousUser;
+      AppSession.instance.mode = previousMode;
+    });
+    var jwtCalls = 0;
+    late http.Request captured;
+    final service = AyueV3ApiService(
+      baseUrl: 'http://example.test',
+      agentJwtProvider: () async {
+        jwtCalls++;
+        return 'must-not-leak';
+      },
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response.bytes(
+          utf8.encode(
+            '${jsonEncode({
+              'type': 'final',
+              'response': {'reply': '完成'},
+            })}\n',
+          ),
+          200,
+        );
+      }),
+    );
+
+    await service.streamPublicMessage(userId: 'owner', message: '測試').toList();
+
+    expect(jwtCalls, 0);
+    expect(captured.headers.containsKey('Authorization'), isFalse);
+  });
 
   test('memory disable uses the server key and narrow action', () async {
     late http.Request captured;

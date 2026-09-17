@@ -10,6 +10,14 @@ abstract interface class AppVoicePageScope {
   Future<AppVoiceActionResult> executeVoiceAction(AppVoiceAction action);
 }
 
+/// Local-only identity for a chat page created by the active voice session.
+/// It is deliberately not part of [AppVoicePageContext], so room ids never
+/// enter the model-visible screen projection.
+abstract interface class AppVoiceSessionRoomScope implements AppVoicePageScope {
+  String get voiceSessionRoomId;
+  bool get isDedicatedVoiceSessionRoom;
+}
+
 abstract interface class AppVoiceTargetScope implements AppVoicePageScope {
   bool get isCurrent;
   AppVoiceTarget? resolveTarget(String ref);
@@ -25,9 +33,11 @@ class AppVoiceScopeRegistry extends ChangeNotifier {
       <AppVoicePageScope, List<Completer<void>>>{};
 
   AppVoicePageScope? get current {
-    if (_stack.isEmpty) return null;
-    final scope = _stack.last;
-    return scope is AppVoiceTargetScope && !scope.isCurrent ? null : scope;
+    for (final scope in _stack.reversed) {
+      if (scope is AppVoiceTargetScope && !scope.isCurrent) continue;
+      return scope;
+    }
+    return null;
   }
 
   AppVoicePageContext get context =>

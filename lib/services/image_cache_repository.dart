@@ -197,6 +197,17 @@ class ImageCacheRepository {
       await cache.writeJsonDirect(ref.owner, 'image-index', 'all', index);
     }
   });
+
+  /// Evicts only one resource after its owning profile receives a new photo
+  /// id. The new provider key already prevents stale reuse; keeping this
+  /// targeted avoids flushing unrelated chat/post images from memory.
+  void evictMemory(ImageResource ref) {
+    _memoryBytes -= _memory.remove(ref)?.length ?? 0;
+    _fetched.remove(ref);
+    _lastUse.remove(ref);
+    PaintingBinding.instance.imageCache.evict(ref);
+  }
+
   Future<Uint8List> _refresh(ImageResource ref) => _inFlight[ref] ??=
       _download(ref, cache.generation(ref.owner)).whenComplete(() {
         _inFlight.remove(ref);

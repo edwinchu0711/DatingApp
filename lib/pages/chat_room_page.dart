@@ -1,13 +1,14 @@
 import '../services/app_voice/app_voice_models.dart';
+import '../services/app_voice/app_voice_interaction.dart';
 import '../services/app_voice/app_voice_surface.dart';
 import 'package:dating_app/theme/app_typography.dart';
 import '../navigation/app_page_route.dart';
 import '../services/chat_image_prefetcher.dart';
 import '../services/pair_history_controller.dart';
 import '../services/visible_refresh_controller.dart';
-import '../widgets/cached_app_image.dart';
 import '../widgets/chat_composer_input.dart';
 import '../services/app_session.dart';
+import '../services/auth_service.dart';
 import '../services/cache/room_cache_mixin.dart';
 import 'dart:async';
 import 'dart:ui';
@@ -35,6 +36,7 @@ import '../widgets/chat_image_picker_sheet.dart';
 import '../widgets/custom_widgets.dart';
 import '../widgets/event_proposal_details.dart';
 import '../widgets/intervention_widgets.dart';
+import '../widgets/profile_aware_avatar.dart';
 import '../widgets/report_user_sheet.dart';
 import '../widgets/relationship_date_coordination_card.dart';
 import 'ayue_calendar_page.dart';
@@ -141,6 +143,10 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   late final ChatService _chatService = widget.chatService ?? ChatService();
   late final MatchmakingApiService _matchmakingService =
       widget.matchmakingService ?? MatchmakingApiService();
+  late final AuthService? _profileAuthService =
+      widget.chatService == null && widget.matchmakingService == null
+      ? AuthService()
+      : null;
   late final PairHistoryController _history = PairHistoryController(
     service: _chatService,
     owner: widget.currentUserId,
@@ -861,10 +867,80 @@ class _ChatRoomPageState extends State<ChatRoomPage>
           ),
   );
 
-  Future<void> _sendMessage() async {
-    if (!roomActionsEnabled || _senderCooldown.isCooling) return;
+  String _normalizeVoiceContact(String value) =>
+      value.toLowerCase().replaceAll(RegExp(r'[\s，,。.!！?？、「」『』]'), '');
+
+  Future<AppVoiceActionResult> _executeVoiceAction(
+    AppVoiceAction action,
+    AppVoiceTarget? target,
+  ) async {
+    if (action.intent != 'chat.request_send') {
+      return const AppVoiceActionResult.failure(
+        '目前聊天室不支援這個語音操作。',
+        errorCode: 'unsupported',
+      );
+    }
+    if (target != null && target.localId != widget.otherUserId) {
+      return const AppVoiceActionResult.failure(
+        '聊天對象已變更，訊息沒有送出。',
+        errorCode: 'stale_target',
+      );
+    }
+    final spokenName = action.arguments['contact_name']?.toString() ?? '';
+    final spokenTarget = _normalizeVoiceContact(spokenName);
+    final currentTarget = _normalizeVoiceContact(widget.otherUserName);
+    if (spokenTarget.isNotEmpty &&
+        spokenTarget != currentTarget &&
+        !spokenTarget.contains(currentTarget) &&
+        !currentTarget.contains(spokenTarget)) {
+      return AppVoiceActionResult.failure(
+        '目前是與 ${widget.otherUserName} 的聊天室，訊息沒有送出。',
+        errorCode: 'stale_target',
+      );
+    }
+    final content = action.arguments['message']?.toString().trim() ?? '';
+    if (content.isEmpty) {
+      return const AppVoiceActionResult.failure('要傳送的訊息是空的。');
+    }
+
+    final interaction = AppVoiceInteractionController.instance;
+    if (interaction.animationsEnabled) {
+      await interaction.waitForAnchor('voice.chat.composer');
+      final typed = await interaction.typeRegisteredText(
+        const <String>['voice.chat.composer'],
+        content,
+        tapFirst: true,
+      );
+      if (!typed) {
+        _messageController.value = TextEditingValue(
+          text: content,
+          selection: TextSelection.collapsed(offset: content.length),
+        );
+      }
+    } else {
+      _messageController.value = TextEditingValue(
+        text: content,
+        selection: TextSelection.collapsed(offset: content.length),
+      );
+    }
+    await interaction.animateTap(anchorIds: const <String>['voice.chat.send']);
+    if (!mounted) {
+      return const AppVoiceActionResult.failure('聊天室已關閉，訊息沒有送出。');
+    }
+    final sent = await _sendMessage();
+    interaction.clearRegisteredText(const <String>['voice.chat.composer']);
+    return sent
+        ? AppVoiceActionResult.success('訊息已傳送給${widget.otherUserName}。')
+        : const AppVoiceActionResult.failure(
+            '訊息因安全檢查或網路問題沒有送出。',
+            errorCode: 'send_failed',
+          );
+  }
+
+  Future<bool> _sendMessage() async {
+    if (!roomActionsEnabled || _senderCooldown.isCooling) return false;
     final text = _messageController.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty) return false;
     _messageController.clear();
 
     final localMsg = ChatMessage.local(
@@ -878,11 +954,13 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       _messages.insert(0, localMsg);
       _userScrolledAway = false;
     });
-    _scrollController.animateTo(
-      0.0,
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.easeOut,
-    );
+    if (_scrollController.hasClients) {
+      _scrollController.animateTo(
+        0.0,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOut,
+      );
+    }
 
     try {
       final result = await _chatService.sendMessage(
@@ -892,7 +970,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         clientMessageId: localMsg.id,
       );
 
-      if (!mounted) return;
+      if (!mounted) return !result.isFailed;
       final receipt = result.senderReceipt;
       final senderDirective = receipt?.senderDirective;
 
@@ -918,13 +996,13 @@ class _ChatRoomPageState extends State<ChatRoomPage>
             senderDirective,
             result.triggeredByMsgId,
           );
-          return;
+          return false;
         }
         _showInlineNotice(
           result.riskLevel == 'unavailable' ? '安全檢查暫時無法完成，訊息未送出' : '訊息因安全考量未送出',
           isError: true,
         );
-        return;
+        return false;
       }
 
       final idx = _messages.indexWhere((m) => m.id == localMsg.id);
@@ -940,9 +1018,10 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       if (senderDirective != null && !senderDirective.suppressed) {
         await _presentSenderDirective(senderDirective, result.triggeredByMsgId);
       }
+      return true;
     } catch (e) {
       debugPrint('Failed to send: $e');
-      if (!mounted) return;
+      if (!mounted) return false;
       final idx = _messages.indexWhere((m) => m.id == localMsg.id);
       if (idx >= 0) {
         setState(() {
@@ -953,6 +1032,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         });
       }
       _handleSendException(e, localMsg.id, contentLabel: '訊息');
+      return false;
     }
   }
 
@@ -1242,6 +1322,8 @@ class _ChatRoomPageState extends State<ChatRoomPage>
           ],
         ),
       ],
+      screenContent: _voiceScreenContent(),
+      onVoiceAction: _executeVoiceAction,
       child: Scaffold(
         backgroundColor: isDrift
             ? Colors.transparent
@@ -1464,42 +1546,45 @@ class _ChatRoomPageState extends State<ChatRoomPage>
           ),
         ),
         const SizedBox(width: 8),
-        Tooltip(
-          message: '阿月悄悄話',
-          child: InkWell(
-            customBorder: const CircleBorder(),
-            onTap: _openMediatorPrivateChat,
-            child: SizedBox(
-              width: isDrift ? 36 : 40,
-              height: isDrift ? 36 : 40,
-              child: Stack(
-                clipBehavior: Clip.none,
-                alignment: Alignment.center,
-                children: [
-                  Image.asset(
-                    'assets/images/講悄悄話.webp',
-                    width: isDrift ? 32 : 36,
-                    height: isDrift ? 32 : 36,
-                    fit: BoxFit.contain,
-                  ),
-                  if (_hasMediatorUnread)
-                    Positioned(
-                      top: 0,
-                      right: 0,
-                      child: Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: const Color(0xFFE53935),
-                          border: Border.all(
-                            color: DreamyColors.surface(context),
-                            width: 1.5,
+        AppVoiceInteractionAnchor(
+          anchorIds: const <String>['voice.chat.private_ayue'],
+          child: Tooltip(
+            message: '阿月悄悄話',
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: _openMediatorPrivateChat,
+              child: SizedBox(
+                width: isDrift ? 36 : 40,
+                height: isDrift ? 36 : 40,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  alignment: Alignment.center,
+                  children: [
+                    Image.asset(
+                      'assets/images/講悄悄話.webp',
+                      width: isDrift ? 32 : 36,
+                      height: isDrift ? 32 : 36,
+                      fit: BoxFit.contain,
+                    ),
+                    if (_hasMediatorUnread)
+                      Positioned(
+                        top: 0,
+                        right: 0,
+                        child: Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: const Color(0xFFE53935),
+                            border: Border.all(
+                              color: DreamyColors.surface(context),
+                              width: 1.5,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -1758,6 +1843,36 @@ class _ChatRoomPageState extends State<ChatRoomPage>
 
   String _formatMessageDate(DateTime dt) => '${dt.year}年${dt.month}月${dt.day}日';
 
+  Map<String, dynamic> _voiceScreenContent() {
+    final readable = _messages
+        .where((message) => !message.isPending && !message.isFailed)
+        .toList(growable: false);
+    final visible = readable.length <= 20
+        ? readable
+        : readable.sublist(readable.length - 20);
+    return <String, dynamic>{
+      'kind': 'chat_messages',
+      'content_permission': 'chat_content',
+      'title': widget.otherUserName,
+      'item_count': readable.length,
+      'truncated': readable.length > visible.length,
+      'items': [
+        for (final message in visible)
+          <String, dynamic>{
+            'role': message.senderId == widget.currentUserId
+                ? 'user'
+                : 'contact',
+            'text': message.content.trim().isNotEmpty
+                ? message.content
+                : message.media == null
+                ? ''
+                : '[圖片訊息]',
+            'timestamp': message.timestamp.toIso8601String(),
+          },
+      ],
+    };
+  }
+
   bool _sameMessages(List<ChatMessage> left, List<ChatMessage> right) {
     if (left.length != right.length) return false;
     for (var i = 0; i < left.length; i++) {
@@ -1780,16 +1895,14 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   }
 
   Widget _buildAvatar(double size) {
-    if (widget.otherUserPhotoId == null || widget.otherUserPhotoId!.isEmpty) {
-      return GlowAvatar(
-        size: size,
-        fallbackIcon: Icons.person,
-        useOtterMascot: true,
-      );
-    }
-    return GlowAvatar(
+    return ProfileAwareAvatar(
+      userId: widget.otherUserId,
+      fallbackPhotoId: widget.otherUserPhotoId,
+      profileLoader: _profileAuthService == null
+          ? null
+          : (userId) => _profileAuthService.getUserProfile(userId),
       size: size,
-      image: AppImageProvider(widget.otherUserPhotoId!),
+      fallbackIcon: Icons.person,
       useOtterMascot: true,
     );
   }
@@ -2036,48 +2149,59 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                             ),
                             const SizedBox(width: 8),
                             Expanded(
-                              child: ChatComposerInput(
-                                controller: _messageController,
-                                focusNode: _messageFocusNode,
-                                enabled: roomActionsEnabled && !controlsLocked,
-                                onTap: () {
-                                  if (_showImagePicker) {
-                                    setState(() {
-                                      _showImagePicker = false;
-                                    });
-                                  }
-                                },
-                                onSubmitted: (_) => _sendMessage(),
-                                hint: cooling ? '冷卻中…' : '傳一點真實的你...',
-                                fontSize: AppFontSize.medium,
-                                contentPadding:
-                                    ChatComposerInput.adaptivePadding(
-                                      context,
-                                      isDrift: isDrift,
-                                    ),
-                                borderWidth: 2,
-                                borderColor: DreamyColors.border(context)
-                                    .withValues(
-                                      alpha: DreamyColors.isLight(context)
-                                          ? 0.9
-                                          : 1.0,
-                                    ),
+                              child: AppVoiceTargetAnchor(
+                                targetKey: widget.otherUserId,
+                                additionalAnchorIds: const <String>[
+                                  'voice.chat.composer',
+                                ],
+                                textController: _messageController,
+                                child: ChatComposerInput(
+                                  controller: _messageController,
+                                  focusNode: _messageFocusNode,
+                                  enabled:
+                                      roomActionsEnabled && !controlsLocked,
+                                  onTap: () {
+                                    if (_showImagePicker) {
+                                      setState(() {
+                                        _showImagePicker = false;
+                                      });
+                                    }
+                                  },
+                                  onSubmitted: (_) => _sendMessage(),
+                                  hint: cooling ? '冷卻中…' : '傳一點真實的你...',
+                                  fontSize: AppFontSize.medium,
+                                  contentPadding:
+                                      ChatComposerInput.adaptivePadding(
+                                        context,
+                                        isDrift: isDrift,
+                                      ),
+                                  borderWidth: 2,
+                                  borderColor: DreamyColors.border(context)
+                                      .withValues(
+                                        alpha: DreamyColors.isLight(context)
+                                            ? 0.9
+                                            : 1.0,
+                                      ),
+                                ),
                               ),
                             ),
                             const SizedBox(width: 8),
-                            GlowButton(
-                              onPressed: !roomActionsEnabled || controlsLocked
-                                  ? null
-                                  : _sendMessage,
-                              height: isDrift ? 38 : 48,
-                              radius: isDrift ? 18 : 24,
-                              padding: EdgeInsets.symmetric(
-                                horizontal: isDrift ? 10 : 14,
-                              ),
-                              child: Icon(
-                                Icons.send_rounded,
-                                size: isDrift ? 18 : 24,
-                                color: DreamyColors.brandForeground(context),
+                            AppVoiceInteractionAnchor(
+                              anchorIds: const <String>['voice.chat.send'],
+                              child: GlowButton(
+                                onPressed: !roomActionsEnabled || controlsLocked
+                                    ? null
+                                    : _sendMessage,
+                                height: isDrift ? 38 : 48,
+                                radius: isDrift ? 18 : 24,
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: isDrift ? 10 : 14,
+                                ),
+                                child: Icon(
+                                  Icons.send_rounded,
+                                  size: isDrift ? 18 : 24,
+                                  color: DreamyColors.brandForeground(context),
+                                ),
                               ),
                             ),
                           ],

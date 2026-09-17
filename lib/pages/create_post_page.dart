@@ -13,12 +13,15 @@ import '../services/appwrite_config.dart';
 import '../services/image_optimization_service.dart';
 import '../services/post_service.dart';
 import '../services/app_voice/app_voice_draft_store.dart';
+import '../services/app_voice/app_voice_interaction.dart';
 import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_scope.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 
 typedef RecentPostPhotoPicker = Future<List<XFile>> Function(int count);
+typedef PositionedPostPhotoPicker =
+    Future<List<XFile>> Function(List<int> positions);
 
 class CreatePostPage extends StatefulWidget {
   final String userId;
@@ -27,8 +30,11 @@ class CreatePostPage extends StatefulWidget {
   final PostModel? editingPost;
   final PostService? postService;
   final String? initialCaption;
+  final bool skipDraftRestore;
   final RecentPostPhotoPicker? recentPhotoPicker;
+  final PositionedPostPhotoPicker? positionedPhotoPicker;
   final int? initialRecentPhotoCount;
+  final List<int>? initialRecentPhotoPositions;
   final ValueChanged<AppVoiceActionResult>? onInitialRecentPhotoResult;
 
   const CreatePostPage({
@@ -39,8 +45,11 @@ class CreatePostPage extends StatefulWidget {
     this.editingPost,
     this.postService,
     this.initialCaption,
+    this.skipDraftRestore = false,
     this.recentPhotoPicker,
+    this.positionedPhotoPicker,
     this.initialRecentPhotoCount,
+    this.initialRecentPhotoPositions,
     this.onInitialRecentPhotoResult,
   });
 
@@ -90,7 +99,9 @@ class _CreatePostPageState extends State<CreatePostPage>
     }
     _captionController.addListener(_onDraftChanged);
     AppVoiceScopeRegistry.instance.register(this);
-    if (!_isEditing && widget.initialCaption?.trim().isNotEmpty != true) {
+    if (!_isEditing &&
+        !widget.skipDraftRestore &&
+        widget.initialCaption?.trim().isNotEmpty != true) {
       unawaited(_restoreDraft().whenComplete(_selectInitialRecentPhotos));
     } else if (!_isEditing) {
       _scheduleDraftSave();
@@ -164,12 +175,29 @@ class _CreatePostPageState extends State<CreatePostPage>
       return const AppVoiceActionResult.failure('貼文草稿剛剛有變更，請重新提出操作。');
     }
     if (action.intent == 'post.select_recent_photos') {
+      final rawPositions = action.arguments['positions'];
+      final positions = rawPositions is List
+          ? rawPositions
+                .whereType<int>()
+                .where((position) => position >= 1 && position <= 20)
+                .toSet()
+                .take(_maxImages)
+                .toList(growable: false)
+          : const <int>[];
+      if (rawPositions is List && positions.length != rawPositions.length) {
+        return const AppVoiceActionResult.failure('照片序號無效，請說第一到第二十張。');
+      }
       final requested = action.arguments['count'];
       final parsedCount = requested is int
           ? requested
           : int.tryParse(requested?.toString() ?? '');
-      final count = (parsedCount ?? 3).clamp(1, _maxImages).toInt();
-      return _selectRecentPhotos(count);
+      final count = (positions.isNotEmpty ? positions.length : parsedCount ?? 3)
+          .clamp(1, _maxImages)
+          .toInt();
+      return _selectRecentPhotos(
+        count,
+        positions: positions.isEmpty ? null : positions,
+      );
     }
     if (action.intent == 'post.request_publish') {
       if (_media.isEmpty) {
@@ -192,16 +220,25 @@ class _CreatePostPageState extends State<CreatePostPage>
       if (caption.isEmpty) {
         return const AppVoiceActionResult.failure('貼文內容是空的。');
       }
+      final nextCaption = action.intent == 'post.append_caption'
+          ? '${_captionController.text.trim()}\n\n$caption'.trim()
+          : caption;
       _applyingVoiceDraft = true;
-      setState(() {
-        _captionController.text = action.intent == 'post.append_caption'
-            ? '${_captionController.text.trim()}\n\n$caption'.trim()
-            : caption;
-        _captionController.selection = TextSelection.collapsed(
-          offset: _captionController.text.length,
-        );
-        _voiceRevision++;
-      });
+      final interaction = AppVoiceInteractionController.instance;
+      if (interaction.animationsEnabled) {
+        await interaction.waitForAnchor('voice.post.caption');
+      }
+      await interaction.typeText(
+        _captionController,
+        nextCaption,
+        anchorIds: const <String>['voice.post.caption'],
+        tapFirst: true,
+      );
+      if (!mounted) {
+        _applyingVoiceDraft = false;
+        return const AppVoiceActionResult.failure('貼文頁已關閉，草稿沒有繼續修改。');
+      }
+      setState(() => _voiceRevision++);
       _applyingVoiceDraft = false;
       AppVoiceScopeRegistry.instance.changed(this);
       _scheduleDraftSave();
@@ -212,12 +249,26 @@ class _CreatePostPageState extends State<CreatePostPage>
 
   Future<void> _selectInitialRecentPhotos() async {
     final count = widget.initialRecentPhotoCount;
+    final positions = widget.initialRecentPhotoPositions;
     final callback = widget.onInitialRecentPhotoResult;
-    if (!mounted || count == null || callback == null) return;
-    callback(await _selectRecentPhotos(count.clamp(1, _maxImages).toInt()));
+    if (!mounted || (count == null && positions == null) || callback == null) {
+      return;
+    }
+    callback(
+      await _selectRecentPhotos(
+        (positions?.length ?? count ?? 1).clamp(1, _maxImages).toInt(),
+        positions: positions,
+      ),
+    );
   }
 
-  Future<AppVoiceActionResult> _selectRecentPhotos(int count) async {
+  Future<AppVoiceActionResult> _selectRecentPhotos(
+    int count, {
+    List<int>? positions,
+  }) async {
+    await AppVoiceInteractionController.instance.animateTap(
+      anchorIds: const <String>['voice.post.photos'],
+    );
     if (kIsWeb) {
       return const AppVoiceActionResult.failure('Web 版不能自動讀取最近照片，請手動選擇。');
     }
@@ -228,7 +279,18 @@ class _CreatePostPageState extends State<CreatePostPage>
     try {
       final before = _media.length;
       final requestedCount = count.clamp(1, remaining).toInt();
-      final files = widget.recentPhotoPicker == null
+      final requestedPositions = positions
+          ?.where((position) => position >= 1 && position <= 20)
+          .toSet()
+          .take(requestedCount)
+          .toList(growable: false);
+      final files = requestedPositions != null && requestedPositions.isNotEmpty
+          ? widget.positionedPhotoPicker == null
+                ? await ChatImagePickerSheet.pickRecent(
+                    positions: requestedPositions,
+                  )
+                : await widget.positionedPhotoPicker!(requestedPositions)
+          : widget.recentPhotoPicker == null
           ? await ChatImagePickerSheet.pickRecent(count: requestedCount)
           : await widget.recentPhotoPicker!(requestedCount);
       if (files.isEmpty) {
@@ -239,13 +301,17 @@ class _CreatePostPageState extends State<CreatePostPage>
       if (added <= 0) {
         return const AppVoiceActionResult.failure('最近的照片已經在這篇草稿裡。');
       }
-      return AppVoiceActionResult.success(
-        '已從相簿選取最近的 $added 張照片。若要發布，仍需說「確認發布」。',
-      );
+      final selection = requestedPositions == null || requestedPositions.isEmpty
+          ? '最近的 $added 張照片'
+          : '第 ${requestedPositions.join('、')} 張照片';
+      return AppVoiceActionResult.success('已從相簿選取$selection。若要發布，仍需說「確認發布」。');
     } catch (error) {
       final value = error.toString();
       if (value.contains('photo_permission_denied')) {
         return const AppVoiceActionResult.failure('需要先在系統視窗允許相簿照片權限。');
+      }
+      if (value.contains('photo_position_unavailable')) {
+        return const AppVoiceActionResult.failure('相簿中沒有這個序號的照片。');
       }
       return const AppVoiceActionResult.failure('目前無法讀取最近照片，請稍後再試。');
     }
@@ -787,14 +853,23 @@ class _CreatePostPageState extends State<CreatePostPage>
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SystemInputField(
-              controller: _captionController,
-              maxLength: 2000,
-              maxLines: 5,
-              minLines: 3,
-              hint: '寫下這一刻的想法，或是這些照片背後的故事...',
-              fontSize: AppFontSize.medium,
-              counterText: '',
+            AppVoiceInteractionAnchor(
+              anchorIds: const <String>[
+                'voice.post.caption',
+                'voice.intent.post.open_draft',
+                'voice.intent.post.replace_caption',
+                'voice.intent.post.append_caption',
+              ],
+              textController: _captionController,
+              child: SystemInputField(
+                controller: _captionController,
+                maxLength: 2000,
+                maxLines: 5,
+                minLines: 3,
+                hint: '寫下這一刻的想法，或是這些照片背後的故事...',
+                fontSize: AppFontSize.medium,
+                counterText: '',
+              ),
             ),
             const SizedBox(height: 6),
             Align(
@@ -873,12 +948,18 @@ class _CreatePostPageState extends State<CreatePostPage>
             ),
           ),
           const SizedBox(height: 16),
-          GlowButton(
-            onPressed: _pickFromWeb,
-            height: 48,
-            radius: 16,
-            icon: Icons.photo_library_outlined,
-            child: const Text('選擇照片'),
+          AppVoiceInteractionAnchor(
+            anchorIds: const <String>[
+              'voice.post.photos',
+              'voice.intent.post.select_recent_photos',
+            ],
+            child: GlowButton(
+              onPressed: _pickFromWeb,
+              height: 48,
+              radius: 16,
+              icon: Icons.photo_library_outlined,
+              child: const Text('選擇照片'),
+            ),
           ),
         ],
       ),
@@ -1074,36 +1155,39 @@ class _CreatePostPageState extends State<CreatePostPage>
   }
 
   Widget _buildAddMoreTile(BuildContext context) {
-    return InkWell(
-      onTap: _pickFromWeb,
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        decoration: BoxDecoration(
-          color: DreamyColors.surface2(context).withValues(alpha: 0.82),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: DreamyColors.brand(context).withValues(alpha: 0.4),
-            width: 1.5,
+    return AppVoiceInteractionAnchor(
+      anchorIds: const <String>['voice.post.photos'],
+      child: InkWell(
+        onTap: _pickFromWeb,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          decoration: BoxDecoration(
+            color: DreamyColors.surface2(context).withValues(alpha: 0.82),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: DreamyColors.brand(context).withValues(alpha: 0.4),
+              width: 1.5,
+            ),
           ),
-        ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              Icons.add_rounded,
-              size: 28,
-              color: DreamyColors.brand(context),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '新增相片',
-              style: TextStyle(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                Icons.add_rounded,
+                size: 28,
                 color: DreamyColors.brand(context),
-                fontSize: AppFontSize.small,
-                fontWeight: FontWeight.w600,
               ),
-            ),
-          ],
+              const SizedBox(height: 4),
+              Text(
+                '新增相片',
+                style: TextStyle(
+                  color: DreamyColors.brand(context),
+                  fontSize: AppFontSize.small,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

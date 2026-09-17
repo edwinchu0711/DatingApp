@@ -38,6 +38,39 @@ void main() {
   });
 
   test(
+    'final response decodes interaction layout and server display facts',
+    () {
+      final response = AyueV3FinalResponse.fromJson({
+        'reply': '你確認一下。',
+        'messages': ['你確認一下。'],
+        'interaction_blocks_v1': [
+          {'type': 'text', 'message_index': 0},
+          {'type': 'confirmation', 'slot': 'primary_write_confirmation'},
+        ],
+        'choice_prompt': {
+          'id': 'choice-calendar',
+          'state': 'pending',
+          'expires_at': 4102444800,
+          'display': {
+            'title': '確認行事曆變更',
+            'summary': '9/19 19:00–20:00 晚餐',
+            'consequence': '確認後才會寫入行事曆',
+          },
+        },
+      });
+
+      expect(response.interactionBlocksV1, hasLength(2));
+      expect(response.choicePrompt?.display?['title'], '確認行事曆變更');
+      expect(
+        AyueChatChoice.tryParse(
+          response.choicePrompt?.toJson(),
+        )?.display?['summary'],
+        contains('晚餐'),
+      );
+    },
+  );
+
+  test(
     'public button action sends typed fields without conversation text',
     () async {
       late http.Request captured;

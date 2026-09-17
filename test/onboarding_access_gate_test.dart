@@ -156,10 +156,15 @@ void main() {
       find.byType(AppLoadingIndicator),
     );
     expect(indicator.showQuotes, isFalse);
+    expect(indicator.size, 148);
     final animation = tester.widget<SpeedAnimatedImage>(
       find.byType(SpeedAnimatedImage),
     );
     expect(animation.assetPath, 'assets/animation/Loading.webp');
+    expect(
+      tester.getSize(find.byType(SpeedAnimatedImage)),
+      const Size(148, 148),
+    );
     expect(find.text('正在確認阿月對你的了解進度'), findsNothing);
 
     response.complete(_jsonResponse({'is_complete': true}));

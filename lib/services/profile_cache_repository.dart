@@ -5,6 +5,7 @@ import 'package:appwrite/models.dart' as models;
 
 import 'app_session.dart';
 import 'cache/app_cache.dart';
+import 'image_cache_repository.dart';
 
 class ProfileUpdate {
   final String owner;
@@ -102,11 +103,23 @@ class ProfileCacheRepository {
     final key = (owner, userId);
     // A completed local edit takes precedence over any older background read.
     _keyRevisions[key] = (_keyRevisions[key] ?? 0) + 1;
+    final previousPhotoId = _photoId(_memory[key]);
+    final nextPhotoId = _photoId(document);
     _memory[key] = document;
     _fetched[key] = now();
+    if (previousPhotoId != null && previousPhotoId != nextPhotoId) {
+      ImageCacheRepository.instance.evictMemory(
+        ImageCacheRepository.instance.resource(previousPhotoId),
+      );
+    }
     _updates.add(
       ProfileUpdate(owner, AppSession.instance.epoch, userId, document),
     );
+  }
+
+  String? _photoId(models.Document? document) {
+    final value = document?.data['photo_id']?.toString().trim() ?? '';
+    return value.isEmpty ? null : value;
   }
 
   Future<models.Document> load(

@@ -19,6 +19,27 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const actions = ['calendar.update', 'calendar.cancel', 'ui.target.select'];
 
+class _CurrentTargetScope implements AppVoiceTargetScope {
+  _CurrentTargetScope(this.name, {required this.active});
+
+  final String name;
+  bool active;
+
+  @override
+  bool get isCurrent => active;
+
+  @override
+  AppVoicePageContext get voiceContext => AppVoicePageContext(scope: name);
+
+  @override
+  Future<AppVoiceActionResult> executeVoiceAction(
+    AppVoiceAction action,
+  ) async => const AppVoiceActionResult.success('ok');
+
+  @override
+  AppVoiceTarget? resolveTarget(String ref) => null;
+}
+
 class _NoProfileAuth implements AuthService {
   @override
   Future<models.Document> getUserProfile(
@@ -87,6 +108,22 @@ void main() {
   });
   tearDown(() {
     AppSession.instance.user = null;
+  });
+
+  test('scope registry skips inactive offstage tabs', () {
+    final visible = _CurrentTargetScope('visible', active: true);
+    final offstage = _CurrentTargetScope('offstage', active: false);
+    AppVoiceScopeRegistry.instance.register(visible);
+    AppVoiceScopeRegistry.instance.register(offstage);
+    addTearDown(() {
+      AppVoiceScopeRegistry.instance.unregister(offstage);
+      AppVoiceScopeRegistry.instance.unregister(visible);
+    });
+
+    expect(AppVoiceScopeRegistry.instance.context.scope, 'visible');
+    offstage.active = true;
+    AppVoiceScopeRegistry.instance.navigationChanged();
+    expect(AppVoiceScopeRegistry.instance.context.scope, 'offstage');
   });
 
   test('structured results retain success/message and expose typed errors', () {

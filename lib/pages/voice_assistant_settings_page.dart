@@ -302,6 +302,36 @@ class _VoiceAssistantSettingsPageState
                     ),
                   ],
                 ),
+                _section(
+                  context,
+                  title: '操作呈現',
+                  subtitle: '決定阿月操作 App 時，要顯示操作過程或維持原本的快速執行。',
+                  children: [
+                    _dropdown(
+                      key: const Key('voice_assistant_interaction_mode'),
+                      icon: Icons.touch_app_rounded,
+                      title: '操作模式',
+                      value: _preferences.interactionMode.name,
+                      labels: const <String, String>{
+                        'animated': '動畫操作',
+                        'direct': '直接操作',
+                      },
+                      onChanged: (value) => _preferences.setInteractionMode(
+                        AppVoiceInteractionMode.values.firstWhere(
+                          (mode) => mode.name == value,
+                          orElse: () => AppVoiceInteractionMode.animated,
+                        ),
+                      ),
+                    ),
+                    const ListTile(
+                      leading: Icon(Icons.info_outline_rounded),
+                      title: Text('動畫只顯示 App 內可控制的操作'),
+                      subtitle: Text(
+                        '相簿、權限設定與其他 Android 系統畫面會先顯示入口點擊，再交由系統開啟。',
+                      ),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -424,7 +454,7 @@ const Map<String, (String, String)> _permissionLabels = {
   'settings': ('App 設定', '調整定位、通知、主動關心與外觀'),
   'post_draft': ('貼文草稿', '開啟發文頁並填入文字，不自動發布'),
   'post_publish': ('發布貼文', '只在完整語音確認後呼叫原發布流程'),
-  'gallery': ('相簿最近照片', '只依時間選取最近 1–5 張，不進行影像內容辨識'),
+  'gallery': ('相簿最近照片', '可選最近 1–5 張，或指定最新排序第 1–20 張；不辨識照片內容'),
   'match_read': ('查看配對狀態', '查看搜尋進度、牽線卡與已接受對象'),
   'match_actions': ('操作配對', '開始、取消搜尋或回覆牽線前仍需完整確認'),
   'match_ayue': ('配對阿月', '在原本公開阿月對話繼續詢問配對功能'),
@@ -433,6 +463,7 @@ const Map<String, (String, String)> _permissionLabels = {
   'chat_list': ('聊天室清單', '查看本人聊天室、聯絡人與未讀數'),
   'chat_content': ('搜尋聊天內容', '搜尋本人可見的真人、公開阿月與悄悄話紀錄'),
   'chat_send': ('傳送聊天訊息', '只在完整口令確認後傳送已顯示的訊息草稿'),
+  'safety_actions': ('封鎖與解除封鎖', '只在確認後變更封鎖狀態，封鎖名單仍可直接查看'),
   'calendar_read': ('行事曆與約會邀請', '查看本人行程、待回覆約會邀請與共同安排'),
   'calendar_write': ('修改行程與共同約會', '填共同表單、接受邀請、確認本人安排；變更前仍需口頭確認'),
   'web_search': ('Web 公開搜尋', '透過公開阿月查詢最新資料並顯示來源'),
@@ -468,7 +499,7 @@ const Map<String, (IconData, String, List<String>)> _permissionGroups = {
   'chat': (
     Icons.forum_outlined,
     '聊天與傳送',
-    <String>['chat_list', 'chat_content', 'chat_send'],
+    <String>['chat_list', 'chat_content', 'chat_send', 'safety_actions'],
   ),
   'calendar_search': (
     Icons.travel_explore_rounded,

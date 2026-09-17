@@ -4,6 +4,7 @@ import '../widgets/adaptive_chat_title.dart';
 import '../widgets/chat_composer_input.dart';
 import '../services/app_session.dart';
 import '../services/app_voice/app_voice_conversation_updates.dart';
+import '../services/app_voice/app_voice_interaction.dart';
 import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_scope.dart';
 import '../services/app_voice/app_voice_visible_choice_registry.dart';
@@ -17,6 +18,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/ai_room_cache.dart';
+import '../services/agent_activity_feed.dart';
 import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/device_location_service.dart';
@@ -28,11 +30,14 @@ import '../services/streaming_text_pacer.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import '../widgets/chat_choice_controls.dart';
+import '../widgets/contact_selection_card.dart';
 import '../widgets/decline_reason_dialog.dart';
 import '../widgets/event_proposal_details.dart';
+import '../widgets/ayue_sources_surface.dart';
 import 'ayue_calendar_page.dart';
 import 'chat_room_page.dart';
 import 'match_hub_page.dart';
+import '../services/public_display_name.dart';
 
 String composeMentionedMessageText({
   required String text,
@@ -45,8 +50,10 @@ String composeMentionedMessageText({
       (item) => item?['id']?.toString() == id,
       orElse: () => null,
     );
-    final name = contact?['name']?.toString().trim() ?? '';
-    if (name.isNotEmpty) labels.add('@$name');
+    final name = usableContactName(contact?['name'], userId: id);
+    if (name != null && contact?['name_available'] != false) {
+      labels.add('@$name');
+    }
   }
   return labels.isEmpty ? text : '${labels.join(' ')} $text';
 }
@@ -76,6 +83,11 @@ class MatchChatPage extends StatefulWidget {
   /// it. When set, the page renders the same UI for that conversation room.
   final String? aiRoomId;
 
+  /// Voice-created rooms must never silently fall back to the legacy room.
+  /// Otherwise a failed room load looks successful while messages are sent to
+  /// the wrong conversation.
+  final bool requireExactRoom;
+
   /// Optional card reference used when a user asks about one Hub card.
   final String? focusedMatchId;
   final String? focusedMatchNamespace;
@@ -92,6 +104,7 @@ class MatchChatPage extends StatefulWidget {
   const MatchChatPage({
     super.key,
     this.aiRoomId,
+    this.requireExactRoom = false,
     this.focusedMatchId,
     this.focusedMatchNamespace,
     this.focusedMatchRevision,
@@ -111,7 +124,7 @@ class MatchChatPage extends StatefulWidget {
 
 class _MatchChatPageState extends State<MatchChatPage>
     with RoomCacheMixin<MatchChatPage>
-    implements AppVoicePageScope {
+    implements AppVoiceSessionRoomScope {
   late final AuthService _authService = widget.authService ?? AuthService();
   late final MatchmakingApiService _matchmakingService =
       widget.matchmakingService ?? MatchmakingApiService();
@@ -134,7 +147,7 @@ class _MatchChatPageState extends State<MatchChatPage>
   bool _notificationsEnabled = true;
   bool _isUpdatingNotifications = false;
   bool _showProgress = false;
-  String _progressText = '阿月正在理解你的需求…';
+  AgentActivityFeed _activityFeed = AgentActivityFeed.start();
   AyueMatchSearchState? _matchSearch;
   int _proposalHydrationGeneration = 0;
   bool _proactiveCheckInFlight = false;
@@ -154,7 +167,7 @@ class _MatchChatPageState extends State<MatchChatPage>
   String _recentContext = '';
   int _recentContextRevision = 0;
   int _contextPollGeneration = 0;
-  int? _streamingEntryIndex;
+  String _streamingVisibleText = '';
   late final StreamingTextPacer _streamingTextPacer;
   String? _processingChoiceId;
   Completer<(AyueV3FinalResponse?, String?)>? _voiceChoiceOutcome;
@@ -165,6 +178,8 @@ class _MatchChatPageState extends State<MatchChatPage>
   List<Map<String, dynamic>> _aiRooms = const [];
   bool _isRoomMenuOpen = false;
   bool _isOpeningRoomMenu = false;
+  int _aiRoomListEpoch = 0;
+  int _aiRoomListRequest = 0;
   final Set<String> _handledProposalRooms = {};
   final AiRoomCacheService _roomCache = AiRoomCacheService();
   Future<AyuePublicOnboardingResult?>? _publicAyueOnboardingEnsure;
@@ -177,11 +192,61 @@ class _MatchChatPageState extends State<MatchChatPage>
   bool _isLoadingHistory = false;
   double? _oldestMessageTimestamp;
 
+  Map<String, dynamic> _voiceScreenContent() {
+    final readable = _messages
+        .where((message) => message.text.trim().isNotEmpty)
+        .toList(growable: false);
+    final visible = readable.length <= 20
+        ? readable
+        : readable.sublist(readable.length - 20);
+    return <String, dynamic>{
+      'kind': 'public_ayue_messages',
+      'content_permission': 'public_ayue',
+      'title': _currentRoomTitle,
+      'item_count': readable.length,
+      'truncated': readable.length > visible.length,
+      'items': [
+        for (final message in visible)
+          <String, dynamic>{
+            'role': message.isMe ? 'user' : 'ayue',
+            'text': message.text,
+            if (message.timestamp > 0)
+              'timestamp': DateTime.fromMillisecondsSinceEpoch(
+                (message.timestamp * 1000).round(),
+                isUtc: true,
+              ).toIso8601String(),
+          },
+      ],
+    };
+  }
+
+  @override
+  String get voiceSessionRoomId => widget.aiRoomId?.trim() ?? '';
+
+  @override
+  bool get isDedicatedVoiceSessionRoom =>
+      widget.requireExactRoom && voiceSessionRoomId.isNotEmpty;
+
   @override
   AppVoicePageContext get voiceContext => AppVoicePageContext(
     scope: widget.aiRoomId?.trim().isNotEmpty == true
         ? 'ayue_public_named'
         : 'ayue_public',
+    screen: <String, dynamic>{
+      'surface_id': widget.aiRoomId?.trim().isNotEmpty == true
+          ? 'public_ayue_named'
+          : 'public_ayue',
+      'ready': !_isInitializing && !_isSending,
+      'items': const <Map<String, dynamic>>[],
+      'selected_ref': '',
+      'available_actions': const [
+        'match.query',
+        'match.ayue_query',
+        'ayue.public_query',
+        'personality.explore',
+      ],
+      'content': _voiceScreenContent(),
+    },
   );
 
   @override
@@ -290,6 +355,7 @@ class _MatchChatPageState extends State<MatchChatPage>
         ? null
         : _messages.first.timestamp;
     _isInitializing = false;
+    AppVoiceScopeRegistry.instance.changed(this);
   }
 
   @override
@@ -337,6 +403,13 @@ class _MatchChatPageState extends State<MatchChatPage>
           'public:${widget.aiRoomId}',
         );
         if (!mounted) return;
+        if (widget.requireExactRoom) {
+          const message = '這次語音專用聊天室無法載入，沒有切換到預設聊天室。';
+          setState(() => _isInitializing = false);
+          _showError(message);
+          widget.onInitialVoiceError?.call(message);
+          return;
+        }
         final fallbackPage =
             widget.initialVoiceMessage?.trim().isNotEmpty == true
             ? MatchChatPage(
@@ -367,8 +440,8 @@ class _MatchChatPageState extends State<MatchChatPage>
     if (prompt.isEmpty) return;
     _initialVoiceMessageSent = true;
     unawaited(
-      _sendMessage(
-        overrideText: prompt,
+      _typeAndSendVoicePrompt(
+        prompt,
         onReply: widget.onInitialVoiceReply,
         onError: widget.onInitialVoiceError,
         onResponse: widget.onInitialVoiceResponse,
@@ -376,11 +449,34 @@ class _MatchChatPageState extends State<MatchChatPage>
     );
   }
 
+  Future<void> _typeAndSendVoicePrompt(
+    String prompt, {
+    ValueChanged<String>? onReply,
+    ValueChanged<String>? onError,
+    ValueChanged<AyueV3FinalResponse>? onResponse,
+  }) async {
+    final interaction = AppVoiceInteractionController.instance;
+    if (interaction.animationsEnabled) {
+      await interaction.waitForAnchor('voice.ayue.public.composer');
+    }
+    await interaction.typeText(
+      _messageController,
+      prompt,
+      anchorIds: const <String>['voice.ayue.public.composer'],
+      tapFirst: true,
+    );
+    if (!mounted) return;
+    _messageController.clear();
+    await _sendMessage(
+      overrideText: prompt,
+      onReply: onReply,
+      onError: onError,
+      onResponse: onResponse,
+    );
+  }
+
   @override
   Future<AppVoiceActionResult> executeVoiceAction(AppVoiceAction action) async {
-    if (widget.aiRoomId?.trim().isNotEmpty == true) {
-      return const AppVoiceActionResult.failure('語音助理需要回到固定的阿月聊天室。');
-    }
     final prompt = switch (action.intent) {
       'personality.explore' => action.arguments['message']?.toString() ?? '',
       'match.ayue_query' ||
@@ -393,6 +489,11 @@ class _MatchChatPageState extends State<MatchChatPage>
       return const AppVoiceActionResult.failure('要詢問阿月的內容是空的。');
     }
     final choiceAction = _voiceChoiceAction(prompt);
+    if (widget.aiRoomId?.trim().isNotEmpty == true &&
+        !widget.requireExactRoom &&
+        choiceAction == null) {
+      return const AppVoiceActionResult.failure('語音助理需要回到本次語音專用的阿月聊天室。');
+    }
     final hubOnlyMessage = choiceAction == null
         ? null
         : _latestPendingHubOnlyChoiceMessage();
@@ -424,6 +525,9 @@ class _MatchChatPageState extends State<MatchChatPage>
     AyueV3FinalResponse? response;
     String? error;
     if (choiceAction != null) {
+      await AppVoiceInteractionController.instance.animateTap(
+        anchorIds: <String>['voice.choice.$choiceAction'],
+      );
       final completion = Completer<(AyueV3FinalResponse?, String?)>();
       _voiceChoiceOutcome = completion;
       final button = await AppVoiceVisibleChoiceRegistry.instance.activate(
@@ -442,8 +546,8 @@ class _MatchChatPageState extends State<MatchChatPage>
       response = outcome.$1;
       error = outcome.$2;
     } else {
-      await _sendMessage(
-        overrideText: prompt,
+      await _typeAndSendVoicePrompt(
+        prompt,
         onResponse: (value) => response = value,
         onError: (value) => error = value,
       );
@@ -492,6 +596,20 @@ class _MatchChatPageState extends State<MatchChatPage>
           !choice.isExpired) {
         return message;
       }
+    }
+    return null;
+  }
+
+  AyueChatChoice? _pendingChoiceForTypedAction(String text) {
+    final action = _voiceChoiceAction(text);
+    if (action == null) return null;
+    for (final message in _messages.reversed) {
+      if (message.isMe || message.isMediatorCard) continue;
+      final choice = AyueChatChoice.tryParse(message.metadata['choice_prompt']);
+      if (choice == null || choice.hubOnly || choice.state != 'pending') {
+        continue;
+      }
+      if (!choice.isExpired) return choice;
     }
     return null;
   }
@@ -667,6 +785,7 @@ class _MatchChatPageState extends State<MatchChatPage>
     );
     if (existingIndex < 0) {
       setState(() => _messages.add(incoming));
+      AppVoiceScopeRegistry.instance.changed(this);
       return true;
     }
     final existing = _messages[existingIndex];
@@ -690,6 +809,7 @@ class _MatchChatPageState extends State<MatchChatPage>
         updated.timestamp != existing.timestamp ||
         updated.metadata.toString() != existing.metadata.toString()) {
       setState(() => _messages[existingIndex] = updated);
+      AppVoiceScopeRegistry.instance.changed(this);
     }
     return true;
   }
@@ -820,6 +940,7 @@ class _MatchChatPageState extends State<MatchChatPage>
 
       _isInitializing = false;
     });
+    AppVoiceScopeRegistry.instance.changed(this);
     unawaited(_mergePublicAyueOnboarding(onboarding, userId));
     if (jumpAfterLoad) {
       _jumpToBottom();
@@ -921,6 +1042,7 @@ class _MatchChatPageState extends State<MatchChatPage>
       }
     });
     if (!changed) return;
+    AppVoiceScopeRegistry.instance.changed(this);
     if (jumpAfterMerge) {
       _jumpToBottom();
     } else {
@@ -991,6 +1113,7 @@ class _MatchChatPageState extends State<MatchChatPage>
           : int.tryParse(json['assessment_revision']?.toString() ?? '');
       _isInitializing = false;
     });
+    AppVoiceScopeRegistry.instance.changed(this);
     if (onboarding != null) {
       unawaited(_mergePublicAyueOnboarding(onboarding, userId));
     }
@@ -1009,14 +1132,150 @@ class _MatchChatPageState extends State<MatchChatPage>
   Future<void> _loadAiRooms() async {
     final userId = _userId;
     if (userId == null) return;
+    final epoch = _aiRoomListEpoch;
+    final request = ++_aiRoomListRequest;
     try {
       final rooms = await _ayueV3Service.listAiRooms(userId);
-      if (!mounted) return;
+      if (!mounted ||
+          epoch != _aiRoomListEpoch ||
+          request != _aiRoomListRequest) {
+        return;
+      }
       setState(() => _aiRooms = rooms);
       unawaited(_roomCache.save(userId, rooms));
     } catch (_) {
       // The room list is best-effort; never block the chat on it.
     }
+  }
+
+  String _structuredReplyFallback(AyueV3FinalResponse response) {
+    if (response.placeCards.isNotEmpty) {
+      return '我找到 ${response.placeCards.length} 個符合的地點，已經整理在下方。';
+    }
+    if (response.presentationBlocks.isNotEmpty) {
+      return '我已經把查詢結果整理在下方。';
+    }
+    if (response.sources.isNotEmpty) {
+      return '我查到相關資料了，參考來源已整理在下方。';
+    }
+    if (response.interactionBlocksV1.isNotEmpty ||
+        response.choicePrompt != null) {
+      return '我已經整理好需要你確認的選項。';
+    }
+    if (response.mediatorCard != null) {
+      return '我整理好一則牽線提案了。';
+    }
+    return '這次查詢已完成，但文字回覆沒有完整送達，請再問我一次。';
+  }
+
+  Future<({AyueV3FinalResponse response, String reply})?>
+  _recoverReplyAfterStreamFailure(String userId) async {
+    final knownIds = <String>{
+      for (final message in _messages)
+        if (!message.isMe && message.id.trim().isNotEmpty) message.id.trim(),
+    };
+    final knownSignatures = <String>{
+      for (final message in _messages)
+        if (!message.isMe)
+          '${message.timestamp}|${message.text.trim()}|${message.isMediatorCard}',
+    };
+    for (final delay in const <Duration>[
+      Duration.zero,
+      Duration(milliseconds: 400),
+      Duration(milliseconds: 1200),
+    ]) {
+      if (delay > Duration.zero) await Future<void>.delayed(delay);
+      if (!mounted) return null;
+      try {
+        late final List<_ChatEntry> incoming;
+        late final bool hasMore;
+        String assessmentState = _assessmentState;
+        String assessmentKind = _assessmentKind;
+        int? assessmentRevision = _assessmentRevision;
+        String? roomTitle;
+        final roomId = widget.aiRoomId?.trim() ?? '';
+        if (roomId.isNotEmpty) {
+          final json = await _ayueV3Service.getAiRoomMessages(
+            userId: userId,
+            aiRoomId: roomId,
+            limit: _initialMessagePageSize,
+          );
+          incoming = (json['messages'] as List? ?? const <dynamic>[])
+              .whereType<Map>()
+              .map(
+                (message) => _entryFromMessage(
+                  Map<String, dynamic>.from(message),
+                  userId,
+                ),
+              )
+              .toList(growable: false);
+          hasMore = json['has_more'] == true;
+          assessmentState = json['assessment_state']?.toString() ?? '';
+          assessmentKind = json['assessment_kind']?.toString() ?? '';
+          assessmentRevision = json['assessment_revision'] is int
+              ? json['assessment_revision'] as int
+              : int.tryParse(json['assessment_revision']?.toString() ?? '');
+          final room = json['ai_room'];
+          if (room is Map) roomTitle = room['title']?.toString().trim();
+        } else {
+          final state = await _ayueV3Service.getPublicConversationState(
+            userId,
+            limit: _initialMessagePageSize,
+          );
+          incoming = state.messages
+              .map((message) => _entryFromMessage(message, userId))
+              .toList(growable: false);
+          hasMore = state.hasMore;
+          assessmentState = state.assessmentState;
+          assessmentKind = state.assessmentKind;
+          assessmentRevision = state.assessmentRevision;
+        }
+        _ChatEntry? recovered;
+        for (final message in incoming.reversed) {
+          if (message.isMe || message.text.trim().isEmpty) continue;
+          final knownById =
+              message.id.trim().isNotEmpty &&
+              knownIds.contains(message.id.trim());
+          final signature =
+              '${message.timestamp}|${message.text.trim()}|${message.isMediatorCard}';
+          if (!knownById && !knownSignatures.contains(signature)) {
+            recovered = message;
+            break;
+          }
+        }
+        if (recovered == null) continue;
+        if (!mounted) return null;
+        setState(() {
+          markRoomSynced();
+          _replaceRecentHistory(incoming, hasMore: hasMore);
+          _hasMoreHistory = hasMore;
+          _oldestMessageTimestamp = _messages.isEmpty
+              ? null
+              : _messages.first.timestamp;
+          _assessmentState = assessmentState;
+          _assessmentKind = assessmentKind;
+          _assessmentRevision = assessmentRevision;
+          if (roomTitle?.isNotEmpty == true) _currentRoomTitle = roomTitle!;
+          _streamingVisibleText = '';
+        });
+        AppVoiceScopeRegistry.instance.changed(this);
+        _scrollToEnd();
+        final metadata = recovered.metadata;
+        final response = AyueV3FinalResponse.fromJson(<String, dynamic>{
+          'reply': recovered.text,
+          'presentation_blocks': metadata['presentation_blocks'],
+          'place_cards': metadata['place_cards'],
+          'sources': metadata['sources'],
+          'interaction_blocks_v1': metadata['interaction_blocks_v1'],
+          'choice_prompt': metadata['choice_prompt'],
+        });
+        return (response: response, reply: recovered.text);
+      } catch (_) {
+        // The original stream error remains authoritative if history recovery
+        // cannot prove that a new assistant message was durably saved.
+      }
+    }
+    return null;
   }
 
   Future<void> _sendMessage({
@@ -1035,15 +1294,27 @@ class _MatchChatPageState extends State<MatchChatPage>
     }
     final userId = _userId;
     final text = (overrideText ?? _messageController.text).trim();
+    var effectiveChoiceId = choiceId;
+    var effectiveChoiceAction = choiceAction;
+    if (effectiveChoiceId?.isNotEmpty != true &&
+        effectiveChoiceAction?.isNotEmpty != true &&
+        overrideText == null) {
+      final typedChoice = _pendingChoiceForTypedAction(text);
+      if (typedChoice != null) {
+        effectiveChoiceId = typedChoice.id;
+        effectiveChoiceAction = _voiceChoiceAction(text);
+      }
+    }
     final isChoiceAction =
-        choiceId?.isNotEmpty == true && choiceAction?.isNotEmpty == true;
+        effectiveChoiceId?.isNotEmpty == true &&
+        effectiveChoiceAction?.isNotEmpty == true;
     if (userId == null || (!isChoiceAction && text.isEmpty) || _isSending) {
       _completeVoiceChoice(null, '配對阿月正忙碌或問題是空的。');
       onError?.call('配對阿月正忙碌或問題是空的。');
       return;
     }
 
-    if (!isChoiceAction && overrideText == null) _messageController.clear();
+    if (overrideText == null) _messageController.clear();
     final mentionedOtherIds = _selectedMentionIds.take(3).toList();
     final displayText = composeMentionedMessageText(
       text: text,
@@ -1057,9 +1328,10 @@ class _MatchChatPageState extends State<MatchChatPage>
         _selectedMentionIds.clear();
       }
       _isSending = true;
-      _processingChoiceId = isChoiceAction ? choiceId : null;
+      _processingChoiceId = isChoiceAction ? effectiveChoiceId : null;
       _showProgress = false;
-      _progressText = '阿月正在理解你的需求…';
+      _activityFeed = AgentActivityFeed.start();
+      _streamingVisibleText = '';
     });
     _progressTimer?.cancel();
     _progressTimer = Timer(const Duration(milliseconds: 250), () {
@@ -1068,7 +1340,6 @@ class _MatchChatPageState extends State<MatchChatPage>
       _scrollToEnd();
     });
     _scrollToEnd();
-    _streamingEntryIndex = null;
     _streamingTextPacer.reset();
 
     try {
@@ -1081,12 +1352,12 @@ class _MatchChatPageState extends State<MatchChatPage>
       AyueV3FinalResponse? response;
       await for (final event in _ayueV3Service.streamPublicMessage(
         userId: userId,
-        message: text,
+        message: isChoiceAction ? '' : text,
         mentionedOtherIds: mentionedOtherIds,
         assessmentAction: assessmentAction,
         aiRoomId: widget.aiRoomId,
-        choiceId: choiceId,
-        choiceAction: choiceAction,
+        choiceId: effectiveChoiceId,
+        choiceAction: effectiveChoiceAction,
         focusedMatchId: widget.focusedMatchId,
         focusedMatchNamespace: widget.focusedMatchNamespace,
         focusedMatchRevision: widget.focusedMatchRevision,
@@ -1096,19 +1367,21 @@ class _MatchChatPageState extends State<MatchChatPage>
       )) {
         if (!mounted) return;
         if (event.type == 'run_started') {
-          _updateProgress('阿月正在理解你的需求…');
+          _updateProgress(AgentActivityFeed.openingText);
         } else if (event.type == 'stage') {
           _updateProgress(
             event.text?.trim().isNotEmpty == true
                 ? event.text!.trim()
-                : '阿月正在處理…',
+                : '我先抓一下重點，免得聊歪～',
           );
         } else if (event.type == 'tool_started') {
           _updateProgress(
             event.text?.trim().isNotEmpty == true
                 ? event.text!.trim()
-                : '我確認一下…',
+                : '我去找找線索，馬上回來～',
           );
+        } else if (event.type == 'tool_finished') {
+          _finishProgressTool(succeeded: event.outcome == 'ok');
         } else if (event.type == 'token') {
           _appendStreamingToken(event.text ?? '');
         } else if (event.type == 'final') {
@@ -1149,25 +1422,34 @@ class _MatchChatPageState extends State<MatchChatPage>
         'match_state_changed': response.matchStateChanged,
         'match_readiness_state': response.matchReadinessState,
         'match_readiness_score': response.matchReadinessScore,
+        'interaction_blocks_v1': response.interactionBlocksV1,
+        if (response.messages.length > 1)
+          'presentation_messages': response.messages,
         if (response.choicePrompt != null)
           'choice_prompt': response.choicePrompt!.toJson(),
       };
-      final replies = response.messages.isNotEmpty
+      final rawReplies = response.messages.isNotEmpty
           ? response.messages
           : <String>[response.reply];
-      final streamingIndex = _streamingEntryIndex;
-      final canCompleteInPlace =
-          streamingIndex != null &&
-          streamingIndex < _messages.length &&
-          !_messages[streamingIndex].isMe;
-      // Ordinary streamed prose has one visible bubble already. Keep every
-      // canonical paragraph there instead of splitting/replaying it at EOF.
-      // Structured presentations retain their server-selected bubble layout.
-      final completedReplies =
-          canCompleteInPlace &&
-              response.presentationBlocks.isEmpty &&
-              response.placeCards.isEmpty &&
-              response.mediatorCard == null
+      final nonEmptyReplies = rawReplies
+          .map((reply) => reply.trim())
+          .where((reply) => reply.isNotEmpty)
+          .toList(growable: false);
+      final replies = nonEmptyReplies.isNotEmpty
+          ? nonEmptyReplies
+          : <String>[_structuredReplyFallback(response)];
+      final streamedReplyWasVisible = _streamingVisibleText.isNotEmpty;
+      final completedReplies = response.interactionBlocksV1.isNotEmpty
+          ? <String>[
+              replies
+                  .map((text) => text.trim())
+                  .where((text) => text.isNotEmpty)
+                  .join('\n\n'),
+            ]
+          : streamedReplyWasVisible &&
+                response.presentationBlocks.isEmpty &&
+                response.placeCards.isEmpty &&
+                response.mediatorCard == null
           ? <String>[
               replies
                   .map((text) => text.trim())
@@ -1175,46 +1457,26 @@ class _MatchChatPageState extends State<MatchChatPage>
                   .join('\n\n'),
             ]
           : replies;
-      final voiceReply = replies
-          .map((item) => item.trim())
-          .where((item) => item.isNotEmpty)
-          .join('\n\n');
+      final voiceReply = replies.join('\n\n');
       setState(() {
-        var firstReplyHandled = false;
         for (var index = 0; index < completedReplies.length; index++) {
           final reply = completedReplies[index].trim();
-          if (reply.isEmpty && !canCompleteInPlace) continue;
+          if (reply.isEmpty) continue;
           final metadata = index == completedReplies.length - 1
               ? presentationMetadata
               : const <String, dynamic>{};
-          if (!firstReplyHandled && canCompleteInPlace) {
-            final previous = _messages[streamingIndex];
-            _messages[streamingIndex] = _ChatEntry(
-              id: previous.id,
-              presentationIdentity: previous.presentationIdentity,
+          _messages.add(
+            _ChatEntry(
               text: _softenAiCopy(reply),
               isMe: false,
               metadata: metadata,
-              timestamp: previous.timestamp,
-            );
-            firstReplyHandled = true;
-          } else {
-            _messages.add(
-              _ChatEntry(
-                text: _softenAiCopy(reply),
-                isMe: false,
-                metadata: metadata,
-              ),
-            );
-          }
+            ),
+          );
         }
+        _streamingVisibleText = '';
       });
-      if (voiceReply.isNotEmpty) {
-        onReply?.call(voiceReply);
-      } else {
-        onError?.call('配對阿月這次沒有文字回覆。');
-      }
-      _streamingEntryIndex = null;
+      AppVoiceScopeRegistry.instance.changed(this);
+      onReply?.call(voiceReply);
       _streamingTextPacer.reset();
       final mediatorCard = response.mediatorCard;
       if (mediatorCard != null) {
@@ -1231,38 +1493,52 @@ class _MatchChatPageState extends State<MatchChatPage>
             ),
           );
         });
+        AppVoiceScopeRegistry.instance.changed(this);
         _scrollToEnd();
       }
+      unawaited(_refreshChoiceStates());
     } catch (e) {
       await _streamingTextPacer.drain();
-      final streamingIndex = _streamingEntryIndex;
-      if (mounted &&
-          _streamingTextPacer.hasVisibleText &&
-          streamingIndex != null &&
-          streamingIndex < _messages.length) {
-        setState(() {
-          _messages[streamingIndex] = _ChatEntry(
-            id: _messages[streamingIndex].id,
-            presentationIdentity:
-                _messages[streamingIndex].presentationIdentity,
-            text: _softenAiCopy('${_streamingTextPacer.visibleText}\n\n（回覆中斷）'),
-            isMe: false,
-            timestamp: _messages[streamingIndex].timestamp,
-          );
-        });
+      final recovered = mounted
+          ? await _recoverReplyAfterStreamFailure(userId)
+          : null;
+      if (recovered != null) {
+        _applyFinalState(recovered.response);
+        final resolution = recovered.response.choiceResolution;
+        if (resolution != null) _applyChoiceProjection(resolution);
+        _completeVoiceChoice(recovered.response, null);
+        onResponse?.call(recovered.response);
+        onReply?.call(recovered.reply);
+        unawaited(_refreshChoiceStates());
+        return;
       }
-      if (mounted) _showError(e.toString());
+      if (mounted) {
+        final visible = _streamingTextPacer.visibleText.trim();
+        setState(() {
+          _messages.add(
+            _ChatEntry(
+              text: visible.isNotEmpty
+                  ? _softenAiCopy('$visible\n\n（回覆中斷）')
+                  : '這次查詢的連線中斷了。如果後端已經完成，重新整理後會補回聊天室；也可以再試一次。',
+              isMe: false,
+            ),
+          );
+          _streamingVisibleText = '';
+        });
+        AppVoiceScopeRegistry.instance.changed(this);
+        _showError(e.toString());
+      }
       _completeVoiceChoice(null, e.toString());
       onError?.call(e.toString());
       unawaited(_refreshChoiceStates());
     } finally {
       _clearProgress();
-      _streamingEntryIndex = null;
       _streamingTextPacer.reset();
       if (mounted) {
         setState(() {
           _isSending = false;
           _processingChoiceId = null;
+          _streamingVisibleText = '';
         });
       }
       // The backend generates the room title from the first message
@@ -1294,15 +1570,37 @@ class _MatchChatPageState extends State<MatchChatPage>
       final message = _messages[index];
       if (message.isMe || message.isMediatorCard) continue;
       final choice = AyueChatChoice.tryParse(message.metadata['choice_prompt']);
-      if (choice == null || choice.state != 'pending' || choice.isExpired) {
-        continue;
-      }
       final metadata = Map<String, dynamic>.from(message.metadata);
-      metadata['choice_prompt'] = <String, dynamic>{
-        ...choice.toJson(),
-        'state': 'auto_cancelled',
-        'selected': 'cancel',
-      };
+      var changed = false;
+      if (choice != null && choice.state == 'pending' && !choice.isExpired) {
+        metadata['choice_prompt'] = <String, dynamic>{
+          ...choice.toJson(),
+          'state': 'auto_cancelled',
+          'selected': 'cancel',
+        };
+        changed = true;
+      }
+      final rawBlocks = metadata['interaction_blocks_v1'];
+      if (rawBlocks is List) {
+        metadata['interaction_blocks_v1'] = rawBlocks.map((raw) {
+          if (raw is! Map) return raw;
+          final block = Map<String, dynamic>.from(raw);
+          final selection = block['selection'];
+          if (block['type'] != 'contact_selection' || selection is! Map) {
+            return block;
+          }
+          final projected = Map<String, dynamic>.from(selection);
+          if (projected['state'] == 'pending') {
+            changed = true;
+            block['selection'] = <String, dynamic>{
+              ...projected,
+              'state': 'superseded',
+            };
+          }
+          return block;
+        }).toList();
+      }
+      if (!changed) continue;
       _messages[index] = _ChatEntry(
         id: message.id,
         presentationIdentity: message.presentationIdentity,
@@ -1337,6 +1635,7 @@ class _MatchChatPageState extends State<MatchChatPage>
         );
       }
     });
+    AppVoiceScopeRegistry.instance.changed(this);
   }
 
   Future<void> _refreshChoiceStates() async {
@@ -1363,23 +1662,60 @@ class _MatchChatPageState extends State<MatchChatPage>
         )).messages;
       }
       final projections = <String, AyueChatChoice>{};
+      final contactSelections = <String, Map<String, dynamic>>{};
       for (final item in latest) {
         final metadata = item['metadata'];
         if (metadata is! Map) continue;
         final choice = AyueChatChoice.tryParse(metadata['choice_prompt']);
         if (choice != null) projections[choice.id] = choice;
+        final blocks = metadata['interaction_blocks_v1'];
+        if (blocks is List) {
+          for (final raw in blocks.whereType<Map>()) {
+            final block = Map<String, dynamic>.from(raw);
+            final selection = block['selection'];
+            if (block['type'] != 'contact_selection' || selection is! Map) {
+              continue;
+            }
+            final value = Map<String, dynamic>.from(selection);
+            final id = value['id']?.toString().trim() ?? '';
+            if (id.isNotEmpty) contactSelections[id] = value;
+          }
+        }
       }
-      if (!mounted || projections.isEmpty) return;
+      if (!mounted || (projections.isEmpty && contactSelections.isEmpty)) {
+        return;
+      }
       setState(() {
         for (var index = 0; index < _messages.length; index++) {
           final message = _messages[index];
           final existing = AyueChatChoice.tryParse(
             message.metadata['choice_prompt'],
           );
-          final projection = existing == null ? null : projections[existing.id];
-          if (projection == null) continue;
           final metadata = Map<String, dynamic>.from(message.metadata);
-          metadata['choice_prompt'] = projection.toJson();
+          var changed = false;
+          final projection = existing == null ? null : projections[existing.id];
+          if (projection != null) {
+            metadata['choice_prompt'] = projection.toJson();
+            changed = true;
+          }
+          final rawBlocks = metadata['interaction_blocks_v1'];
+          if (rawBlocks is List) {
+            metadata['interaction_blocks_v1'] = rawBlocks.map((raw) {
+              if (raw is! Map) return raw;
+              final block = Map<String, dynamic>.from(raw);
+              final selection = block['selection'];
+              final id = selection is Map
+                  ? selection['id']?.toString().trim() ?? ''
+                  : '';
+              final refreshed = contactSelections[id];
+              if (block['type'] == 'contact_selection' && refreshed != null) {
+                changed = true;
+                block['selection'] = refreshed;
+              }
+              return block;
+            }).toList();
+          }
+          if (!changed) continue;
           _messages[index] = _ChatEntry(
             id: message.id,
             presentationIdentity: message.presentationIdentity,
@@ -1391,6 +1727,7 @@ class _MatchChatPageState extends State<MatchChatPage>
           );
         }
       });
+      AppVoiceScopeRegistry.instance.changed(this);
     } catch (_) {
       // Reconciliation is best-effort; the next history load retries it.
     }
@@ -1448,13 +1785,32 @@ class _MatchChatPageState extends State<MatchChatPage>
     }
     try {
       final contacts = await _ayueV3Service.getContacts(userId);
-      if (!mounted) return;
+      if (!mounted || _userId != userId) return;
       setState(() {
         _mentionContacts = contacts
             .where(
               (contact) =>
                   contact['role']?.toString() == 'user' &&
                   contact['id']?.toString().isNotEmpty == true,
+            )
+            .map(
+              (contact) => <String, dynamic>{
+                ...contact,
+                'name': contactNameForDisplay(
+                  contact['name'],
+                  userId: contact['id']?.toString(),
+                  nameAvailable: contact['name_available'] is bool
+                      ? contact['name_available'] as bool
+                      : null,
+                ),
+                'name_available':
+                    contact['name_available'] != false &&
+                    usableContactName(
+                          contact['name'],
+                          userId: contact['id']?.toString(),
+                        ) !=
+                        null,
+              },
             )
             .toList();
         _isLoadingMentionContacts = false;
@@ -1508,7 +1864,15 @@ class _MatchChatPageState extends State<MatchChatPage>
 
   void _updateProgress(String text) {
     if (!mounted) return;
-    setState(() => _progressText = text);
+    setState(() => _activityFeed = _activityFeed.advance(text));
+    if (_showProgress) _scrollToEnd();
+  }
+
+  void _finishProgressTool({required bool succeeded}) {
+    if (!mounted) return;
+    setState(() {
+      _activityFeed = _activityFeed.finishTool(succeeded: succeeded);
+    });
     if (_showProgress) _scrollToEnd();
   }
 
@@ -1519,29 +1883,13 @@ class _MatchChatPageState extends State<MatchChatPage>
   void _renderStreamingText(String visibleText) {
     if (!mounted || visibleText.isEmpty) return;
     _progressTimer?.cancel();
-    final index = _streamingEntryIndex;
     setState(() {
-      if (index != null && index < _messages.length) {
-        _messages[index] = _ChatEntry(
-          id: _messages[index].id,
-          presentationIdentity: _messages[index].presentationIdentity,
-          text: _softenAiCopy(visibleText),
-          isMe: false,
-          timestamp: _messages[index].timestamp,
-        );
-      } else {
-        _messages.add(
-          _ChatEntry(
-            text: _softenAiCopy(visibleText),
-            isMe: false,
-            presentationIdentity: Object(),
-          ),
-        );
-        _streamingEntryIndex = _messages.length - 1;
+      if (_streamingVisibleText.isEmpty) {
+        _activityFeed = _activityFeed.advance('浮上來了，邊整理邊跟你說～');
       }
-      _showProgress = false;
+      _streamingVisibleText = _softenAiCopy(visibleText);
+      _showProgress = true;
     });
-    _scrollToEnd();
   }
 
   void _clearProgress() {
@@ -2222,10 +2570,11 @@ class _MatchChatPageState extends State<MatchChatPage>
     final userId = _userId;
     if (userId == null || _isOpeningRoomMenu) return;
     _isOpeningRoomMenu = true;
+    final epoch = _aiRoomListEpoch;
     // Render instantly from the cached room list, then refresh in the
     // background so the sheet never waits on the network.
     _roomCache.load(userId).then((cached) {
-      if (!mounted) return;
+      if (!mounted || epoch != _aiRoomListEpoch) return;
       if (cached != null) {
         setState(() {
           _aiRooms = cached.map((room) => room.toApiJson()).toList();
@@ -2590,6 +2939,14 @@ class _MatchChatPageState extends State<MatchChatPage>
     if (confirmed != true) return;
     try {
       await _ayueV3Service.deleteAiRoom(roomId: roomId, userId: userId);
+      _aiRoomListEpoch++;
+      final remainingRooms = _aiRooms
+          .where((item) => item['room_id']?.toString() != roomId)
+          .toList(growable: false);
+      if (mounted) setState(() => _aiRooms = remainingRooms);
+      // Invalidate the local source before any refresh can return an older
+      // server response. This also makes the next menu open immediate.
+      await _roomCache.save(userId, remainingRooms);
       if (roomId == widget.aiRoomId) {
         await forgetRoomCache();
       } else {
@@ -2601,8 +2958,11 @@ class _MatchChatPageState extends State<MatchChatPage>
       }
       await _loadAiRooms();
       // If the deleted room was the active one, fall back to the legacy room.
-      if (roomId == widget.aiRoomId && mounted) {
-        _replaceWithRoom(null);
+      if (mounted) {
+        if (_isRoomMenuOpen) Navigator.of(context).pop();
+        if (roomId == widget.aiRoomId) {
+          _replaceWithRoom(null);
+        }
       }
     } catch (e) {
       _showError('無法刪除：$e');
@@ -2726,6 +3086,7 @@ class _MatchChatPageState extends State<MatchChatPage>
     // available response once instead of simulating another generation pass.
     if (!mounted || text.isEmpty) return;
     setState(() => _messages.add(_ChatEntry(text: text, isMe: false)));
+    AppVoiceScopeRegistry.instance.changed(this);
     _scrollToEnd();
   }
 
@@ -2923,7 +3284,10 @@ class _MatchChatPageState extends State<MatchChatPage>
 
                         if (_showProgress) {
                           if (currentIndex == 0) {
-                            return _ThinkingBubble(label: _progressText);
+                            return _ThinkingBubble(
+                              feed: _activityFeed,
+                              streamingText: _streamingVisibleText,
+                            );
                           }
                           currentIndex -= 1;
                         }
@@ -3076,22 +3440,31 @@ class _MatchChatPageState extends State<MatchChatPage>
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: ChatComposerInput(
-                        key: const ValueKey('match-chat-composer-input'),
-                        controller: _messageController,
-                        enabled:
-                            !disabled &&
-                            (!_isSending || _processingChoiceId != null),
-                        onSubmitted: (_) => _sendMessage(),
-                        hint: '說一點最近的你...',
-                        fontSize: AppFontSize.medium,
-                        contentPadding: ChatComposerInput.adaptivePadding(
-                          context,
-                          isDrift: isDrift,
-                        ),
-                        borderWidth: 2,
-                        borderColor: DreamyColors.border(context).withValues(
-                          alpha: DreamyColors.isLight(context) ? 0.9 : 1.0,
+                      child: AppVoiceInteractionAnchor(
+                        anchorIds: const <String>[
+                          'voice.ayue.public.composer',
+                          'voice.intent.personality.explore',
+                          'voice.intent.match.ayue_query',
+                          'voice.intent.ayue.public_query',
+                        ],
+                        textController: _messageController,
+                        child: ChatComposerInput(
+                          key: const ValueKey('match-chat-composer-input'),
+                          controller: _messageController,
+                          enabled:
+                              !disabled &&
+                              (!_isSending || _processingChoiceId != null),
+                          onSubmitted: (_) => _sendMessage(),
+                          hint: '說一點最近的你...',
+                          fontSize: AppFontSize.medium,
+                          contentPadding: ChatComposerInput.adaptivePadding(
+                            context,
+                            isDrift: isDrift,
+                          ),
+                          borderWidth: 2,
+                          borderColor: DreamyColors.border(context).withValues(
+                            alpha: DreamyColors.isLight(context) ? 0.9 : 1.0,
+                          ),
                         ),
                       ),
                     ),
@@ -3174,6 +3547,9 @@ class _MatchChatPageState extends State<MatchChatPage>
       _showError('正在載入可提及的聯絡人，請稍候。');
       return;
     }
+    final userId = _userId;
+    if (userId != null) await _loadMentionContacts(userId);
+    if (!mounted) return;
     if (_mentionContacts.isEmpty) {
       _showError('目前沒有可提及的已接受聯絡人。');
       return;
@@ -3254,8 +3630,14 @@ class _MatchChatPageState extends State<MatchChatPage>
                                 final id = contact['id']?.toString() ?? '';
                                 final alreadySelected = _selectedMentionIds
                                     .contains(id);
+                                final availableName = usableContactName(
+                                  contact['name'],
+                                  userId: id,
+                                );
                                 final enabled =
                                     id.isNotEmpty &&
+                                    availableName != null &&
+                                    contact['name_available'] != false &&
                                     !alreadySelected &&
                                     _selectedMentionIds.length < 3;
                                 return InkWell(
@@ -3283,8 +3665,10 @@ class _MatchChatPageState extends State<MatchChatPage>
                                         const SizedBox(width: 8),
                                         Expanded(
                                           child: Text(
-                                            contact['name']?.toString() ??
-                                                '聯絡人',
+                                            contactNameForDisplay(
+                                              contact['name'],
+                                              userId: id,
+                                            ),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
@@ -3503,6 +3887,9 @@ class _ChatBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDrift = DreamyColors.isEtherealDrift(context);
+    final interactionContent = !isMe
+        ? _interactionContent(context, isDrift)
+        : null;
     final double bottomMargin = isNextSameSender == true
         ? (isDrift ? 4.0 : 6.0)
         : (isNextSameSender == false
@@ -3567,16 +3954,20 @@ class _ChatBubble extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    MarkdownMessageText(
-                      text: text,
-                      assistant: !isMe,
-                      color: isMe
-                          ? DreamyColors.userBubbleText(context)
-                          : DreamyColors.aiBubbleText(context),
-                      fontSize: AppFontSize.medium,
-                      height: isDrift ? 1.4 : 1.5,
-                    ),
-                    if (!isMe) ..._buildPresentationExtras(context),
+                    if (interactionContent != null)
+                      ...interactionContent
+                    else
+                      MarkdownMessageText(
+                        text: text,
+                        assistant: !isMe,
+                        color: isMe
+                            ? DreamyColors.userBubbleText(context)
+                            : DreamyColors.aiBubbleText(context),
+                        fontSize: AppFontSize.medium,
+                        height: isDrift ? 1.4 : 1.5,
+                      ),
+                    if (!isMe && interactionContent == null)
+                      ..._buildPresentationExtras(context),
                     if (!isMe && metadata['accepted_chat_cta'] == true)
                       Padding(
                         padding: const EdgeInsets.only(top: 10),
@@ -3616,7 +4007,7 @@ class _ChatBubble extends StatelessWidget {
                           label: const Text('查看這張邀請'),
                         ),
                       ),
-                    if (!isMe)
+                    if (!isMe && interactionContent == null)
                       _hubOnlyChoiceNoticeOrControls(
                         context,
                         metadata['choice_prompt'],
@@ -3626,6 +4017,125 @@ class _ChatBubble extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  List<Widget>? _interactionContent(BuildContext context, bool isDrift) {
+    final rawBlocks = metadata['interaction_blocks_v1'];
+    final choice = AyueChatChoice.tryParse(metadata['choice_prompt']);
+    if (rawBlocks is! List || rawBlocks.isEmpty || choice?.hubOnly == true) {
+      return null;
+    }
+    final rawMessages = metadata['presentation_messages'];
+    final messages = rawMessages is List
+        ? rawMessages
+              .map((item) => item.toString().trim())
+              .where((item) => item.isNotEmpty)
+              .toList()
+        : <String>[text];
+    final widgets = <Widget>[];
+    final textIndices = <int>[];
+    var confirmationCount = 0;
+    var contactSelectionCount = 0;
+    for (var position = 0; position < rawBlocks.length; position++) {
+      final raw = rawBlocks[position];
+      if (raw is! Map) return null;
+      final block = Map<String, dynamic>.from(raw);
+      switch (block['type']?.toString()) {
+        case 'text':
+          final index = block['message_index'];
+          if (index is! int || index < 0 || index >= messages.length) {
+            return null;
+          }
+          textIndices.add(index);
+          widgets.add(
+            MarkdownMessageText(
+              text: messages[index],
+              assistant: true,
+              color: DreamyColors.aiBubbleText(context),
+              fontSize: AppFontSize.medium,
+              height: isDrift ? 1.4 : 1.5,
+            ),
+          );
+          break;
+        case 'confirmation':
+          if (position == 0 ||
+              choice == null ||
+              block['slot'] != 'primary_write_confirmation') {
+            return null;
+          }
+          confirmationCount++;
+          widgets.addAll(_buildPresentationExtras(context));
+          widgets.add(_buildInlineConfirmation(context, choice));
+          break;
+        case 'contact_selection':
+          if (position == 0 || block['selection'] is! Map) return null;
+          contactSelectionCount++;
+          widgets.add(
+            ContactSelectionCard(
+              rawSelection: block['selection'],
+              processingActionId: processingChoiceId,
+              onSelected: onChoiceAction,
+            ),
+          );
+          break;
+        default:
+          return null;
+      }
+    }
+    if (confirmationCount + contactSelectionCount != 1 ||
+        textIndices.length != messages.length ||
+        textIndices.asMap().entries.any((entry) => entry.key != entry.value)) {
+      return null;
+    }
+    return widgets;
+  }
+
+  Widget _buildInlineConfirmation(BuildContext context, AyueChatChoice choice) {
+    final display = choice.display ?? const <String, String>{};
+    return Padding(
+      padding: const EdgeInsets.only(top: 10, bottom: 2),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: DreamyColors.brand(context).withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: DreamyColors.brand(context).withValues(alpha: 0.25),
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if ((display['title'] ?? '').isNotEmpty)
+                Text(
+                  display['title']!,
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+              if ((display['summary'] ?? '').isNotEmpty) ...[
+                const SizedBox(height: 5),
+                Text(display['summary']!),
+              ],
+              if ((display['consequence'] ?? '').isNotEmpty) ...[
+                const SizedBox(height: 5),
+                Text(
+                  display['consequence']!,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: DreamyColors.textSubColor(context),
+                  ),
+                ),
+              ],
+              ChatChoiceControls(
+                rawChoice: choice.toJson(),
+                processing: choice.id == processingChoiceId,
+                onSelected: onChoiceAction,
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -3704,21 +4214,7 @@ class _ChatBubble extends StatelessWidget {
     }
 
     if (sources is List && sources.isNotEmpty) {
-      final labels = sources
-          .whereType<Map>()
-          .map((raw) => raw['title']?.toString().trim() ?? '')
-          .where((label) => label.isNotEmpty)
-          .take(3)
-          .toList();
-      if (labels.isNotEmpty) {
-        extras.add(
-          _InfoSurface(
-            icon: Icons.link_rounded,
-            title: '參考來源',
-            body: labels.join('\n'),
-          ),
-        );
-      }
+      extras.add(AyueSourcesSurface(sources: sources));
     }
 
     if (metadata['context_confirmation_needed'] == true) {
@@ -3907,30 +4403,140 @@ class _InfoSurface extends StatelessWidget {
   }
 }
 
-class _ThinkingBubble extends StatelessWidget {
-  final String label;
+class _ThinkingBubble extends StatefulWidget {
+  final AgentActivityFeed feed;
+  final String streamingText;
 
-  const _ThinkingBubble({required this.label});
+  const _ThinkingBubble({required this.feed, required this.streamingText});
+
+  @override
+  State<_ThinkingBubble> createState() => _ThinkingBubbleState();
+}
+
+class _ThinkingBubbleState extends State<_ThinkingBubble> {
+  late final Timer _clock;
+  int _elapsedSeconds = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _clock = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (mounted) setState(() => _elapsedSeconds = timer.tick);
+    });
+  }
+
+  @override
+  void dispose() {
+    _clock.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final isDrift = DreamyColors.isEtherealDrift(context);
+    final ink = DreamyColors.aiBubbleText(context);
+    final muted = ink.withValues(alpha: 0.62);
+    final currentEntry = widget.feed.entries.last;
     return Padding(
-      padding: const EdgeInsets.only(left: 0, bottom: 14),
+      padding: const EdgeInsets.only(bottom: 12),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           GlowAvatar(
-            size: isDrift ? 32 : 36,
+            size: isDrift ? 32 : 40,
             fallbackIcon: Icons.auto_awesome,
             glowColor: DreamyColors.accent,
           ),
           const SizedBox(width: 8),
           Flexible(
-            child: GlassCard(
-              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
-              radius: 18,
-              child: TypingIndicator(label: label),
+            child: Container(
+              key: const ValueKey<String>('ayue_activity_log'),
+              constraints: BoxConstraints(
+                maxWidth: (MediaQuery.sizeOf(context).width * 0.75).clamp(
+                  0.0,
+                  320.0,
+                ),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              decoration: BoxDecoration(
+                color: DreamyColors.bubbleAI(context),
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(18),
+                  topRight: Radius.circular(18),
+                  bottomRight: Radius.circular(18),
+                  bottomLeft: Radius.circular(4),
+                ),
+                border: Border.all(
+                  color: ink.withValues(alpha: 0.08),
+                  width: 0.5,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.05),
+                    blurRadius: 4,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 7,
+                    children: [
+                      Text(
+                        '阿月的小腦袋轉轉中',
+                        style: TextStyle(
+                          color: ink,
+                          fontSize: AppFontSize.small,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      ExcludeSemantics(
+                        child: Text(
+                          '· $_elapsedSeconds 秒',
+                          style: TextStyle(
+                            color: muted,
+                            fontSize: AppFontSize.small,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                      if (!MediaQuery.disableAnimationsOf(context))
+                        const TypingIndicator(),
+                    ],
+                  ),
+                  const SizedBox(height: 7),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      currentEntry.text,
+                      style: TextStyle(
+                        color: ink,
+                        fontSize: AppFontSize.medium,
+                        height: 1.4,
+                      ),
+                    ),
+                  ),
+                  if (widget.streamingText.isNotEmpty) ...[
+                    const SizedBox(height: 9),
+                    Container(height: 0.5, color: ink.withValues(alpha: 0.12)),
+                    const SizedBox(height: 9),
+                    Semantics(
+                      label: '回答仍在產生',
+                      child: MarkdownMessageText(
+                        text: widget.streamingText,
+                        assistant: true,
+                        color: ink,
+                        fontSize: AppFontSize.medium,
+                        height: isDrift ? 1.4 : 1.5,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
         ],

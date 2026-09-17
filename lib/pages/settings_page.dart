@@ -20,9 +20,11 @@ import '../services/match_test_service.dart';
 import '../services/post_service.dart';
 import '../services/notification_api_service.dart';
 import '../services/push_notification_service.dart';
+import '../services/app_voice/app_voice_interaction.dart';
 import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_preferences.dart';
 import '../services/app_voice/app_voice_scope.dart';
+import '../services/app_voice/app_voice_surface.dart';
 import '../services/app_session.dart';
 import '../services/main_tab_snapshot_cache.dart';
 import '../theme/app_theme.dart';
@@ -34,10 +36,14 @@ import '../widgets/profile_post_grid.dart';
 import 'create_post_page.dart';
 import 'ayue_memory_page.dart';
 import 'blocked_users_page.dart';
+import 'calendar_settings_page.dart';
 import 'login_page.dart';
 import 'match_test_page.dart';
 import 'voice_assistant_settings_page.dart';
 import '../services/app_voice/app_voice_platform.dart';
+import '../services/app_data_coordinator.dart';
+import '../services/post_cache_repository.dart';
+import '../services/profile_cache_repository.dart';
 
 const List<String> _taiwanCities = [
   '台北市',
@@ -93,7 +99,8 @@ class SettingsPage extends StatefulWidget {
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
-class _SettingsPageState extends State<SettingsPage> {
+class _SettingsPageState extends State<SettingsPage>
+    implements AppVoiceTargetScope {
   final AuthService _authService = AuthService();
   final MatchmakingApiService _matchmakingService = MatchmakingApiService();
   final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
@@ -101,6 +108,10 @@ class _SettingsPageState extends State<SettingsPage> {
   final DeviceLocationService _deviceLocationService =
       DeviceLocationService.instance;
   final int _sessionEpoch = AppSession.instance.epoch;
+  final AppDataCoordinator _dataCoordinator = AppDataCoordinator.instance;
+  StreamSubscription<ProfileUpdate>? _profileSubscription;
+  StreamSubscription<PostUpdate>? _postSubscription;
+  StreamSubscription<AppDataUpdate>? _dataSubscription;
 
   bool _isLoading = true;
   bool _isLoggingOut = false;
@@ -138,16 +149,150 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _isLoadingMorePosts = false;
   bool _hasMorePosts = true;
   bool _postsLoadError = false;
+  static int _voiceSurfaceSequence = 0;
+  late final String _voiceSurface = 'surface-${++_voiceSurfaceSequence}';
+  int _voiceRevision = 0;
+  String? _selectedPostRef;
+  bool? _lastVoiceActive;
+
+  @override
+  bool get isCurrent =>
+      mounted &&
+      !widget.settingsTab &&
+      AppSession.instance.userId == _userId &&
+      TickerMode.of(context) &&
+      (ModalRoute.of(context)?.isCurrent ?? true);
+
+  String _voicePostLabel(PostModel post, int index) {
+    final caption = post.caption?.replaceAll(RegExp(r'\s+'), ' ').trim() ?? '';
+    if (caption.isEmpty) return '第${index + 1}篇貼文';
+    final preview = caption.length > 80
+        ? '${caption.substring(0, 80)}…'
+        : caption;
+    return '第${index + 1}篇：$preview';
+  }
+
+  List<AppVoiceTarget> _voicePostTargets() => [
+    for (final (index, post) in _posts.indexed)
+      AppVoiceTarget(
+        key: post.id,
+        kind: 'post',
+        label: _voicePostLabel(post, index),
+        localId: post.id,
+        revision: _voiceRevision,
+        actions: const ['post.open'],
+      ).withRef('$_voiceSurface-$_voiceRevision-${index + 1}'),
+  ];
+
+  Map<String, dynamic> _voiceScreenContent() => <String, dynamic>{
+    'kind': 'profile_posts',
+    'content_permission': 'profile',
+    'title': '個人貼文',
+    'item_count': _posts.length,
+    'truncated': _hasMorePosts,
+    'items': [
+      for (final (index, post) in _posts.take(20).indexed)
+        <String, dynamic>{
+          'title': _voicePostLabel(post, index),
+          'summary': post.caption ?? '',
+          'date': post.createdAt.toLocal().toIso8601String().split('T').first,
+        },
+    ],
+  };
+
+  @override
+  AppVoicePageContext get voiceContext {
+    final targets = _voicePostTargets();
+    final selected = targets
+        .where((target) => target.ref == _selectedPostRef)
+        .firstOrNull;
+    return AppVoicePageContext(
+      scope: 'profile',
+      revision: _voiceRevision,
+      screen: <String, dynamic>{
+        'surface_id': _voiceSurface,
+        'ready': !_isLoading && !_isLoadingPosts && isCurrent,
+        'items': [for (final target in targets) target.toJson()],
+        'selected_ref': selected?.ref ?? '',
+        'available_actions': const ['post.open', 'ui.target.select'],
+        'truncated': _hasMorePosts,
+        'content': _voiceScreenContent(),
+      },
+    );
+  }
+
+  @override
+  AppVoiceTarget? resolveTarget(String ref) {
+    if (!isCurrent || _isLoading || _isLoadingPosts) return null;
+    return _voicePostTargets().where((target) => target.ref == ref).firstOrNull;
+  }
+
+  @override
+  Future<AppVoiceActionResult> executeVoiceAction(AppVoiceAction action) async {
+    if (action.baseRevision != _voiceRevision ||
+        action.scope != voiceContext.scope) {
+      return const AppVoiceActionResult.failure(
+        '個人貼文清單已更新，請重新讀取目前畫面。',
+        errorCode: 'stale_target',
+      );
+    }
+    final target = resolveTarget(
+      action.arguments['target_ref']?.toString() ?? '',
+    );
+    if (target == null) {
+      return const AppVoiceActionResult.failure(
+        '貼文項目已失效，請重新讀取目前畫面。',
+        errorCode: 'stale_target',
+      );
+    }
+    final post = _posts.where((item) => item.id == target.localId).firstOrNull;
+    if (post == null) {
+      return const AppVoiceActionResult.failure(
+        '找不到這篇貼文，請重新讀取個人頁面。',
+        errorCode: 'stale_target',
+      );
+    }
+    if (action.intent == 'ui.target.select') {
+      setState(() => _selectedPostRef = target.ref);
+      AppVoiceScopeRegistry.instance.changed(this);
+      return AppVoiceActionResult.success('已選取${target.label}。');
+    }
+    if (action.intent != 'post.open') {
+      return const AppVoiceActionResult.failure('這個個人頁面操作目前不支援。');
+    }
+    unawaited(_openPostDetail(post));
+    return AppVoiceActionResult.success('${target.label}已開啟。');
+  }
+
+  void _syncVoiceNavigationState() {
+    if (widget.settingsTab) return;
+    final active = TickerMode.of(context);
+    if (_lastVoiceActive == active) return;
+    _lastVoiceActive = active;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) AppVoiceScopeRegistry.instance.navigationChanged();
+    });
+  }
+
+  void _sortPostsNewestFirst() {
+    _posts.sort((left, right) => right.createdAt.compareTo(left.createdAt));
+  }
 
   @override
   void initState() {
     super.initState();
     _restoreSnapshot();
+    _profileSubscription = AuthService.profileUpdates.listen(_onProfileUpdate);
+    _postSubscription = PostCacheRepository.instance.updates.listen(
+      _onPostUpdate,
+    );
+    _dataSubscription = _dataCoordinator.updates.listen(_onDataUpdate);
     AppVoiceSettingsSync.instance.addListener(_handleVoiceSettingsSync);
     _pushService.addListener(_onPushStateChanged);
     _deviceLocationService.addListener(_onDeviceLocationChanged);
     _loadUserData();
     _postsScrollController.addListener(_onPostsScroll);
+    if (!widget.settingsTab) AppVoiceScopeRegistry.instance.register(this);
   }
 
   void _restoreSnapshot() {
@@ -206,6 +351,64 @@ class _SettingsPageState extends State<SettingsPage> {
     if (mounted) setState(() {});
   }
 
+  void _onProfileUpdate(ProfileUpdate update) {
+    if (!mounted ||
+        update.owner != AppSession.instance.userId ||
+        update.epoch != _sessionEpoch ||
+        update.userId != _userId) {
+      return;
+    }
+    setState(() => _userData = Map<String, dynamic>.from(update.document.data));
+    AppVoiceScopeRegistry.instance.changed(this);
+    _rememberSnapshot();
+  }
+
+  void _onPostUpdate(PostUpdate update) {
+    if (!mounted ||
+        update.ownerId != AppSession.instance.userId ||
+        AppSession.instance.epoch != _sessionEpoch ||
+        update.subjectId != _userId) {
+      return;
+    }
+    final snapshot = update.snapshot;
+    if (snapshot == null) return;
+    setState(() {
+      _posts = List<PostModel>.of(snapshot.items);
+      _sortPostsNewestFirst();
+      _hasMorePosts = snapshot.hasMore;
+      _isLoadingPosts = false;
+      _postsLoadError = false;
+      _voiceRevision++;
+    });
+    AppVoiceScopeRegistry.instance.changed(this);
+    _rememberSnapshot();
+  }
+
+  void _onDataUpdate(AppDataUpdate update) {
+    if (!mounted ||
+        update.kind != AppDataKind.settings ||
+        update.ownerId != AppSession.instance.userId ||
+        update.sessionEpoch != _sessionEpoch) {
+      return;
+    }
+    final userId = _userId;
+    if (userId == null || update.ownerId != userId) return;
+    final settings = _dataCoordinator.settingsFor(userId);
+    if (settings == null) return;
+    setState(() {
+      _proactiveCareEnabled = settings.analysis.proactiveCareEnabled;
+      _notificationPreferences = settings.notificationPreferences;
+      _pushHealth = settings.pushHealth;
+      _isLoading = false;
+    });
+    AppVoicePreferences.instance.updateRuntimeFeatureStatus(
+      'proactive_care_enabled',
+      _proactiveCareEnabled,
+    );
+    AppVoiceScopeRegistry.instance.changed(this);
+    _rememberSnapshot();
+  }
+
   void _onPushStateChanged() {
     if (!mounted) return;
     setState(() {
@@ -215,26 +418,32 @@ class _SettingsPageState extends State<SettingsPage> {
     _rememberSnapshot();
   }
 
-  Future<void> _loadPosts() async {
+  Future<void> _loadPosts({bool forceRefresh = false}) async {
     try {
       final page = await _postService.listPosts(
         userId: _userId ?? '',
         limit: 12,
+        forceRefresh: forceRefresh,
       );
       if (!mounted) return;
       setState(() {
         _posts = page.items;
+        _sortPostsNewestFirst();
         _hasMorePosts = page.hasMore;
         _isLoadingPosts = false;
         _postsLoadError = false;
+        _voiceRevision++;
       });
+      AppVoiceScopeRegistry.instance.changed(this);
       _rememberSnapshot();
-    } catch (_) {
+    } catch (error) {
+      debugPrint('Failed to load profile posts: $error');
       if (!mounted) return;
       setState(() {
         _isLoadingPosts = false;
         _postsLoadError = true;
       });
+      AppVoiceScopeRegistry.instance.changed(this);
     }
   }
 
@@ -250,9 +459,12 @@ class _SettingsPageState extends State<SettingsPage> {
       if (!mounted) return;
       setState(() {
         _posts.addAll(page.items);
+        _sortPostsNewestFirst();
         _hasMorePosts = page.hasMore;
         _isLoadingMorePosts = false;
+        _voiceRevision++;
       });
+      AppVoiceScopeRegistry.instance.changed(this);
       _rememberSnapshot();
     } catch (_) {
       if (!mounted) return;
@@ -269,14 +481,6 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  Future<void> _refreshPosts() async {
-    setState(() {
-      _isLoadingPosts = true;
-      _hasMorePosts = true;
-    });
-    await _loadPosts();
-  }
-
   Future<void> _loadUserData() async {
     try {
       final user = await _authService.getCurrentUser();
@@ -285,14 +489,19 @@ class _SettingsPageState extends State<SettingsPage> {
         return;
       }
       _userId = user.$id;
-      final locationFuture = _deviceLocationService.bindUser(user.$id);
+      unawaited(_deviceLocationService.bindUser(user.$id));
       final profileFuture = _authService
           .getUserProfile(user.$id)
           .then<Object?>((profile) => profile, onError: (Object _) => null);
-      final analysisFuture = _matchmakingService
-          .getMatchingAnalysis(user.$id)
-          .then<Object?>((analysis) => analysis, onError: (Object _) => null);
-      final preferencesFuture = _pushService.loadPreferences(notify: false);
+      final settingsFuture = _dataCoordinator.loadSettings(
+        user.$id,
+        fetchAnalysis: () => _matchmakingService.getMatchingAnalysis(user.$id),
+        fetchPreferences: () => _pushService.loadPreferences(notify: false),
+        fetchPushHealth: () async {
+          await _pushService.refreshHealth();
+          return _pushService.health;
+        },
+      );
 
       // The settings-only tab can render its controls from service defaults or
       // a session snapshot immediately. Profile/posts continue loading without
@@ -308,30 +517,30 @@ class _SettingsPageState extends State<SettingsPage> {
         _userData = profile?.data ?? _userData;
         _isLoading = false;
       });
+      AppVoiceScopeRegistry.instance.changed(this);
       _rememberSnapshot();
 
-      final results = await Future.wait<Object?>([
-        analysisFuture,
-        preferencesFuture,
-        locationFuture.then<Object?>((_) => null, onError: (Object _) => null),
-      ]);
-      await _pushService.refreshHealth();
+      SettingsSnapshot? settings;
+      try {
+        settings = await settingsFuture;
+      } catch (_) {
+        // Profile data is still useful when optional settings services fail.
+      }
       if (!mounted || AppSession.instance.epoch != _sessionEpoch) return;
-      final analysis = results[0] as MatchingAnalysis?;
-      final notificationPreferences =
-          results[1] as NotificationPreferences? ??
-          const NotificationPreferences();
-      setState(() {
-        _proactiveCareEnabled = analysis?.proactiveCareEnabled ?? true;
-        _notificationPreferences = notificationPreferences;
-        _pushHealth = _pushService.health;
-        _isLoading = false;
-      });
+      if (settings != null) {
+        setState(() {
+          _proactiveCareEnabled = settings!.analysis.proactiveCareEnabled;
+          _notificationPreferences = settings.notificationPreferences;
+          _pushHealth = settings.pushHealth;
+          _isLoading = false;
+        });
+        AppVoicePreferences.instance.updateRuntimeFeatureStatus(
+          'proactive_care_enabled',
+          _proactiveCareEnabled,
+        );
+      }
+      AppVoiceScopeRegistry.instance.changed(this);
       _rememberSnapshot();
-      AppVoicePreferences.instance.updateRuntimeFeatureStatus(
-        'proactive_care_enabled',
-        _proactiveCareEnabled,
-      );
     } catch (_) {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -483,7 +692,44 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.settingsTab) return _buildSettingsTab(context);
+    _syncVoiceNavigationState();
+    if (widget.settingsTab) {
+      final page = _buildSettingsTab(context);
+      final userId = _userId ?? AppSession.instance.userId;
+      if (userId == null) return page;
+      return AppVoiceSurface(
+        ownerId: userId,
+        scope: 'settings',
+        ready: !_isLoading,
+        actions: const <String>[
+          'settings.open',
+          'settings.set',
+          'app.navigate',
+          'safety.blocked_users_query',
+        ],
+        targets: const <AppVoiceTarget>[],
+        screenContent: <String, dynamic>{
+          'kind': 'settings',
+          'content_permission': 'settings',
+          'title': '設定',
+          'item_count': 5,
+          'items': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'title': '定位',
+              'status': _deviceLocationService.state.subtitle,
+            },
+            <String, dynamic>{'title': '訊息通知', 'status': _pushHealth.detail},
+            <String, dynamic>{
+              'title': '阿月主動關心',
+              'status': _proactiveCareEnabled ? '已開啟' : '已關閉',
+            },
+            const <String, dynamic>{'title': '阿月語音助理'},
+            const <String, dynamic>{'title': '安全與隱私'},
+          ],
+        },
+        child: page,
+      );
+    }
     if (DreamyColors.isEtherealDrift(context)) return _buildDrift(context);
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -781,7 +1027,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ? _userData!['name'].toString()
         : '還沒命名的你');
     final photoId = _getPhotoId();
-    final published = await Navigator.push<bool>(
+    await Navigator.push<bool>(
       context,
       AppPageRoute(
         builder: (context) => CreatePostPage(
@@ -791,7 +1037,8 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
       ),
     );
-    if (published == true) await _refreshPosts();
+    // PostService publishes the committed post through PostCacheRepository;
+    // the subscription updates this page without a second list request.
   }
 
   Widget _buildPostsSection(BuildContext context) {
@@ -814,12 +1061,19 @@ class _SettingsPageState extends State<SettingsPage> {
                   letterSpacing: -0.01,
                 ),
               ),
-              DriftGlassCircleButton(
-                onTap: _openCreatePost,
-                icon: Icons.add_rounded,
-                size: 34,
-                filled: true,
-                iconColor: DreamyColors.textPrimaryColor(context),
+              AppVoiceInteractionAnchor(
+                anchorIds: const <String>[
+                  'voice.destination.create_post',
+                  'voice.intent.post.open_draft',
+                  'voice.intent.post.select_recent_photos',
+                ],
+                child: DriftGlassCircleButton(
+                  onTap: _openCreatePost,
+                  icon: Icons.add_rounded,
+                  size: 34,
+                  filled: true,
+                  iconColor: DreamyColors.textPrimaryColor(context),
+                ),
               ),
             ],
           ),
@@ -869,7 +1123,16 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _buildPostsGrid(BuildContext context) {
     return Column(
       children: [
-        ProfilePostGrid(posts: _posts, onPostTap: _openPostDetail),
+        ProfilePostGrid(
+          posts: _posts,
+          onPostTap: _openPostDetail,
+          voiceAnchorIdBuilder: (post) {
+            final index = _posts.indexWhere((item) => item.id == post.id);
+            return index < 0
+                ? ''
+                : '$_voiceSurface-$_voiceRevision-${index + 1}';
+          },
+        ),
         if (_isLoadingMorePosts)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 16),
@@ -891,7 +1154,12 @@ class _SettingsPageState extends State<SettingsPage> {
       post: post,
       isOwner: true,
       onDeleted: () {
-        setState(() => _posts.removeWhere((p) => p.id == post.id));
+        setState(() {
+          _posts.removeWhere((p) => p.id == post.id);
+          _voiceRevision++;
+          _selectedPostRef = null;
+        });
+        AppVoiceScopeRegistry.instance.changed(this);
         _rememberSnapshot();
       },
       onUpdated: (updated) {
@@ -899,7 +1167,10 @@ class _SettingsPageState extends State<SettingsPage> {
         setState(() {
           final index = _posts.indexWhere((item) => item.id == updated.id);
           if (index >= 0) _posts[index] = updated;
+          _sortPostsNewestFirst();
+          _voiceRevision++;
         });
+        AppVoiceScopeRegistry.instance.changed(this);
         _rememberSnapshot();
       },
       postService: _postService,
@@ -955,6 +1226,7 @@ class _SettingsPageState extends State<SettingsPage> {
             icon: Icons.person_outline,
             title: '編輯個人資料',
             subtitle: '讓 阿月看見更立體的你',
+            voiceAnchorIds: const <String>['voice.profile.edit'],
             trailing: Icon(
               Icons.chevron_right,
               color: DreamyColors.textSubColor(context),
@@ -974,6 +1246,7 @@ class _SettingsPageState extends State<SettingsPage> {
             icon: Icons.psychology_alt_outlined,
             title: '阿月記住的事',
             subtitle: '查看並撤銷不正確的長期偏好',
+            voiceAnchorIds: const <String>['voice.profile.memory'],
             trailing: Icon(
               Icons.chevron_right,
               color: DreamyColors.textSubColor(context),
@@ -988,18 +1261,38 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
           ),
           _settingTile(
+            icon: Icons.calendar_month_outlined,
+            title: '行事曆設定',
+            subtitle: '阿月讀取權限與 Google 日曆',
+            trailing: Icon(
+              Icons.chevron_right,
+              color: DreamyColors.textSubColor(context),
+            ),
+            onTap: _userId == null
+                ? null
+                : () => Navigator.push<void>(
+                    context,
+                    AppPageRoute(
+                      builder: (_) => CalendarSettingsPage(userId: _userId!),
+                    ),
+                  ),
+          ),
+          _settingTile(
             icon: Icons.my_location_rounded,
             title: '定位',
             subtitle: _deviceLocationService.state.subtitle,
-            trailing: Switch(
-              value: _deviceLocationService.state.enabled,
-              onChanged:
-                  _userId == null ||
-                      _deviceLocationService.state.isBusy ||
-                      !_deviceLocationService.state.isSupported
-                  ? null
-                  : _updateDeviceLocation,
-              activeThumbColor: DreamyColors.brand(context),
+            trailing: AppVoiceInteractionAnchor(
+              anchorIds: const <String>['voice.setting.location.enabled'],
+              child: Switch(
+                value: _deviceLocationService.state.enabled,
+                onChanged:
+                    _userId == null ||
+                        _deviceLocationService.state.isBusy ||
+                        !_deviceLocationService.state.isSupported
+                    ? null
+                    : _updateDeviceLocation,
+                activeThumbColor: DreamyColors.brand(context),
+              ),
             ),
           ),
           _settingTile(
@@ -1018,12 +1311,17 @@ class _SettingsPageState extends State<SettingsPage> {
                         : _repairNotifications,
                     icon: const Icon(Icons.refresh_rounded),
                   ),
-                Switch(
-                  value: _notificationPreferences.globalEnabled,
-                  onChanged: _isSavingNotifications
-                      ? null
-                      : _updateGlobalNotifications,
-                  activeThumbColor: DreamyColors.brand(context),
+                AppVoiceInteractionAnchor(
+                  anchorIds: const <String>[
+                    'voice.setting.notifications.global',
+                  ],
+                  child: Switch(
+                    value: _notificationPreferences.globalEnabled,
+                    onChanged: _isSavingNotifications
+                        ? null
+                        : _updateGlobalNotifications,
+                    activeThumbColor: DreamyColors.brand(context),
+                  ),
                 ),
               ],
             ),
@@ -1038,13 +1336,18 @@ class _SettingsPageState extends State<SettingsPage> {
                     height: 20,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : Switch(
-                    value: _proactiveCareEnabled,
-                    onChanged: _updateProactiveCare,
-                    activeThumbColor: DreamyColors.brand(context),
-                    activeTrackColor: DreamyColors.brand(
-                      context,
-                    ).withValues(alpha: 0.36),
+                : AppVoiceInteractionAnchor(
+                    anchorIds: const <String>[
+                      'voice.setting.ai.proactive_care',
+                    ],
+                    child: Switch(
+                      value: _proactiveCareEnabled,
+                      onChanged: _updateProactiveCare,
+                      activeThumbColor: DreamyColors.brand(context),
+                      activeTrackColor: DreamyColors.brand(
+                        context,
+                      ).withValues(alpha: 0.36),
+                    ),
                   ),
           ),
           if (appVoicePlatformSupported())
@@ -1052,6 +1355,7 @@ class _SettingsPageState extends State<SettingsPage> {
               icon: Icons.record_voice_over_outlined,
               title: '阿月語音助理',
               subtitle: '喊醒詞、功能權限、聲音與語言',
+              voiceAnchorIds: const <String>['voice.settings.voice'],
               trailing: Icon(
                 Icons.chevron_right_rounded,
                 color: DreamyColors.textSubColor(context),
@@ -1075,15 +1379,18 @@ class _SettingsPageState extends State<SettingsPage> {
             icon: Icons.blur_on_outlined,
             title: '流體玻璃導覽列',
             subtitle: '啟用毛玻璃背景與果凍滑動效果',
-            trailing: Switch(
-              value: themeProvider.enableLiquidGlass,
-              onChanged: (value) {
-                themeProvider.setLiquidGlassEnabled(value);
-              },
-              activeThumbColor: DreamyColors.brand(context),
-              activeTrackColor: DreamyColors.brand(
-                context,
-              ).withValues(alpha: 0.36),
+            trailing: AppVoiceInteractionAnchor(
+              anchorIds: const <String>['voice.setting.ui.liquid_glass'],
+              child: Switch(
+                value: themeProvider.enableLiquidGlass,
+                onChanged: (value) {
+                  themeProvider.setLiquidGlassEnabled(value);
+                },
+                activeThumbColor: DreamyColors.brand(context),
+                activeTrackColor: DreamyColors.brand(
+                  context,
+                ).withValues(alpha: 0.36),
+              ),
             ),
           ),
           if (DreamyColors.isEtherealDrift(context))
@@ -1093,15 +1400,18 @@ class _SettingsPageState extends State<SettingsPage> {
               subtitle: themeProvider.otterDarkMode
                   ? '深夜療癒（Midnight Navy）'
                   : '日間水彩（暖米色）',
-              trailing: Switch(
-                value: themeProvider.otterDarkMode,
-                onChanged: (value) {
-                  themeProvider.setOtterDarkMode(value);
-                },
-                activeThumbColor: DreamyColors.brand(context),
-                activeTrackColor: DreamyColors.brand(
-                  context,
-                ).withValues(alpha: 0.36),
+              trailing: AppVoiceInteractionAnchor(
+                anchorIds: const <String>['voice.setting.ui.dark_mode'],
+                child: Switch(
+                  value: themeProvider.otterDarkMode,
+                  onChanged: (value) {
+                    themeProvider.setOtterDarkMode(value);
+                  },
+                  activeThumbColor: DreamyColors.brand(context),
+                  activeTrackColor: DreamyColors.brand(
+                    context,
+                  ).withValues(alpha: 0.36),
+                ),
               ),
             ),
           if (isMatchTestAccountId(_userId))
@@ -1162,8 +1472,9 @@ class _SettingsPageState extends State<SettingsPage> {
     required String subtitle,
     Widget? trailing,
     VoidCallback? onTap,
+    List<String> voiceAnchorIds = const <String>[],
   }) {
-    return PressableScale(
+    final tile = PressableScale(
       onTap: onTap,
       pressedScale: 0.98,
       child: Container(
@@ -1201,6 +1512,9 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
       ),
     );
+    return voiceAnchorIds.isEmpty
+        ? tile
+        : AppVoiceInteractionAnchor(anchorIds: voiceAnchorIds, child: tile);
   }
 
   Widget _buildLogoutButton() {
@@ -1259,6 +1573,10 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   void dispose() {
+    if (!widget.settingsTab) AppVoiceScopeRegistry.instance.unregister(this);
+    _profileSubscription?.cancel();
+    _postSubscription?.cancel();
+    _dataSubscription?.cancel();
     AppVoiceSettingsSync.instance.removeListener(_handleVoiceSettingsSync);
     _pushService.removeListener(_onPushStateChanged);
     _deviceLocationService.removeListener(_onDeviceLocationChanged);
@@ -1310,6 +1628,7 @@ class _ProfileEditPageState extends State<ProfileEditPage>
   String? _selectedRegion;
   int _voiceRevision = 0;
   bool _applyingVoicePatch = false;
+  late final Future<void> _voiceInitialization;
   final Set<String> _voiceFields = <String>{};
   final GlobalKey _nameVoiceKey = GlobalKey();
   final GlobalKey _phoneVoiceKey = GlobalKey();
@@ -1350,13 +1669,14 @@ class _ProfileEditPageState extends State<ProfileEditPage>
       controller.addListener(_noteProfileManualEdit);
     }
     AppVoiceScopeRegistry.instance.register(this);
-    unawaited(_initializeVoiceProfile());
+    _voiceInitialization = _initializeVoiceProfile();
+    unawaited(_voiceInitialization);
   }
 
   Future<void> _initializeVoiceProfile() async {
     await _loadProfileLocation();
     if (!mounted || widget.initialVoicePatch.isEmpty) return;
-    _applyVoiceProfilePatch(widget.initialVoicePatch);
+    await _applyVoiceProfilePatch(widget.initialVoicePatch);
   }
 
   void _noteProfileManualEdit() {
@@ -1375,10 +1695,17 @@ class _ProfileEditPageState extends State<ProfileEditPage>
     }
     if (action.intent == 'profile.patch') {
       final changes = action.arguments['changes'];
+      if (changes is Map &&
+          (changes.containsKey('city') || changes.containsKey('district'))) {
+        await _voiceInitialization;
+      }
+      if (!mounted) {
+        return const AppVoiceActionResult.failure('個人資料頁已關閉，沒有套用草稿。');
+      }
       if (changes is! Map) {
         return const AppVoiceActionResult.failure('沒有可套用的個人資料。');
       }
-      _applyVoiceProfilePatch(Map<String, dynamic>.from(changes));
+      await _applyVoiceProfilePatch(Map<String, dynamic>.from(changes));
       return const AppVoiceActionResult.success('個人資料語音草稿已更新。');
     }
     if (action.intent == 'profile.request_commit') {
@@ -1390,78 +1717,98 @@ class _ProfileEditPageState extends State<ProfileEditPage>
     return const AppVoiceActionResult.failure('這個個人資料操作目前不支援。');
   }
 
-  void _applyVoiceProfilePatch(Map<String, dynamic> changes) {
-    _applyingVoicePatch = true;
-    final applied = <String>{};
-    setState(() {
-      void assign(
-        String field,
-        TextEditingController controller,
-        Object? value,
-      ) {
-        final text = value?.toString().trim() ?? '';
-        if (text.isEmpty) return;
-        controller.value = TextEditingValue(
-          text: text,
-          selection: TextSelection.collapsed(offset: text.length),
-        );
-        applied.add(field);
-      }
+  Future<void> _applyVoiceProfilePatch(Map<String, dynamic> changes) async {
+    final fields =
+        <
+          ({
+            String name,
+            TextEditingController controller,
+            String value,
+            GlobalKey? key,
+          })
+        >[];
 
-      if (changes.containsKey('name')) {
-        assign('name', _nameController, changes['name']);
+    void collect(
+      String name,
+      TextEditingController controller,
+      Object? value, {
+      GlobalKey? key,
+    }) {
+      final text = value?.toString().trim() ?? '';
+      if (text.isNotEmpty) {
+        fields.add((name: name, controller: controller, value: text, key: key));
       }
-      if (changes.containsKey('phone')) {
-        final phone = changes['phone']?.toString() ?? '';
-        if (RegExp(r'^09\d{8}$').hasMatch(phone)) {
-          assign('phone', _phoneController, phone);
+    }
+
+    if (changes.containsKey('name')) {
+      collect('name', _nameController, changes['name'], key: _nameVoiceKey);
+    }
+    if (changes.containsKey('phone')) {
+      final phone = changes['phone']?.toString() ?? '';
+      if (RegExp(r'^09\d{8}$').hasMatch(phone)) {
+        collect('phone', _phoneController, phone, key: _phoneVoiceKey);
+      }
+    }
+    if (changes.containsKey('age')) {
+      final age = int.tryParse(changes['age']?.toString() ?? '');
+      if (age != null && age >= 18 && age <= 120) {
+        collect('age', _ageController, age, key: _ageVoiceKey);
+      }
+    }
+    if (changes.containsKey('userinfo')) {
+      collect(
+        'userinfo',
+        _userinfoController,
+        changes['userinfo'],
+        key: _userinfoVoiceKey,
+      );
+    }
+    if (!_deviceLocationService.state.enabled) {
+      if (changes.containsKey('city')) {
+        collect('city', _locationCityController, changes['city']);
+      }
+      if (changes.containsKey('district')) {
+        collect('district', _locationDistrictController, changes['district']);
+      }
+    }
+
+    final applied = <String>{};
+    _applyingVoicePatch = true;
+    try {
+      for (final field in fields) {
+        if (!mounted) return;
+        final target = field.key?.currentContext;
+        if (target != null && target.mounted) {
+          await Scrollable.ensureVisible(target, alignment: .25);
         }
-      }
-      if (changes.containsKey('age')) {
-        final age = int.tryParse(changes['age']?.toString() ?? '');
-        if (age != null && age >= 18 && age <= 120) {
-          assign('age', _ageController, age);
-        }
-      }
-      if (changes.containsKey('userinfo')) {
-        assign('userinfo', _userinfoController, changes['userinfo']);
+        if (!mounted) return;
+        await AppVoiceInteractionController.instance.typeText(
+          field.controller,
+          field.value,
+          anchorIds: <String>['voice.profile.${field.name}'],
+        );
+        applied.add(field.name);
       }
       final region = changes['region']?.toString();
       if (region != null && _taiwanCities.contains(region)) {
+        await AppVoiceInteractionController.instance.animateTap(
+          anchorIds: const <String>['voice.profile.region'],
+        );
         _selectedRegion = region;
         applied.add('region');
       }
-      if (!_deviceLocationService.state.enabled) {
-        if (changes.containsKey('city')) {
-          assign('city', _locationCityController, changes['city']);
-        }
-        if (changes.containsKey('district')) {
-          assign('district', _locationDistrictController, changes['district']);
-        }
+      if (mounted && applied.isNotEmpty) {
+        setState(() {
+          _voiceRevision++;
+          _voiceFields
+            ..clear()
+            ..addAll(applied);
+        });
       }
-      if (applied.isNotEmpty) {
-        _voiceRevision++;
-        _voiceFields
-          ..clear()
-          ..addAll(applied);
-      }
-    });
-    _applyingVoicePatch = false;
-    AppVoiceScopeRegistry.instance.changed(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final key = applied.contains('name')
-          ? _nameVoiceKey
-          : applied.contains('phone')
-          ? _phoneVoiceKey
-          : applied.contains('age')
-          ? _ageVoiceKey
-          : _userinfoVoiceKey;
-      final target = key.currentContext;
-      if (target != null) {
-        unawaited(Scrollable.ensureVisible(target, alignment: 0.25));
-      }
-    });
+    } finally {
+      _applyingVoicePatch = false;
+    }
+    if (mounted) AppVoiceScopeRegistry.instance.changed(this);
   }
 
   void _onDeviceLocationChanged() {
@@ -1627,73 +1974,92 @@ class _ProfileEditPageState extends State<ProfileEditPage>
                     radius: 28,
                     child: Column(
                       children: [
-                        AnimatedInputField(
-                          key: _nameVoiceKey,
-                          controller: _nameController,
-                          label: '暱稱',
-                          prefixIcon: Icons.person_outline,
-                          borderColor: _voiceFields.contains('name')
-                              ? Theme.of(context).colorScheme.primary
-                              : null,
-                          fillColor: _voiceFields.contains('name')
-                              ? Theme.of(
-                                  context,
-                                ).colorScheme.primary.withValues(alpha: 0.08)
-                              : null,
+                        AppVoiceInteractionAnchor(
+                          anchorIds: const <String>['voice.profile.name'],
+                          textController: _nameController,
+                          child: AnimatedInputField(
+                            key: _nameVoiceKey,
+                            controller: _nameController,
+                            label: '暱稱',
+                            prefixIcon: Icons.person_outline,
+                            borderColor: _voiceFields.contains('name')
+                                ? Theme.of(context).colorScheme.primary
+                                : null,
+                            fillColor: _voiceFields.contains('name')
+                                ? Theme.of(
+                                    context,
+                                  ).colorScheme.primary.withValues(alpha: 0.08)
+                                : null,
+                          ),
                         ),
                         const SizedBox(height: 16),
-                        AnimatedInputField(
-                          key: _phoneVoiceKey,
-                          controller: _phoneController,
-                          label: '電話',
-                          prefixIcon: Icons.phone_outlined,
-                          keyboardType: TextInputType.phone,
-                          borderColor: _voiceFields.contains('phone')
-                              ? Theme.of(context).colorScheme.primary
-                              : null,
-                          fillColor: _voiceFields.contains('phone')
-                              ? Theme.of(
-                                  context,
-                                ).colorScheme.primary.withValues(alpha: 0.08)
-                              : null,
+                        AppVoiceInteractionAnchor(
+                          anchorIds: const <String>['voice.profile.phone'],
+                          textController: _phoneController,
+                          child: AnimatedInputField(
+                            key: _phoneVoiceKey,
+                            controller: _phoneController,
+                            label: '電話',
+                            prefixIcon: Icons.phone_outlined,
+                            keyboardType: TextInputType.phone,
+                            borderColor: _voiceFields.contains('phone')
+                                ? Theme.of(context).colorScheme.primary
+                                : null,
+                            fillColor: _voiceFields.contains('phone')
+                                ? Theme.of(
+                                    context,
+                                  ).colorScheme.primary.withValues(alpha: 0.08)
+                                : null,
+                          ),
                         ),
                         const SizedBox(height: 16),
-                        AnimatedInputField(
-                          key: _ageVoiceKey,
-                          controller: _ageController,
-                          label: '年齡',
-                          prefixIcon: Icons.cake_outlined,
-                          keyboardType: TextInputType.number,
-                          borderColor: _voiceFields.contains('age')
-                              ? Theme.of(context).colorScheme.primary
-                              : null,
-                          fillColor: _voiceFields.contains('age')
-                              ? Theme.of(
-                                  context,
-                                ).colorScheme.primary.withValues(alpha: 0.08)
-                              : null,
+                        AppVoiceInteractionAnchor(
+                          anchorIds: const <String>['voice.profile.age'],
+                          textController: _ageController,
+                          child: AnimatedInputField(
+                            key: _ageVoiceKey,
+                            controller: _ageController,
+                            label: '年齡',
+                            prefixIcon: Icons.cake_outlined,
+                            keyboardType: TextInputType.number,
+                            borderColor: _voiceFields.contains('age')
+                                ? Theme.of(context).colorScheme.primary
+                                : null,
+                            fillColor: _voiceFields.contains('age')
+                                ? Theme.of(
+                                    context,
+                                  ).colorScheme.primary.withValues(alpha: 0.08)
+                                : null,
+                          ),
                         ),
                         const SizedBox(height: 16),
-                        _buildRegionDropdown(),
+                        AppVoiceInteractionAnchor(
+                          anchorIds: const <String>['voice.profile.region'],
+                          child: _buildRegionDropdown(),
+                        ),
                         const SizedBox(height: 16),
                         _buildProfileLocationEditor(),
                         const SizedBox(height: 16),
-                        AnimatedInputField(
-                          key: _userinfoVoiceKey,
-                          controller: _userinfoController,
-                          label: '自介',
-                          hint: '寫一點只有懂你的人才會懂的事',
-                          prefixIcon: Icons.description_outlined,
-                          maxLines: 5,
-                          maxLength: 500,
-                          borderColor: _voiceFields.contains('userinfo')
-                              ? Theme.of(context).colorScheme.primary
-                              : null,
-                          fillColor: _voiceFields.contains('userinfo')
-                              ? Theme.of(
-                                  context,
-                                ).colorScheme.primary.withValues(alpha: 0.08)
-                              : null,
+                        AppVoiceInteractionAnchor(
+                          anchorIds: const <String>['voice.profile.userinfo'],
+                          textController: _userinfoController,
+                          child: AnimatedInputField(
+                            key: _userinfoVoiceKey,
+                            controller: _userinfoController,
+                            label: '自介',
+                            hint: '寫一點只有懂你的人才會懂的事',
+                            prefixIcon: Icons.description_outlined,
+                            maxLines: 5,
+                            maxLength: 500,
+                            borderColor: _voiceFields.contains('userinfo')
+                                ? Theme.of(context).colorScheme.primary
+                                : null,
+                            fillColor: _voiceFields.contains('userinfo')
+                                ? Theme.of(
+                                    context,
+                                  ).colorScheme.primary.withValues(alpha: 0.08)
+                                : null,
+                          ),
                         ),
                       ],
                     ),
@@ -1854,22 +2220,30 @@ class _ProfileEditPageState extends State<ProfileEditPage>
             label: const Text('重新讀取所在地'),
           ),
         ] else ...[
-          AnimatedInputField(
-            controller: _locationCityController,
-            label: '城市／縣市',
-            hint: '例如：高雄市',
-            prefixIcon: Icons.location_city_outlined,
-            maxLength: 20,
-            counterText: '',
+          AppVoiceInteractionAnchor(
+            anchorIds: const <String>['voice.profile.city'],
+            textController: _locationCityController,
+            child: AnimatedInputField(
+              controller: _locationCityController,
+              label: '城市／縣市',
+              hint: '例如：高雄市',
+              prefixIcon: Icons.location_city_outlined,
+              maxLength: 20,
+              counterText: '',
+            ),
           ),
           const SizedBox(height: 12),
-          AnimatedInputField(
-            controller: _locationDistrictController,
-            label: '行政區',
-            hint: '例如：鹽埕區',
-            prefixIcon: Icons.place_outlined,
-            maxLength: 20,
-            counterText: '',
+          AppVoiceInteractionAnchor(
+            anchorIds: const <String>['voice.profile.district'],
+            textController: _locationDistrictController,
+            child: AnimatedInputField(
+              controller: _locationDistrictController,
+              label: '行政區',
+              hint: '例如：鹽埕區',
+              prefixIcon: Icons.place_outlined,
+              maxLength: 20,
+              counterText: '',
+            ),
           ),
         ],
       ],
@@ -2203,6 +2577,7 @@ class DriftSettingsPage extends StatelessWidget {
             icon: Icons.person_outline_rounded,
             title: '編輯個人資料',
             subtitle: '讓 阿月看見更立體的你',
+            voiceAnchorIds: const <String>['voice.profile.edit'],
             trailing: Icon(
               Icons.chevron_right_rounded,
               color: DreamyColors.brand(context),
@@ -2224,6 +2599,7 @@ class DriftSettingsPage extends StatelessWidget {
             icon: Icons.psychology_alt_outlined,
             title: '阿月記住的事',
             subtitle: '查看並撤銷不正確的長期偏好',
+            voiceAnchorIds: const <String>['voice.profile.memory'],
             trailing: Icon(
               Icons.chevron_right_rounded,
               color: DreamyColors.brand(context),
@@ -2240,19 +2616,41 @@ class DriftSettingsPage extends StatelessWidget {
           _driftDivider(context),
           _driftTile(
             context,
+            icon: Icons.calendar_month_outlined,
+            title: '行事曆設定',
+            subtitle: '阿月讀取權限與 Google 日曆',
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              color: DreamyColors.brand(context),
+            ),
+            onTap: userId == null
+                ? null
+                : () => Navigator.push<void>(
+                    context,
+                    AppPageRoute(
+                      builder: (_) => CalendarSettingsPage(userId: userId!),
+                    ),
+                  ),
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
             icon: Icons.my_location_rounded,
             title: '定位',
             subtitle: deviceLocationState.subtitle,
-            trailing: Switch(
-              value: deviceLocationState.enabled,
-              onChanged:
-                  userId == null ||
-                      deviceLocationState.isBusy ||
-                      !deviceLocationState.isSupported
-                  ? null
-                  : onDeviceLocationChanged,
-              activeThumbColor: DreamyColors.brand(context),
-              activeTrackColor: DreamyColors.bubbleUser(context),
+            trailing: AppVoiceInteractionAnchor(
+              anchorIds: const <String>['voice.setting.location.enabled'],
+              child: Switch(
+                value: deviceLocationState.enabled,
+                onChanged:
+                    userId == null ||
+                        deviceLocationState.isBusy ||
+                        !deviceLocationState.isSupported
+                    ? null
+                    : onDeviceLocationChanged,
+                activeThumbColor: DreamyColors.brand(context),
+                activeTrackColor: DreamyColors.bubbleUser(context),
+              ),
             ),
           ),
           _driftDivider(context),
@@ -2272,13 +2670,18 @@ class DriftSettingsPage extends StatelessWidget {
                         : onRepairNotifications,
                     icon: const Icon(Icons.refresh_rounded),
                   ),
-                Switch(
-                  value: notificationPreferences.globalEnabled,
-                  onChanged: isSavingNotifications
-                      ? null
-                      : onUpdateGlobalNotifications,
-                  activeThumbColor: DreamyColors.brand(context),
-                  activeTrackColor: DreamyColors.bubbleUser(context),
+                AppVoiceInteractionAnchor(
+                  anchorIds: const <String>[
+                    'voice.setting.notifications.global',
+                  ],
+                  child: Switch(
+                    value: notificationPreferences.globalEnabled,
+                    onChanged: isSavingNotifications
+                        ? null
+                        : onUpdateGlobalNotifications,
+                    activeThumbColor: DreamyColors.brand(context),
+                    activeTrackColor: DreamyColors.bubbleUser(context),
+                  ),
                 ),
               ],
             ),
@@ -2298,11 +2701,16 @@ class DriftSettingsPage extends StatelessWidget {
                       color: DreamyColors.brand(context),
                     ),
                   )
-                : Switch(
-                    value: proactiveCareEnabled,
-                    onChanged: onUpdateProactiveCare,
-                    activeThumbColor: DreamyColors.brand(context),
-                    activeTrackColor: DreamyColors.bubbleUser(context),
+                : AppVoiceInteractionAnchor(
+                    anchorIds: const <String>[
+                      'voice.setting.ai.proactive_care',
+                    ],
+                    child: Switch(
+                      value: proactiveCareEnabled,
+                      onChanged: onUpdateProactiveCare,
+                      activeThumbColor: DreamyColors.brand(context),
+                      activeTrackColor: DreamyColors.bubbleUser(context),
+                    ),
                   ),
           ),
           _driftDivider(context),
@@ -2312,6 +2720,7 @@ class DriftSettingsPage extends StatelessWidget {
               icon: Icons.record_voice_over_outlined,
               title: '阿月語音助理',
               subtitle: '喊醒詞、功能權限、聲音與語言',
+              voiceAnchorIds: const <String>['voice.settings.voice'],
               trailing: Icon(
                 Icons.chevron_right_rounded,
                 color: DreamyColors.brand(context),
@@ -2332,11 +2741,15 @@ class DriftSettingsPage extends StatelessWidget {
             icon: Icons.blur_on_outlined,
             title: '流體玻璃導覽列',
             subtitle: '啟用毛玻璃背景與果凍滑動效果',
-            trailing: Switch(
-              value: themeProvider.enableLiquidGlass,
-              onChanged: (value) => themeProvider.setLiquidGlassEnabled(value),
-              activeThumbColor: DreamyColors.brand(context),
-              activeTrackColor: DreamyColors.bubbleUser(context),
+            trailing: AppVoiceInteractionAnchor(
+              anchorIds: const <String>['voice.setting.ui.liquid_glass'],
+              child: Switch(
+                value: themeProvider.enableLiquidGlass,
+                onChanged: (value) =>
+                    themeProvider.setLiquidGlassEnabled(value),
+                activeThumbColor: DreamyColors.brand(context),
+                activeTrackColor: DreamyColors.bubbleUser(context),
+              ),
             ),
           ),
           _driftDivider(context),
@@ -2347,11 +2760,14 @@ class DriftSettingsPage extends StatelessWidget {
             subtitle: themeProvider.otterDarkMode
                 ? '深夜療癒（Midnight Navy）'
                 : '日間水彩（暖米色）',
-            trailing: Switch(
-              value: themeProvider.otterDarkMode,
-              onChanged: (value) => themeProvider.setOtterDarkMode(value),
-              activeThumbColor: DreamyColors.brand(context),
-              activeTrackColor: DreamyColors.bubbleUser(context),
+            trailing: AppVoiceInteractionAnchor(
+              anchorIds: const <String>['voice.setting.ui.dark_mode'],
+              child: Switch(
+                value: themeProvider.otterDarkMode,
+                onChanged: (value) => themeProvider.setOtterDarkMode(value),
+                activeThumbColor: DreamyColors.brand(context),
+                activeTrackColor: DreamyColors.bubbleUser(context),
+              ),
             ),
           ),
           if (isMatchTestAccountId(userId)) ...[
@@ -2426,8 +2842,9 @@ class DriftSettingsPage extends StatelessWidget {
     required String subtitle,
     Widget? trailing,
     VoidCallback? onTap,
+    List<String> voiceAnchorIds = const <String>[],
   }) {
-    return PressableScale(
+    final tile = PressableScale(
       onTap: onTap,
       pressedScale: 0.98,
       child: Container(
@@ -2472,6 +2889,9 @@ class DriftSettingsPage extends StatelessWidget {
         ),
       ),
     );
+    return voiceAnchorIds.isEmpty
+        ? tile
+        : AppVoiceInteractionAnchor(anchorIds: voiceAnchorIds, child: tile);
   }
 
   Widget _driftDivider(BuildContext context) => Container(

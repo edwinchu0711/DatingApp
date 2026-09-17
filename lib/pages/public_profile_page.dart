@@ -9,7 +9,11 @@ import 'package:flutter/material.dart';
 import '../models/post_model.dart';
 import '../navigation/app_page_route.dart';
 import '../services/auth_service.dart';
+import '../services/post_cache_repository.dart';
 import '../services/post_service.dart';
+import '../services/app_voice/app_voice_interaction.dart';
+import '../services/app_voice/app_voice_models.dart';
+import '../services/app_voice/app_voice_scope.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
 import '../widgets/profile_post_grid.dart';
@@ -19,25 +23,31 @@ class PublicProfilePage extends StatefulWidget {
   final String userId;
   final String userName;
   final String? userPhotoId;
+  final AuthService? authService;
+  final PostService? postService;
 
   const PublicProfilePage({
     super.key,
     required this.userId,
     required this.userName,
     this.userPhotoId,
+    this.authService,
+    this.postService,
   });
 
   @override
   State<PublicProfilePage> createState() => _PublicProfilePageState();
 }
 
-class _PublicProfilePageState extends State<PublicProfilePage> {
-  final AuthService _authService = AuthService();
-  final PostService _postService = PostService();
+class _PublicProfilePageState extends State<PublicProfilePage>
+    implements AppVoiceTargetScope {
+  late final AuthService _authService = widget.authService ?? AuthService();
+  late final PostService _postService = widget.postService ?? PostService();
   final ScrollController _scrollController = ScrollController();
 
   final int _profileEpoch = AppSession.instance.epoch;
   StreamSubscription<ProfileUpdate>? _profileSubscription;
+  StreamSubscription<PostUpdate>? _postSubscription;
   bool _isLoadingPosts = true;
   bool _isLoadingMore = false;
   bool _hasMore = true;
@@ -45,10 +55,143 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
 
   Map<String, dynamic>? _userProfileData;
   List<PostModel> _posts = [];
+  static int _voiceSurfaceSequence = 0;
+  late final String _voiceSurface =
+      'surface-public-profile-${++_voiceSurfaceSequence}';
+  int _voiceRevision = 1;
+  String? _selectedPostRef;
+  ModalRoute<dynamic>? _route;
+  bool _tickerModeEnabled = true;
+
+  @override
+  bool get isCurrent =>
+      mounted &&
+      _route?.isCurrent == true &&
+      _tickerModeEnabled &&
+      AppSession.instance.epoch == _profileEpoch &&
+      AppSession.instance.userId != null;
+
+  String _voicePostLabel(PostModel post, int index) {
+    final caption = post.caption?.replaceAll(RegExp(r'\s+'), ' ').trim() ?? '';
+    if (caption.isEmpty) return '第${index + 1}篇貼文';
+    final preview = caption.length > 80
+        ? '${caption.substring(0, 80)}…'
+        : caption;
+    return '第${index + 1}篇：$preview';
+  }
+
+  List<AppVoiceTarget> _voicePostTargets() => <AppVoiceTarget>[
+    for (final (index, post) in _posts.take(20).indexed)
+      AppVoiceTarget(
+        key: post.id,
+        kind: 'post',
+        label: _voicePostLabel(post, index),
+        localId: post.id,
+        revision: _voiceRevision,
+        actions: const <String>['post.open'],
+      ).withRef('$_voiceSurface-$_voiceRevision-${index + 1}'),
+  ];
+
+  Map<String, dynamic> _voiceScreenContent() => <String, dynamic>{
+    'kind': 'public_profile',
+    'content_permission': 'chat_list',
+    'title': '$_displayName 的個人頁面',
+    'item_count': _posts.length + 1,
+    'truncated': _hasMore || _posts.length > 20,
+    'items': <Map<String, dynamic>>[
+      <String, dynamic>{
+        'title': _displayName,
+        'summary': '所在地：$_region；年齡：$_age；性別：$_gender；自我介紹：$_bio',
+      },
+      for (final (index, post) in _posts.take(19).indexed)
+        <String, dynamic>{
+          'title': _voicePostLabel(post, index),
+          'summary': post.caption ?? '',
+          'date': post.createdAt.toLocal().toIso8601String().split('T').first,
+        },
+    ],
+  };
+
+  @override
+  AppVoicePageContext get voiceContext {
+    final targets = _voicePostTargets();
+    return AppVoicePageContext(
+      scope: 'public_profile',
+      revision: _voiceRevision,
+      screen: <String, dynamic>{
+        'surface_id': _voiceSurface,
+        'ready': !_isLoadingPosts && isCurrent,
+        'items': <Map<String, dynamic>>[
+          for (final target in targets) target.toJson(),
+        ],
+        'selected_ref':
+            targets
+                .where((target) => target.ref == _selectedPostRef)
+                .firstOrNull
+                ?.ref ??
+            '',
+        'available_actions': const <String>['post.open', 'ui.target.select'],
+        'truncated': _hasMore || _posts.length > targets.length,
+        'content': _voiceScreenContent(),
+      },
+    );
+  }
+
+  @override
+  AppVoiceTarget? resolveTarget(String ref) => !isCurrent || _isLoadingPosts
+      ? null
+      : _voicePostTargets().where((target) => target.ref == ref).firstOrNull;
+
+  @override
+  Future<AppVoiceActionResult> executeVoiceAction(AppVoiceAction action) async {
+    if (action.scope != 'public_profile' ||
+        action.baseRevision != _voiceRevision) {
+      return const AppVoiceActionResult.failure(
+        '這個人的個人頁面已更新，請重新讀取畫面。',
+        errorCode: 'stale_target',
+      );
+    }
+    final target = resolveTarget(
+      action.arguments['target_ref']?.toString() ?? '',
+    );
+    if (target == null) {
+      return const AppVoiceActionResult.failure(
+        '貼文項目已失效，請重新讀取畫面。',
+        errorCode: 'stale_target',
+      );
+    }
+    final post = _posts.where((post) => post.id == target.localId).firstOrNull;
+    if (post == null) {
+      return const AppVoiceActionResult.failure(
+        '找不到這篇貼文。',
+        errorCode: 'stale_target',
+      );
+    }
+    if (action.intent == 'ui.target.select') {
+      setState(() => _selectedPostRef = target.ref);
+      AppVoiceScopeRegistry.instance.changed(this);
+      return AppVoiceActionResult.success('已選取${target.label}。');
+    }
+    if (action.intent != 'post.open') {
+      return const AppVoiceActionResult.failure(
+        '這個人的個人頁面不支援這項操作。',
+        errorCode: 'unsupported',
+      );
+    }
+    unawaited(_openPost(post));
+    return AppVoiceActionResult.success('${target.label}已開啟。');
+  }
+
+  void _voiceChanged() {
+    _voiceRevision++;
+    _selectedPostRef = null;
+    AppVoiceScopeRegistry.instance.changed(this);
+  }
 
   @override
   void initState() {
     super.initState();
+    AppVoiceScopeRegistry.instance.register(this);
     _scrollController.addListener(_onScroll);
     _profileSubscription = AuthService.profileUpdates.listen((update) {
       if (!mounted ||
@@ -58,14 +201,48 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
         return;
       }
       setState(() => _userProfileData = update.document.data);
+      _voiceChanged();
     });
+    _postSubscription = PostCacheRepository.instance.updates.listen(
+      _onPostUpdate,
+    );
     _loadProfileData();
     _loadPosts();
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+    _tickerModeEnabled = TickerMode.valuesOf(context).enabled;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) AppVoiceScopeRegistry.instance.navigationChanged();
+    });
+  }
+
+  void _onPostUpdate(PostUpdate update) {
+    if (!mounted ||
+        update.ownerId != AppSession.instance.userId ||
+        AppSession.instance.epoch != _profileEpoch ||
+        update.subjectId != widget.userId ||
+        update.snapshot == null) {
+      return;
+    }
+    final snapshot = update.snapshot!;
+    setState(() {
+      _posts = List<PostModel>.of(snapshot.items);
+      _hasMore = snapshot.hasMore;
+      _isLoadingPosts = false;
+      _loadError = false;
+    });
+    _voiceChanged();
+  }
+
+  @override
   void dispose() {
+    AppVoiceScopeRegistry.instance.unregister(this);
     _profileSubscription?.cancel();
+    _postSubscription?.cancel();
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     super.dispose();
@@ -90,17 +267,19 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
       setState(() {
         _userProfileData = doc.data;
       });
+      _voiceChanged();
     } catch (_) {
       // Ignore if fail, fallbacks will handle
     }
   }
 
-  Future<void> _loadPosts() async {
+  Future<void> _loadPosts({bool forceRefresh = false}) async {
     try {
       final page = await _postService.listPosts(
         userId: widget.userId,
         limit: 12,
         offset: 0,
+        forceRefresh: forceRefresh,
       );
       if (!mounted) return;
       setState(() {
@@ -109,12 +288,14 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
         _isLoadingPosts = false;
         _loadError = false;
       });
+      _voiceChanged();
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _isLoadingPosts = false;
         _loadError = true;
       });
+      _voiceChanged();
     }
   }
 
@@ -132,6 +313,7 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
         _hasMore = page.hasMore;
         _isLoadingMore = false;
       });
+      _voiceChanged();
     } catch (_) {
       if (!mounted) return;
       setState(() => _isLoadingMore = false);
@@ -147,6 +329,7 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
           isOwner: false,
           onDeleted: () {},
           postService: _postService,
+          profileLoader: (userId) => _authService.getUserProfile(userId),
         ),
       ),
     );
@@ -227,7 +410,7 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
               onRefresh: () async {
                 await Future.wait([
                   _loadProfileData(forceRefresh: true),
-                  _loadPosts(),
+                  _loadPosts(forceRefresh: true),
                 ]);
               },
               child: ListView(
@@ -282,11 +465,14 @@ class _PublicProfilePageState extends State<PublicProfilePage> {
     return Positioned(
       top: MediaQuery.paddingOf(context).top + 8,
       left: 16,
-      child: DriftGlassCircleButton(
-        onTap: () => Navigator.pop(context),
-        icon: Icons.arrow_back_rounded,
-        size: 40,
-        iconColor: DreamyColors.textPrimaryColor(context),
+      child: AppVoiceInteractionAnchor(
+        anchorIds: const <String>['voice.navigation.back'],
+        child: DriftGlassCircleButton(
+          onTap: () => Navigator.pop(context),
+          icon: Icons.arrow_back_rounded,
+          size: 40,
+          iconColor: DreamyColors.textPrimaryColor(context),
+        ),
       ),
     );
   }

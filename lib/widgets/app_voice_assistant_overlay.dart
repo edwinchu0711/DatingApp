@@ -5,10 +5,16 @@ import 'package:flutter/material.dart';
 import '../services/app_session.dart';
 import '../services/onboarding_access_controller.dart';
 import '../services/app_voice/app_voice_coordinator.dart';
+import '../services/app_voice/app_voice_interaction.dart';
 import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_preferences.dart';
 import '../services/app_voice/app_voice_platform.dart';
 import '../theme/app_typography.dart';
+
+const double _appContentMaxWidth = 1200;
+const double _voiceSplitBreakpoint = 840;
+const double _voicePanelMinWidth = 360;
+const double _voicePanelMaxWidth = 520;
 
 class AppVoiceAssistantOverlay extends StatefulWidget {
   final Widget child;
@@ -55,6 +61,9 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
 
   void _preferencesChanged() {
     if (!_preferences.mascotVisible) unawaited(_coordinator.stopAndCollapse());
+    if (_preferences.interactionMode == AppVoiceInteractionMode.direct) {
+      _coordinator.interaction.cancelVisuals();
+    }
     if (mounted) setState(() {});
   }
 
@@ -69,6 +78,7 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
   @override
   void dispose() {
     _preferences.removeListener(_preferencesChanged);
+    _coordinator.interaction.clearEnvironment();
     if (_ownsCoordinator) _coordinator.dispose();
     super.dispose();
   }
@@ -138,26 +148,50 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
       child: AnimatedBuilder(
         animation: Listenable.merge([
           _coordinator,
+          _coordinator.interaction,
           _preferences,
           AppSession.instance,
           OnboardingAccessController.instance,
         ]),
         builder: (context, _) {
-          if (!_visible) return widget.child;
           final media = MediaQuery.of(context);
           final isFullScreen = _coordinator.expanded && _fullScreen;
-          // Keep the tappable mascot above the keyboard and clear of the
-          // full-screen header/footer; use the same bounds when saving a drag.
-          final padding = EdgeInsets.only(
-            top: media.padding.top + (isFullScreen ? 64 : 0),
-            bottom:
-                (media.viewInsets.bottom > media.padding.bottom
-                    ? media.viewInsets.bottom
-                    : media.padding.bottom) +
-                (isFullScreen ? 76 : 0),
-          );
           return LayoutBuilder(
             builder: (context, constraints) {
+              final splitLayout =
+                  isFullScreen &&
+                  media.orientation == Orientation.landscape &&
+                  constraints.maxWidth >= _voiceSplitBreakpoint;
+              final panelWidth = splitLayout
+                  ? _voicePanelWidth(constraints.maxWidth)
+                  : 0.0;
+              final page = _buildPageFrame(
+                media: media,
+                constraints: constraints,
+                splitLayout: splitLayout,
+                panelWidth: panelWidth,
+              );
+              if (!_visible) return page;
+
+              // Keep the tappable mascot above the keyboard and clear of the
+              // full-screen header/footer; use the same bounds when saving a
+              // drag.
+              final padding = EdgeInsets.only(
+                top: media.padding.top + (isFullScreen ? 64 : 0),
+                bottom:
+                    (media.viewInsets.bottom > media.padding.bottom
+                        ? media.viewInsets.bottom
+                        : media.padding.bottom) +
+                    (isFullScreen ? 76 : 0),
+              );
+              _coordinator.interaction.updateEnvironment(
+                constraints.biggest,
+                reduceMotion: media.disableAnimations,
+              );
+              final interactionPreviewOnLeft =
+                  _coordinator.interaction.typingPreview.isNotEmpty &&
+                  _coordinator.interaction.position.dx >
+                      constraints.maxWidth * .62;
               final position = _positionFor(constraints, padding);
               final bubbleWidth = (constraints.maxWidth - 24).clamp(0.0, 286.0);
               final maxBubbleX = (constraints.maxWidth - bubbleWidth - 12)
@@ -171,12 +205,35 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
                 fit: StackFit.expand,
                 clipBehavior: Clip.none,
                 children: [
-                  widget.child,
+                  page,
+                  AnimatedPositioned(
+                    key: const Key('app_voice_interaction_cursor_position'),
+                    duration: AppVoiceInteractionController.movementDuration,
+                    curve: Curves.easeOutCubic,
+                    left:
+                        _coordinator.interaction.position.dx -
+                        (interactionPreviewOnLeft ? 168 : 22),
+                    top: _coordinator.interaction.position.dy - 24,
+                    child: IgnorePointer(
+                      child: AnimatedOpacity(
+                        duration: const Duration(milliseconds: 100),
+                        opacity: _coordinator.interaction.visible ? 1 : 0,
+                        child: RepaintBoundary(
+                          child: _AppVoiceInteractionCursor(
+                            controller: _coordinator.interaction,
+                            previewOnLeft: interactionPreviewOnLeft,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                   if (_coordinator.expanded && _fullScreen)
                     Positioned.fill(
+                      key: const Key('app_voice_fullscreen_layer'),
                       child: _VoiceConversationSheet(
                         coordinator: _coordinator,
                         onMinimize: () => setState(() => _fullScreen = false),
+                        splitLayout: splitLayout,
                       ),
                     ),
                   if (_coordinator.expanded && !_fullScreen)
@@ -258,6 +315,176 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
       ),
     );
   }
+
+  static double _voicePanelWidth(double availableWidth) => (availableWidth * .4)
+      .clamp(_voicePanelMinWidth, _voicePanelMaxWidth)
+      .toDouble();
+
+  Widget _buildPageFrame({
+    required MediaQueryData media,
+    required BoxConstraints constraints,
+    required bool splitLayout,
+    required double panelWidth,
+  }) {
+    final availableWidth = constraints.maxWidth;
+    final pageWidth = splitLayout
+        ? (availableWidth - panelWidth).clamp(0.0, availableWidth).toDouble()
+        : availableWidth;
+    final contentWidth = pageWidth > _appContentMaxWidth
+        ? _appContentMaxWidth
+        : pageWidth;
+    return Align(
+      key: const Key('app_content_frame'),
+      alignment: Alignment.centerLeft,
+      child: SizedBox(
+        width: pageWidth,
+        height: constraints.maxHeight,
+        child: Center(
+          child: ConstrainedBox(
+            key: const Key('app_content_frame_content'),
+            constraints: const BoxConstraints(maxWidth: _appContentMaxWidth),
+            child: MediaQuery(
+              data: media.copyWith(size: Size(contentWidth, media.size.height)),
+              child: widget.child,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AppVoiceInteractionCursor extends StatelessWidget {
+  const _AppVoiceInteractionCursor({
+    required this.controller,
+    required this.previewOnLeft,
+  });
+
+  final AppVoiceInteractionController controller;
+  final bool previewOnLeft;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final preview = controller.typingPreview;
+    return SizedBox(
+      key: const Key('app_voice_interaction_cursor'),
+      width: preview.isEmpty ? 48 : 190,
+      height: preview.isEmpty ? 52 : 96,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          if (controller.pulse > 0)
+            Positioned(
+              left: previewOnLeft ? 148 : 2,
+              top: 5,
+              child: TweenAnimationBuilder<double>(
+                key: ValueKey<int>(controller.pulse),
+                tween: Tween<double>(begin: .55, end: 1.45),
+                duration: const Duration(milliseconds: 260),
+                curve: Curves.easeOut,
+                builder: (context, value, _) => Opacity(
+                  opacity: (1.45 - value).clamp(0, 1),
+                  child: Transform.scale(
+                    scale: value,
+                    child: Container(
+                      key: const Key('app_voice_interaction_ripple'),
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: colors.primary.withValues(alpha: .8),
+                          width: 2,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          Positioned(
+            left: previewOnLeft ? 146 : 0,
+            child: AnimatedScale(
+              scale: controller.pressed ? .84 : 1,
+              duration: const Duration(milliseconds: 80),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: colors.primaryContainer.withValues(alpha: .96),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: colors.primary.withValues(alpha: .55),
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: colors.shadow.withValues(alpha: .24),
+                      blurRadius: 10,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      Icon(
+                        Icons.touch_app_rounded,
+                        color: colors.onPrimaryContainer,
+                        size: 25,
+                      ),
+                      Positioned(
+                        right: 0,
+                        bottom: 0,
+                        child: ClipOval(
+                          child: Image.asset(
+                            'assets/images/NavBar 愛心.webp',
+                            width: 17,
+                            height: 17,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (preview.isNotEmpty)
+            Positioned(
+              key: const Key('app_voice_typing_preview'),
+              left: previewOnLeft ? 0 : 48,
+              top: 8,
+              child: Material(
+                elevation: 4,
+                color: colors.surface.withValues(alpha: .97),
+                borderRadius: BorderRadius.circular(14),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 138),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 7,
+                    ),
+                    child: Text(
+                      preview,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        height: 1.3,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 class _CompactVoiceBubble extends StatelessWidget {
@@ -302,6 +529,30 @@ class _CompactVoiceBubble extends StatelessWidget {
                 ),
               ],
             ),
+            if (coordinator.activeTaskCount > 0)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  key: const Key('app_voice_task_summary'),
+                  children: [
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        coordinator.attentionTaskCount > 0
+                            ? '${coordinator.attentionTaskCount} 項需要處理'
+                                  '${coordinator.runningTaskCount > 0 ? '，${coordinator.runningTaskCount} 項執行中' : ''}'
+                            : '${coordinator.runningTaskCount} 項任務進行中',
+                        style: Theme.of(context).textTheme.labelSmall,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             Flexible(
               child: SingleChildScrollView(
                 child: Align(
@@ -311,6 +562,8 @@ class _CompactVoiceBubble extends StatelessWidget {
                         ? coordinator.assistantReply
                         : coordinator.message,
                     key: const Key('app_voice_message'),
+                    softWrap: true,
+                    overflow: TextOverflow.visible,
                     style: Theme.of(
                       context,
                     ).textTheme.bodyMedium?.copyWith(height: 1.5),
@@ -339,9 +592,11 @@ class _VoiceConversationSheet extends StatefulWidget {
   const _VoiceConversationSheet({
     required this.coordinator,
     required this.onMinimize,
+    required this.splitLayout,
   });
   final AppVoiceCoordinator coordinator;
   final VoidCallback onMinimize;
+  final bool splitLayout;
   @override
   State<_VoiceConversationSheet> createState() =>
       _VoiceConversationSheetState();
@@ -352,6 +607,7 @@ class _VoiceConversationSheetState extends State<_VoiceConversationSheet> {
 
   final ScrollController _scroll = ScrollController();
   String _lastContent = '';
+  bool _tasksExpanded = true;
 
   @override
   void dispose() {
@@ -380,230 +636,992 @@ class _VoiceConversationSheetState extends State<_VoiceConversationSheet> {
         });
       }
     }
-    return Material(
-      type: MaterialType.transparency,
-      child: Stack(
-        key: const Key('app_voice_fullscreen'),
-        children: [
-          Positioned.fill(
-            child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      colors.primaryContainer.withValues(alpha: .82),
-                      colors.surface.withValues(alpha: .48),
-                      colors.secondaryContainer.withValues(alpha: .85),
-                    ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final panel = Material(
+          key: widget.splitLayout ? const Key('app_voice_split_panel') : null,
+          type: widget.splitLayout
+              ? MaterialType.card
+              : MaterialType.transparency,
+          color: widget.splitLayout
+              ? colors.surface.withValues(alpha: .98)
+              : null,
+          elevation: widget.splitLayout ? 12 : 0,
+          shadowColor: colors.shadow.withValues(alpha: .32),
+          clipBehavior: widget.splitLayout ? Clip.antiAlias : Clip.none,
+          shape: widget.splitLayout
+              ? RoundedRectangleBorder(
+                  side: BorderSide(
+                    color: colors.outlineVariant.withValues(alpha: .8),
                   ),
-                ),
-              ),
-            ),
-          ),
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              child: Column(
-                children: [
-                  Material(
-                    color: colors.surface.withValues(alpha: .88),
-                    borderRadius: BorderRadius.circular(24),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: Row(
-                        children: [
-                          Image.asset(
-                            'assets/images/NavBar 愛心.webp',
-                            width: 38,
-                            height: 46,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              '和阿月說說話',
-                              style: Theme.of(context).textTheme.titleSmall,
-                            ),
-                          ),
-                          IconButton(
-                            key: const Key('app_voice_minimize'),
-                            tooltip: '簡易模式',
-                            onPressed: widget.onMinimize,
-                            icon: const Icon(Icons.close_fullscreen_rounded),
-                          ),
-                          IconButton(
-                            tooltip: '結束語音',
-                            onPressed: coordinator.stopAndCollapse,
-                            icon: const Icon(Icons.close_rounded),
-                          ),
+                  borderRadius: const BorderRadius.horizontal(
+                    left: Radius.circular(26),
+                  ),
+                )
+              : null,
+          child: Stack(
+            key: const Key('app_voice_fullscreen'),
+            children: [
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          colors.primaryContainer.withValues(alpha: .82),
+                          colors.surface.withValues(alpha: .48),
+                          colors.secondaryContainer.withValues(alpha: .85),
                         ],
                       ),
                     ),
                   ),
-                  const SizedBox(height: 16),
-                  Expanded(
-                    child: entries.isEmpty
-                        ? Center(
-                            child: Material(
-                              key: const Key(
-                                'app_voice_fullscreen_status_surface',
+                ),
+              ),
+              SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                  child: Column(
+                    children: [
+                      Material(
+                        color: colors.surface.withValues(alpha: .88),
+                        borderRadius: BorderRadius.circular(24),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Row(
+                            children: [
+                              Image.asset(
+                                'assets/images/NavBar 愛心.webp',
+                                width: 38,
+                                height: 46,
                               ),
-                              color: colors.surface.withValues(alpha: .94),
-                              elevation: 2,
-                              borderRadius: BorderRadius.circular(14),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                  vertical: 10,
-                                ),
+                              const SizedBox(width: 10),
+                              Expanded(
                                 child: Text(
-                                  coordinator.message,
-                                  key: const Key('app_voice_fullscreen_status'),
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: _fullScreenStatusFontSize,
-                                    height: 1.5,
-                                    fontWeight: FontWeight.w400,
-                                    color: colors.onSurfaceVariant,
-                                    decoration: TextDecoration.none,
-                                  ),
+                                  '和阿月說說話',
+                                  style: Theme.of(context).textTheme.titleSmall,
                                 ),
+                              ),
+                              IconButton(
+                                key: const Key('app_voice_minimize'),
+                                tooltip: '簡易模式',
+                                onPressed: widget.onMinimize,
+                                icon: const Icon(
+                                  Icons.close_fullscreen_rounded,
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: '結束語音',
+                                onPressed: coordinator.stopAndCollapse,
+                                icon: const Icon(Icons.close_rounded),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (coordinator.permissionRepair != null ||
+                          coordinator.guide != null ||
+                          coordinator.tasks.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 220),
+                          child: Material(
+                            key: const Key('app_voice_assistance_cards'),
+                            color: colors.surface.withValues(alpha: .98),
+                            clipBehavior: Clip.antiAlias,
+                            shape: RoundedRectangleBorder(
+                              side: BorderSide(
+                                color: colors.outlineVariant.withValues(
+                                  alpha: .9,
+                                ),
+                              ),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.all(6),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (coordinator.permissionRepair != null)
+                                    _PermissionRepairCard(
+                                      repair: coordinator.permissionRepair!,
+                                      onOpen:
+                                          coordinator.openPermissionSettings,
+                                      onDismiss:
+                                          coordinator.dismissPermissionRepair,
+                                    ),
+                                  if (coordinator.permissionRepair != null &&
+                                      (coordinator.guide != null ||
+                                          coordinator.tasks.isNotEmpty))
+                                    const SizedBox(height: 8),
+                                  if (coordinator.guide != null)
+                                    _GuideCoachCard(
+                                      guide: coordinator.guide!,
+                                      onPrevious: coordinator.previousGuideStep,
+                                      onNext: coordinator.nextGuideStep,
+                                      onDismiss: coordinator.dismissGuide,
+                                      onOpenDestination:
+                                          coordinator.openGuideDestination,
+                                    ),
+                                  if (coordinator.guide != null &&
+                                      coordinator.tasks.isNotEmpty)
+                                    const SizedBox(height: 8),
+                                  if (coordinator.tasks.isNotEmpty)
+                                    _VoiceTaskTray(
+                                      tasks: coordinator.tasks,
+                                      expanded: _tasksExpanded,
+                                      onToggle: () => setState(
+                                        () => _tasksExpanded = !_tasksExpanded,
+                                      ),
+                                      onCancel: coordinator.cancelTask,
+                                      onRetry: coordinator.retryTask,
+                                      onDismiss: coordinator.dismissTask,
+                                      onUndo: coordinator.undoTask,
+                                      onSubmitInput:
+                                          coordinator.submitTaskInput,
+                                    ),
+                                ],
                               ),
                             ),
-                          )
-                        : ListView.builder(
-                            key: const Key('app_voice_conversation'),
-                            controller: _scroll,
-                            itemCount: entries.length,
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                            itemBuilder: (context, index) {
-                              final entry = entries[index];
-                              return Align(
-                                alignment: entry.isUser
-                                    ? Alignment.centerRight
-                                    : Alignment.centerLeft,
-                                child: FractionallySizedBox(
-                                  widthFactor: .85,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      Expanded(
+                        child: entries.isEmpty
+                            ? Center(
+                                child: Material(
+                                  key: const Key(
+                                    'app_voice_fullscreen_status_surface',
+                                  ),
+                                  color: colors.surface.withValues(alpha: .94),
+                                  elevation: 2,
+                                  borderRadius: BorderRadius.circular(14),
                                   child: Padding(
-                                    padding: const EdgeInsets.only(bottom: 14),
-                                    child: Material(
-                                      color:
-                                          (entry.isUser
-                                                  ? colors.primaryContainer
-                                                  : colors.surface)
-                                              .withValues(alpha: 1),
-                                      borderRadius: BorderRadius.circular(20),
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(14),
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              entry.isUser ? '你' : '阿月',
-                                              style: Theme.of(context)
-                                                  .textTheme
-                                                  .labelSmall
-                                                  ?.copyWith(
-                                                    color:
-                                                        (entry.isUser
-                                                                ? colors
-                                                                      .onPrimaryContainer
-                                                                : colors
-                                                                      .onSurface)
-                                                            .withValues(
-                                                              alpha: 1,
-                                                            ),
-                                                    fontWeight: FontWeight.w600,
-                                                  ),
-                                            ),
-                                            const SizedBox(height: 5),
-                                            Text(
-                                              entry.text,
-                                              key: ValueKey(
-                                                'voice-message-${entry.id}',
-                                              ),
-                                              style: Theme.of(context)
-                                                  .textTheme
-                                                  .bodyMedium
-                                                  ?.copyWith(
-                                                    height: 1.5,
-                                                    decoration:
-                                                        TextDecoration.none,
-                                                    color:
-                                                        (entry.isUser
-                                                                ? colors
-                                                                      .onPrimaryContainer
-                                                                : colors
-                                                                      .onSurface)
-                                                            .withValues(
-                                                              alpha: 1,
-                                                            ),
-                                                    fontWeight: FontWeight.w500,
-                                                  ),
-                                            ),
-                                          ],
-                                        ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                      vertical: 10,
+                                    ),
+                                    child: Text(
+                                      coordinator.message,
+                                      key: const Key(
+                                        'app_voice_fullscreen_status',
+                                      ),
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        fontSize: _fullScreenStatusFontSize,
+                                        height: 1.5,
+                                        fontWeight: FontWeight.w400,
+                                        color: colors.onSurfaceVariant,
+                                        decoration: TextDecoration.none,
                                       ),
                                     ),
                                   ),
                                 ),
-                              );
-                            },
-                          ),
-                  ),
-                  const SizedBox(height: 8),
-                  Material(
-                    color: colors.surface.withValues(alpha: .92),
-                    borderRadius: BorderRadius.circular(24),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 10,
+                              )
+                            : ListView.builder(
+                                key: const Key('app_voice_conversation'),
+                                controller: _scroll,
+                                itemCount: entries.length,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 12,
+                                ),
+                                itemBuilder: (context, index) {
+                                  final entry = entries[index];
+                                  return Align(
+                                    alignment: entry.isUser
+                                        ? Alignment.centerRight
+                                        : Alignment.centerLeft,
+                                    child: FractionallySizedBox(
+                                      widthFactor: .85,
+                                      child: Padding(
+                                        padding: const EdgeInsets.only(
+                                          bottom: 14,
+                                        ),
+                                        child: Material(
+                                          color:
+                                              (entry.isUser
+                                                      ? colors.primaryContainer
+                                                      : colors.surface)
+                                                  .withValues(alpha: 1),
+                                          borderRadius: BorderRadius.circular(
+                                            20,
+                                          ),
+                                          child: Padding(
+                                            padding: const EdgeInsets.all(14),
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  entry.isUser ? '你' : '阿月',
+                                                  style: Theme.of(context)
+                                                      .textTheme
+                                                      .labelSmall
+                                                      ?.copyWith(
+                                                        color:
+                                                            (entry.isUser
+                                                                    ? colors
+                                                                          .onPrimaryContainer
+                                                                    : colors
+                                                                          .onSurface)
+                                                                .withValues(
+                                                                  alpha: 1,
+                                                                ),
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                      ),
+                                                ),
+                                                const SizedBox(height: 5),
+                                                Text(
+                                                  entry.text,
+                                                  key: ValueKey(
+                                                    'voice-message-${entry.id}',
+                                                  ),
+                                                  softWrap: true,
+                                                  overflow:
+                                                      TextOverflow.visible,
+                                                  style: Theme.of(context)
+                                                      .textTheme
+                                                      .bodyMedium
+                                                      ?.copyWith(
+                                                        height: 1.5,
+                                                        decoration:
+                                                            TextDecoration.none,
+                                                        color:
+                                                            (entry.isUser
+                                                                    ? colors
+                                                                          .onPrimaryContainer
+                                                                    : colors
+                                                                          .onSurface)
+                                                                .withValues(
+                                                                  alpha: 1,
+                                                                ),
+                                                        fontWeight:
+                                                            FontWeight.w500,
+                                                      ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
                       ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            coordinator.microphoneActive
-                                ? Icons.mic_rounded
-                                : Icons.mic_off_rounded,
-                            color: colors.primary,
-                            size: 20,
+                      const SizedBox(height: 8),
+                      Material(
+                        color: colors.surface.withValues(alpha: .92),
+                        borderRadius: BorderRadius.circular(24),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 10,
                           ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              coordinator.microphoneActive
-                                  ? (coordinator.serverHearing
-                                        ? '正在聽你說…'
-                                        : '可直接說話，也可以打斷阿月')
-                                  : coordinator.phase == AppVoicePhase.speaking
-                                  ? '阿月正在說話'
-                                  : '麥克風暫停，可重新開啟',
-                              style: Theme.of(context).textTheme.bodySmall
-                                  ?.copyWith(
-                                    color: colors.onSurfaceVariant,
-                                    fontSize: AppFontSize.small,
-                                    decoration: TextDecoration.none,
-                                  ),
-                            ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                coordinator.microphoneActive
+                                    ? Icons.mic_rounded
+                                    : Icons.mic_off_rounded,
+                                color: colors.primary,
+                                size: 20,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  coordinator.microphoneActive
+                                      ? (coordinator.serverHearing
+                                            ? '正在聽你說…'
+                                            : '可直接說話，也可以打斷阿月')
+                                      : coordinator.phase ==
+                                            AppVoicePhase.speaking
+                                      ? '阿月正在說話'
+                                      : '麥克風暫停，可重新開啟',
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(
+                                        color: colors.onSurfaceVariant,
+                                        fontSize: AppFontSize.small,
+                                        decoration: TextDecoration.none,
+                                      ),
+                                ),
+                              ),
+                              if (!coordinator.microphoneActive)
+                                IconButton(
+                                  tooltip: '重新開啟麥克風',
+                                  onPressed: coordinator.toggle,
+                                  icon: const Icon(Icons.refresh_rounded),
+                                ),
+                            ],
                           ),
-                          if (!coordinator.microphoneActive)
-                            IconButton(
-                              tooltip: '重新開啟麥克風',
-                              onPressed: coordinator.toggle,
-                              icon: const Icon(Icons.refresh_rounded),
-                            ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+        if (!widget.splitLayout) return panel;
+        final panelWidth = (constraints.maxWidth * .4)
+            .clamp(_voicePanelMinWidth, _voicePanelMaxWidth)
+            .toDouble();
+        return Align(
+          alignment: Alignment.centerRight,
+          child: SizedBox(
+            width: panelWidth,
+            height: constraints.maxHeight,
+            child: panel,
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _PermissionRepairCard extends StatelessWidget {
+  const _PermissionRepairCard({
+    required this.repair,
+    required this.onOpen,
+    required this.onDismiss,
+  });
+
+  final AppVoicePermissionRepair repair;
+  final VoidCallback onOpen;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      key: const Key('app_voice_permission_repair'),
+      color: colors.tertiaryContainer.withValues(alpha: .94),
+      borderRadius: BorderRadius.circular(18),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+        child: Row(
+          children: [
+            Icon(Icons.lock_open_rounded, color: colors.onTertiaryContainer),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    repair.title,
+                    style: Theme.of(context).textTheme.labelLarge,
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    repair.message,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 6),
+                  TextButton.icon(
+                    key: const Key('app_voice_open_permission_settings'),
+                    onPressed: onOpen,
+                    icon: const Icon(Icons.settings_rounded, size: 17),
+                    label: const Text('開啟語音權限設定'),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              tooltip: '關閉提示',
+              onPressed: onDismiss,
+              icon: const Icon(Icons.close_rounded, size: 18),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _GuideCoachCard extends StatelessWidget {
+  const _GuideCoachCard({
+    required this.guide,
+    required this.onPrevious,
+    required this.onNext,
+    required this.onDismiss,
+    required this.onOpenDestination,
+  });
+
+  final AppVoiceGuide guide;
+  final VoidCallback onPrevious;
+  final VoidCallback onNext;
+  final VoidCallback onDismiss;
+  final ValueChanged<String> onOpenDestination;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final step = guide.steps[guide.currentStep];
+    final isFirst = guide.currentStep == 0;
+    final isLast = guide.currentStep == guide.steps.length - 1;
+    return Material(
+      key: const Key('app_voice_guide_card'),
+      color: colors.secondaryContainer.withValues(alpha: .94),
+      borderRadius: BorderRadius.circular(18),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.assistant_navigation,
+                  color: colors.primary,
+                  size: 20,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    guide.title,
+                    style: Theme.of(context).textTheme.labelLarge,
+                  ),
+                ),
+                Text(
+                  '${guide.currentStep + 1}/${guide.steps.length}',
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+                IconButton(
+                  tooltip: '關閉教學',
+                  onPressed: onDismiss,
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                ),
+              ],
+            ),
+            Text(
+              step.instruction,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                if (step.destination.isNotEmpty)
+                  TextButton.icon(
+                    key: const Key('app_voice_guide_open_destination'),
+                    onPressed: () => onOpenDestination(step.destination),
+                    icon: const Icon(Icons.open_in_new_rounded, size: 17),
+                    label: const Text('帶我到這裡'),
+                  ),
+                const Spacer(),
+                IconButton(
+                  key: const Key('app_voice_guide_previous'),
+                  tooltip: '上一步',
+                  onPressed: isFirst ? null : onPrevious,
+                  icon: const Icon(Icons.chevron_left_rounded),
+                ),
+                IconButton(
+                  key: const Key('app_voice_guide_next'),
+                  tooltip: isLast ? '已完成' : '下一步',
+                  onPressed: isLast ? onDismiss : onNext,
+                  icon: Icon(
+                    isLast ? Icons.done_rounded : Icons.chevron_right_rounded,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _VoiceTaskTray extends StatelessWidget {
+  const _VoiceTaskTray({
+    required this.tasks,
+    required this.expanded,
+    required this.onToggle,
+    required this.onCancel,
+    required this.onRetry,
+    required this.onDismiss,
+    required this.onUndo,
+    required this.onSubmitInput,
+  });
+
+  final List<AppVoiceTask> tasks;
+  final bool expanded;
+  final VoidCallback onToggle;
+  final ValueChanged<AppVoiceTask> onCancel;
+  final ValueChanged<AppVoiceTask> onRetry;
+  final ValueChanged<AppVoiceTask> onDismiss;
+  final ValueChanged<AppVoiceTask> onUndo;
+  final void Function(AppVoiceTask, Map<String, dynamic>) onSubmitInput;
+
+  String _status(AppVoiceTask task) => switch (task.status) {
+    'queued' => '等待中',
+    'running' => '處理中',
+    'waiting_device' => '等待 App',
+    'waiting_confirmation' => '等待確認',
+    'waiting_input' => '需要補充',
+    'cancel_requested' => '正在取消',
+    'completed' => '已完成',
+    'cancelled' => '已取消',
+    'expired' => '已過期',
+    'failed' => '失敗',
+    _ => task.status,
+  };
+
+  String _stage(AppVoiceTask task) => switch (task.stage) {
+    'queued' => '等待排程',
+    'waiting_worker' => '等待伺服器',
+    'weather_lookup' => '查詢氣象資料',
+    'waiting_device' => '等待 App 回傳',
+    'waiting_confirmation' => '等待口頭確認',
+    'confirmation_expired' => '確認已逾時',
+    'needs_input' || 'waiting_input' => '需要補充資料',
+    'context_stale' => '畫面已更新',
+    'dependency_failed' => '前置任務未完成',
+    'completed' => '已完成',
+    'failed' => '處理失敗',
+    'cancelled' || 'cancel_requested' => '取消中',
+    'expired' => '已過期',
+    _ => task.stage.replaceAll('_', ' '),
+  };
+
+  Widget _taskRow(
+    BuildContext context,
+    AppVoiceTask task,
+    Map<String, List<AppVoiceTask>> batchCounts,
+  ) {
+    final colors = Theme.of(context).colorScheme;
+    final batch = batchCounts[task.batchRef] ?? const <AppVoiceTask>[];
+    return Container(
+      key: ValueKey('app_voice_task_${task.taskRef}'),
+      margin: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+      padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.outlineVariant.withValues(alpha: .75)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        task.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                    Text(
+                      _status(task),
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: task.failed
+                            ? colors.error
+                            : colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  [
+                    if (_stage(task).isNotEmpty) '階段：${_stage(task)}',
+                    if (batch.length > 1)
+                      '批次進度 ${batch.where((item) => !item.active).length}/${batch.length}',
+                  ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                LinearProgressIndicator(
+                  value: task.active
+                      ? task.progressPercent == null
+                            ? null
+                            : task.progressPercent! / 100
+                      : 1,
+                  minHeight: 4,
+                  borderRadius: BorderRadius.circular(4),
+                  color: task.failed ? colors.error : colors.primary,
+                ),
+                if (task.resultSummary.isNotEmpty && !task.active)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      task.resultSummary,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall,
+                    ),
+                  ),
+                if (task.interaction?.available == true) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    task.interaction!.prompt,
+                    key: ValueKey('app_voice_task_prompt_${task.taskRef}'),
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 4,
+                    runSpacing: 2,
+                    children: [
+                      if (task.retryable)
+                        AppVoiceInteractionAnchor(
+                          anchorIds: <String>[
+                            'voice.task.retry',
+                            'voice.task.${task.taskRef}.retry',
+                          ],
+                          child: TextButton(
+                            key: ValueKey('app_voice_retry_${task.taskRef}'),
+                            onPressed: () => onRetry(task),
+                            child: const Text('重試'),
+                          ),
+                        ),
+                      if (task.interaction!.fields.isNotEmpty)
+                        AppVoiceInteractionAnchor(
+                          anchorIds: <String>[
+                            'voice.task.edit',
+                            'voice.task.${task.taskRef}.edit',
+                          ],
+                          child: TextButton(
+                            key: ValueKey('app_voice_edit_${task.taskRef}'),
+                            onPressed: () => _editTask(context, task),
+                            child: const Text('修改後重試'),
+                          ),
+                        ),
+                      AppVoiceInteractionAnchor(
+                        anchorIds: <String>[
+                          'voice.task.dismiss',
+                          'voice.task.${task.taskRef}.dismiss',
                         ],
+                        child: TextButton(
+                          key: ValueKey('app_voice_dismiss_${task.taskRef}'),
+                          onPressed: () => onDismiss(task),
+                          child: const Text('結束'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ] else if (task.undoable)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: AppVoiceInteractionAnchor(
+                      anchorIds: <String>[
+                        'voice.task.undo',
+                        'voice.task.${task.taskRef}.undo',
+                      ],
+                      child: TextButton.icon(
+                        key: ValueKey('app_voice_undo_${task.taskRef}'),
+                        onPressed: () => onUndo(task),
+                        icon: const Icon(Icons.undo_rounded, size: 17),
+                        label: const Text('復原'),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (task.cancellable)
+            AppVoiceInteractionAnchor(
+              anchorIds: <String>[
+                'voice.task.cancel',
+                'voice.task.${task.taskRef}.cancel',
+              ],
+              child: IconButton(
+                key: ValueKey('app_voice_cancel_${task.taskRef}'),
+                tooltip: '取消任務',
+                onPressed: () => onCancel(task),
+                icon: const Icon(Icons.close_rounded, size: 18),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _editTask(BuildContext context, AppVoiceTask task) async {
+    final fields = task.interaction?.fields ?? const <AppVoiceTaskField>[];
+    if (fields.isEmpty) return;
+    final controllers = <String, TextEditingController>{
+      for (final field in fields)
+        field.key: TextEditingController(
+          text: field.value is List
+              ? (field.value as List).join('、')
+              : field.value?.toString() ?? '',
+        ),
+    };
+    final submitted = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        key: const Key('app_voice_task_edit_dialog'),
+        title: Text('修改：${task.title}'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final field in fields)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: TextField(
+                    key: ValueKey('app_voice_task_field_${field.key}'),
+                    controller: controllers[field.key],
+                    keyboardType: field.type == 'integer'
+                        ? TextInputType.number
+                        : TextInputType.text,
+                    decoration: InputDecoration(
+                      labelText: '${field.label}${field.required ? ' *' : ''}',
+                      helperText: field.options.isEmpty
+                          ? null
+                          : '可用：${field.options.join('、')}',
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const Key('app_voice_task_edit_submit'),
+            onPressed: () {
+              final values = <String, dynamic>{};
+              for (final field in fields) {
+                final text = controllers[field.key]!.text.trim();
+                if (field.required && text.isEmpty) return;
+                if (text.isEmpty) continue;
+                if (field.type == 'boolean') {
+                  final normalized = text.toLowerCase();
+                  if (const <String>{
+                    'true',
+                    '1',
+                    '是',
+                    '開啟',
+                  }.contains(normalized)) {
+                    values[field.key] = true;
+                  } else if (const <String>{
+                    'false',
+                    '0',
+                    '否',
+                    '關閉',
+                  }.contains(normalized)) {
+                    values[field.key] = false;
+                  } else {
+                    return;
+                  }
+                } else {
+                  values[field.key] = switch (field.type) {
+                    'integer' => int.tryParse(text) ?? text,
+                    'array' =>
+                      text
+                          .split(RegExp(r'[,，、]'))
+                          .map((item) => item.trim())
+                          .where((item) => item.isNotEmpty)
+                          .toList(),
+                    _ => text,
+                  };
+                }
+              }
+              Navigator.of(dialogContext).pop(values);
+            },
+            child: const Text('儲存並重試'),
+          ),
+        ],
+      ),
+    );
+    for (final controller in controllers.values) {
+      controller.dispose();
+    }
+    if (submitted != null && submitted.isNotEmpty) {
+      onSubmitInput(task, submitted);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final attentionTasks = tasks
+        .where(
+          (task) =>
+              task.status == 'waiting_confirmation' ||
+              task.status == 'waiting_input',
+        )
+        .take(5)
+        .toList();
+    final runningTasks = tasks
+        .where(
+          (task) =>
+              task.active &&
+              task.status != 'waiting_confirmation' &&
+              task.status != 'waiting_input',
+        )
+        .take(5 - attentionTasks.length)
+        .toList();
+    final activeTasks = <AppVoiceTask>[...attentionTasks, ...runningTasks];
+    final recentTasks = tasks
+        .where((task) => !task.active)
+        .take(activeTasks.isEmpty ? 3 : 1)
+        .toList();
+    final visibleCount = activeTasks.length + recentTasks.length;
+    final active = tasks.where((task) => task.active).length;
+    final attention = tasks
+        .where(
+          (task) =>
+              task.status == 'waiting_confirmation' ||
+              task.status == 'waiting_input',
+        )
+        .length;
+    final running = active - attention;
+    final finished = tasks.where((task) => !task.active).length;
+    final batchCounts = <String, List<AppVoiceTask>>{};
+    for (final task in tasks) {
+      (batchCounts[task.batchRef] ??= <AppVoiceTask>[]).add(task);
+    }
+    return Material(
+      key: const Key('app_voice_task_tray'),
+      color: colors.surface,
+      elevation: 8,
+      shadowColor: colors.shadow.withValues(alpha: .28),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: colors.primary.withValues(alpha: .22)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ColoredBox(
+            color: colors.primaryContainer.withValues(alpha: .96),
+            child: InkWell(
+              key: const Key('app_voice_task_header'),
+              onTap: onToggle,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      active > 0
+                          ? Icons.pending_actions_rounded
+                          : Icons.task_alt_rounded,
+                      size: 19,
+                      color: colors.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        active > 0
+                            ? '背景任務 · '
+                                  '${attention > 0 ? '$attention 項需要處理' : ''}'
+                                  '${attention > 0 && running > 0 ? '，' : ''}'
+                                  '${running > 0 ? '$running 項執行中' : ''}'
+                            : '背景任務 · $finished 項已結束',
+                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    Icon(expanded ? Icons.expand_less : Icons.expand_more),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (expanded) ...[
+            Divider(
+              key: const Key('app_voice_task_chat_boundary'),
+              height: 1,
+              thickness: 1,
+              color: colors.outlineVariant,
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.layers_outlined,
+                    size: 15,
+                    color: colors.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '以下是背景任務，與聊天訊息分開顯示',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
                 ],
               ),
             ),
-          ),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 300),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (attentionTasks.isNotEmpty)
+                      _taskSectionLabel(context, '需要你處理'),
+                    for (final task in attentionTasks)
+                      _taskRow(context, task, batchCounts),
+                    if (runningTasks.isNotEmpty)
+                      _taskSectionLabel(context, '執行中'),
+                    for (final task in runningTasks)
+                      _taskRow(context, task, batchCounts),
+                    if (recentTasks.isNotEmpty)
+                      _taskSectionLabel(context, '最近完成'),
+                    for (final task in recentTasks)
+                      _taskRow(context, task, batchCounts),
+                    if (tasks.length > visibleCount)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Text(
+                          '另有 ${tasks.length - visibleCount} 項，下次更新會保留最近 20 項',
+                          style: Theme.of(context).textTheme.labelSmall,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ],
+      ),
+    );
+  }
+
+  Widget _taskSectionLabel(BuildContext context, String label) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 7),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Text(
+          label,
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+            color: colors.primary,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
       ),
     );
   }

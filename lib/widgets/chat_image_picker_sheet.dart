@@ -111,9 +111,28 @@ class ChatImagePickerSheet extends StatefulWidget {
   /// Reads the newest visible images from the system photo library without
   /// opening the gallery picker. This supports position-based voice requests
   /// only; no image bytes or paths are sent to an AI service.
-  static Future<List<XFile>> pickRecent({int count = 3}) async {
+  static Future<List<XFile>> pickRecent({
+    int count = 3,
+    List<int>? positions,
+  }) async {
     if (kIsWeb) throw UnsupportedError('recent_photos_not_supported_on_web');
     final safeCount = count.clamp(1, 5);
+    final requestedPositions = positions
+        ?.where((position) => position >= 1 && position <= 20)
+        .toSet()
+        .take(5)
+        .toList(growable: false);
+    if (positions != null &&
+        (requestedPositions == null ||
+            requestedPositions.isEmpty ||
+            requestedPositions.length != positions.length)) {
+      throw ArgumentError.value(positions, 'positions');
+    }
+    final fetchCount = requestedPositions == null
+        ? safeCount
+        : requestedPositions.reduce(
+            (left, right) => left > right ? left : right,
+          );
     final permission = await PhotoManager.requestPermissionExtend();
     if (!permission.hasAccess) throw StateError('photo_permission_denied');
     final albums = await PhotoManager.getAssetPathList(
@@ -128,10 +147,16 @@ class ChatImagePickerSheet extends StatefulWidget {
     if (albums.isEmpty) return const <XFile>[];
     final album =
         albums.where((item) => item.isAll).firstOrNull ?? albums.first;
-    final assets = await album.getAssetListPaged(page: 0, size: safeCount);
+    final assets = await album.getAssetListPaged(page: 0, size: fetchCount);
     assets.sort((a, b) => b.createDateTime.compareTo(a.createDateTime));
+    if (requestedPositions != null && assets.length < fetchCount) {
+      throw StateError('photo_position_unavailable');
+    }
+    final selectedAssets = requestedPositions == null
+        ? assets.take(safeCount)
+        : requestedPositions.map((position) => assets[position - 1]);
     final files = <XFile>[];
-    for (final asset in assets.take(safeCount)) {
+    for (final asset in selectedAssets) {
       final rawFile = await asset.file ?? await asset.originFile;
       if (rawFile == null) continue;
       final file = await _readableFormat(rawFile);

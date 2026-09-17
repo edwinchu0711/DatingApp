@@ -42,10 +42,31 @@ Map<String, dynamic> _choice(String state, {String? selected}) => {
 
 void main() {
   test('visible choice wording is flexible but rejects mixed intent', () {
-    for (final phrase in <String>['確認', '好啊', '可以', '沒問題', '幫我確認', 'OK']) {
+    for (final phrase in <String>[
+      '確認',
+      '好啊',
+      '可以',
+      '沒問題',
+      '幫我確認',
+      '可以開始了',
+      '幫我開始',
+      '來吧',
+      '那我們開始吧',
+      '重新開始探索',
+      '繼續吧',
+      'OK',
+    ]) {
       expect(appVoiceVisibleChoiceAction(phrase), 'confirm', reason: phrase);
     }
-    for (final phrase in <String>['取消', '先不要', '算了', '幫我取消']) {
+    for (final phrase in <String>[
+      '取消',
+      '先不要',
+      '這次先不用',
+      '這次不用',
+      '先不用',
+      '算了',
+      '幫我取消',
+    ]) {
       expect(appVoiceVisibleChoiceAction(phrase), 'cancel', reason: phrase);
     }
     expect(appVoiceVisibleChoiceAction('不要取消'), isNull);

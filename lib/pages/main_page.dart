@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../services/app_data_coordinator.dart';
 import '../services/app_session.dart';
 import '../services/device_location_service.dart';
 import '../widgets/custom_widgets.dart';
@@ -68,6 +69,8 @@ class MainPage extends StatefulWidget {
 class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   final GlobalKey<ChatListPageState> _chatListKey = GlobalKey();
   final DeviceLocationService _deviceLocation = DeviceLocationService.instance;
+  final AppDataCoordinator _dataCoordinator = AppDataCoordinator.instance;
+  final int _sessionEpoch = AppSession.instance.epoch;
   int _selectedIndex = 1;
 
   late final List<Widget> _pages = [
@@ -84,6 +87,19 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     MainPageController.instance.addListener(_handleExternalSelection);
     unawaited(_refreshLocationOnEntry());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final userId = AppSession.instance.userId;
+      if (userId != null &&
+          AppSession.instance.profileReady &&
+          AppSession.instance.epoch == _sessionEpoch) {
+        unawaited(
+          _dataCoordinator
+              .warmUp(userId: userId, sessionEpoch: _sessionEpoch)
+              .then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+        );
+      }
+    });
   }
 
   void _handleExternalSelection() {
@@ -100,6 +116,14 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_deviceLocation.refreshIfEnabled());
+      final userId = AppSession.instance.userId;
+      if (userId != null && AppSession.instance.profileReady) {
+        unawaited(
+          _dataCoordinator
+              .refreshIfStale(userId, AppSession.instance.epoch)
+              .then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+        );
+      }
     }
   }
 
@@ -165,18 +189,22 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                   FloatingNavItem(
                     assetPath: 'assets/images/NavBar 訊息-1.webp',
                     label: '聊天',
+                    voiceAnchorId: 'voice.nav.chat',
                   ),
                   FloatingNavItem(
                     assetPath: 'assets/images/NavBar 愛心.webp',
                     label: '配對',
+                    voiceAnchorId: 'voice.nav.matching',
                   ),
                   FloatingNavItem(
                     assetPath: 'assets/images/NavBar 使用者主頁.webp',
                     label: '個人',
+                    voiceAnchorId: 'voice.nav.profile',
                   ),
                   FloatingNavItem(
                     assetPath: 'assets/images/otter_mascot_2.webp',
                     label: '設定',
+                    voiceAnchorId: 'voice.nav.settings',
                   ),
                 ],
               ),

@@ -12,8 +12,12 @@ if [[ ! "$FULL_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\+[0-9]+)?$ ]]; then
   exit 1
 fi
 
+flutter pub get
+python3 scripts/prepare_android_release_plugins.py
+
 flutter build apk \
   --release \
+  --no-pub \
   --split-per-abi \
   --obfuscate \
   --split-debug-info=build/app/outputs/symbols

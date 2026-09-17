@@ -1,71 +1,81 @@
+import 'package:characters/characters.dart';
 import 'package:dating_app/services/streaming_text_pacer.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+Future<void> frames(WidgetTester tester, int count) async {
+  for (var i = 0; i < count; i++) {
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+}
+
 void main() {
+  testWidgets('bursts reveal graphemes gradually, including joined emoji', (
+    tester,
+  ) async {
+    final emissions = <String>[];
+    final pacer = StreamingTextPacer(onText: emissions.add);
+    addTearDown(pacer.dispose);
+    const text = '你好👨‍👩‍👧‍👦，這是一段平滑展開的文字。';
+    pacer.add(text);
+    await tester.pump();
+    expect(emissions, ['你']);
+    await frames(tester, 5);
+    expect(pacer.visibleText.length, lessThan(text.length));
+    await frames(tester, 40);
+    expect(pacer.visibleText, text);
+    for (final value in emissions) {
+      expect(text.characters.take(value.characters.length).toString(), value);
+    }
+    final count = emissions.length;
+    await frames(tester, 60);
+    expect(emissions.length, count);
+    pacer.add('接著說。');
+    await tester.pump();
+    expect(pacer.visibleText, '$text接');
+    pacer.dispose();
+  });
+
   testWidgets(
-    'one frame reveals the whole received burst without character pacing',
+    'final drains smoothly with bounded tail and no later overwrite',
     (tester) async {
       final emissions = <String>[];
+      var done = false;
       final pacer = StreamingTextPacer(onText: emissions.add);
       addTearDown(pacer.dispose);
-
-      pacer.add('你好👨‍👩‍👧‍👦');
-      pacer.add('，這一整批都已經收到。');
-      expect(emissions, isEmpty);
+      final text = List.filled(2000, '甲乙丙').join();
+      pacer.add(text);
+      pacer.drain().then((_) => done = true);
       await tester.pump();
-      expect(emissions, ['你好👨‍👩‍👧‍👦，這一整批都已經收到。']);
-      expect(pacer.visibleText, emissions.single);
-      await tester.pump(const Duration(seconds: 2));
-      expect(emissions, hasLength(1));
-      pacer.add('\n接下來是模型兩秒後送來的一段。');
-      await tester.pump();
-      expect(emissions.last, '你好👨‍👩‍👧‍👦，這一整批都已經收到。\n接下來是模型兩秒後送來的一段。');
-      expect(emissions, hasLength(2));
+      expect(done, isFalse);
+      expect(emissions.single.length, lessThan(text.length));
+      await frames(tester, 80);
+      expect(done, isTrue);
+      expect(pacer.visibleText, text);
+      final count = emissions.length;
+      await frames(tester, 80);
+      expect(emissions.length, count);
     },
   );
 
-  testWidgets(
-    'drain immediately flushes a large burst and does not replay later',
-    (tester) async {
-      var visible = '';
-      var drained = false;
-      var callbacks = 0;
-      final pacer = StreamingTextPacer(
-        onText: (text) {
-          visible = text;
-          callbacks++;
-        },
-      );
-      addTearDown(pacer.dispose);
-
-      final burst = List.filled(2000, '甲乙丙').join();
-      pacer.add(burst);
-      pacer.drain().then((_) => drained = true);
-      expect(visible, burst);
-      await tester.pump();
-      expect(drained, isTrue);
-      expect(callbacks, 1);
-      await tester.pump(const Duration(seconds: 10));
-      expect(callbacks, 1);
-    },
-  );
-
-  testWidgets(
-    'reset and dispose cancel queued frames and never issue late callbacks',
-    (tester) async {
-      final emissions = <String>[];
-      final pacer = StreamingTextPacer(onText: emissions.add);
-      pacer.add('discard this turn');
-      pacer.reset();
-      pacer.add('new turn');
-      await tester.pump();
-      expect(emissions, ['new turn']);
-      pacer.add('must never appear');
-      pacer.dispose();
-      pacer.add('disposed');
-      await pacer.drain();
-      await tester.pump();
-      expect(emissions, ['new turn']);
-    },
-  );
+  testWidgets('reset/dispose resolve a pending drain and cancel old frames', (
+    tester,
+  ) async {
+    final emissions = <String>[];
+    final pacer = StreamingTextPacer(onText: emissions.add);
+    pacer.add('discard this turn');
+    var resetDone = false;
+    pacer.drain().then((_) => resetDone = true);
+    pacer.reset();
+    pacer.add('新回合');
+    await tester.pump();
+    expect(resetDone, isTrue);
+    expect(emissions, ['新']);
+    var disposedDone = false;
+    pacer.drain().then((_) => disposedDone = true);
+    pacer.dispose();
+    await tester.pump();
+    expect(disposedDone, isTrue);
+    await frames(tester, 80);
+    expect(emissions, ['新']);
+  });
 }

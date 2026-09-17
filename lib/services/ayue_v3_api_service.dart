@@ -1,4 +1,5 @@
 import 'app_session.dart';
+import 'appwrite_jwt_provider.dart';
 import 'device_location_service.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -90,6 +91,7 @@ class AyueV3FinalResponse {
   final String matchReadinessState;
   final num? matchReadinessScore;
   final String agentVersion;
+  final List<Map<String, dynamic>> interactionBlocksV1;
   final AyueChatChoice? choicePrompt;
   final AyueChatChoice? choiceResolution;
 
@@ -111,6 +113,7 @@ class AyueV3FinalResponse {
     required this.matchReadinessState,
     required this.matchReadinessScore,
     required this.agentVersion,
+    this.interactionBlocksV1 = const <Map<String, dynamic>>[],
     this.choicePrompt,
     this.choiceResolution,
   });
@@ -142,6 +145,7 @@ class AyueV3FinalResponse {
           ? json['match_readiness_score'] as num
           : null,
       agentVersion: json['agent_version']?.toString() ?? '',
+      interactionBlocksV1: _mapList(json['interaction_blocks_v1']),
       choicePrompt: AyueChatChoice.tryParse(json['choice_prompt']),
       choiceResolution: AyueChatChoice.tryParse(json['choice_resolution']),
     );
@@ -156,6 +160,7 @@ class AyueChatChoice {
   final String confirmLabel;
   final String cancelLabel;
   final bool hubOnly;
+  final Map<String, String>? display;
 
   const AyueChatChoice({
     required this.id,
@@ -165,6 +170,7 @@ class AyueChatChoice {
     this.confirmLabel = '確認',
     this.cancelLabel = '取消',
     this.hubOnly = false,
+    this.display,
   });
 
   bool get isExpired =>
@@ -181,6 +187,7 @@ class AyueChatChoice {
     if (confirmLabel != '確認') 'confirm_label': confirmLabel,
     if (cancelLabel != '取消') 'cancel_label': cancelLabel,
     if (hubOnly) 'hub_only': true,
+    if (display != null) 'display': display,
   };
 
   static String _label(Object? value, String fallback) {
@@ -196,6 +203,14 @@ class AyueChatChoice {
     if (id.isEmpty) return null;
     final expires = json['expires_at'];
     final confirmLabel = _label(json['confirm_label'], '確認');
+    final rawDisplay = json['display'];
+    final display = rawDisplay is Map
+        ? <String, String>{
+            for (final key in const <String>['title', 'summary', 'consequence'])
+              if (rawDisplay[key]?.toString().trim().isNotEmpty == true)
+                key: rawDisplay[key].toString().trim(),
+          }
+        : null;
     return AyueChatChoice(
       id: id,
       state: json['state']?.toString() ?? 'failed',
@@ -205,6 +220,7 @@ class AyueChatChoice {
       hubOnly:
           json['hub_only'] == true ||
           <String>['接受', '撤回', '放棄'].any(confirmLabel.contains),
+      display: display == null || display.isEmpty ? null : display,
       expiresAt: expires is num
           ? expires.toDouble()
           : double.tryParse(expires?.toString() ?? '') ?? 0,
@@ -327,6 +343,38 @@ class AyueProfileMemory {
       label: json['label']?.toString() ?? '',
       stance: json['stance']?.toString() ?? '',
       category: json['category']?.toString() ?? '',
+    );
+  }
+}
+
+class AyueRelationshipMemory {
+  final String memoryId;
+  final String otherUserId;
+  final String otherDisplayName;
+  final String topic;
+  final String statement;
+  final int version;
+  final double updatedAt;
+
+  const AyueRelationshipMemory({
+    required this.memoryId,
+    required this.otherUserId,
+    required this.otherDisplayName,
+    required this.topic,
+    required this.statement,
+    required this.version,
+    required this.updatedAt,
+  });
+
+  factory AyueRelationshipMemory.fromJson(Map<String, dynamic> json) {
+    return AyueRelationshipMemory(
+      memoryId: json['memory_id']?.toString() ?? '',
+      otherUserId: json['other_user_id']?.toString() ?? '',
+      otherDisplayName: json['other_display_name']?.toString() ?? '對方',
+      topic: json['topic']?.toString() ?? '',
+      statement: json['statement']?.toString() ?? '',
+      version: _nullableInt(json['version']) ?? 1,
+      updatedAt: (json['updated_at'] as num?)?.toDouble() ?? 0,
     );
   }
 }
@@ -876,14 +924,46 @@ class AyueV3ApiService {
 
   final String baseUrl;
   final http.Client _client;
+  final Future<String?> Function() _agentJwtProvider;
 
-  AyueV3ApiService({String? baseUrl, http.Client? client})
-    : baseUrl = (baseUrl ?? _defaultBaseUrl).replaceFirst(RegExp(r'/$'), ''),
-      _client = client ?? SessionHttpClient();
+  AyueV3ApiService({
+    String? baseUrl,
+    http.Client? client,
+    Future<String?> Function()? agentJwtProvider,
+  }) : baseUrl = (baseUrl ?? _defaultBaseUrl).replaceFirst(RegExp(r'/$'), ''),
+       _client = client ?? SessionHttpClient(),
+       _agentJwtProvider =
+           agentJwtProvider ?? AppwriteJwtProvider.instance.getJwt;
 
   static String get _defaultBaseUrl => configuredBaseUrl.isNotEmpty
       ? configuredBaseUrl
       : 'https://service.misproject.us.ci';
+
+  Future<void> _attachAgentAuthorization(
+    http.Request request,
+    String userId,
+  ) async {
+    final uri = request.url;
+    if (uri.scheme != 'https' ||
+        uri.host != 'service.misproject.us.ci' ||
+        (uri.hasPort && uri.port != 443) ||
+        uri.userInfo.isNotEmpty) {
+      return;
+    }
+    if (AppSession.instance.mode != SessionMode.online ||
+        AppSession.instance.userId != userId) {
+      return;
+    }
+    try {
+      final jwt = await _agentJwtProvider().timeout(const Duration(seconds: 5));
+      if (jwt?.trim().isNotEmpty == true) {
+        request.headers['Authorization'] = 'Bearer ${jwt!.trim()}';
+      }
+    } catch (_) {
+      // Existing chat remains available; only external Calendar data is
+      // withheld when the owner proof cannot be produced.
+    }
+  }
 
   Future<Map<String, dynamic>> getHealth() => _get('/api/health');
 
@@ -922,10 +1002,7 @@ class AyueV3ApiService {
     required String userId,
     required Map<String, dynamic> data,
   }) async {
-    await _patch('/api/profile', <String, dynamic>{
-      'user_id': userId,
-      ...data,
-    });
+    await _patch('/api/profile', <String, dynamic>{'user_id': userId, ...data});
   }
 
   Future<List<Map<String, dynamic>>> getContacts(String userId) async {
@@ -1036,6 +1113,66 @@ class AyueV3ApiService {
         .toList();
   }
 
+  Future<List<AyueRelationshipMemory>> getRelationshipMemories(
+    String userId, {
+    String? otherUserId,
+  }) async {
+    final parameters = <String, String>{
+      'user_id': userId,
+      if (otherUserId?.trim().isNotEmpty == true)
+        'other_id': otherUserId!.trim(),
+    };
+    final uri = Uri.parse(
+      '$baseUrl/api/relationship/memories',
+    ).replace(queryParameters: parameters);
+    final request = http.Request('GET', uri);
+    await _attachAgentAuthorization(request, userId);
+    final response = await _client
+        .send(request)
+        .then(http.Response.fromStream)
+        .timeout(const Duration(seconds: 45));
+    final json = _decodeResponse(response);
+    return _mapList(json['memories'])
+        .map(AyueRelationshipMemory.fromJson)
+        .where(
+          (memory) => memory.memoryId.isNotEmpty && memory.statement.isNotEmpty,
+        )
+        .toList();
+  }
+
+  Future<AyueRelationshipMemory> updateRelationshipMemory({
+    required String userId,
+    required String memoryId,
+    required int expectedVersion,
+    String? statement,
+    bool delete = false,
+  }) async {
+    final request =
+        http.Request(
+            'POST',
+            Uri.parse('$baseUrl/api/relationship/memories/action'),
+          )
+          ..headers['Content-Type'] = 'application/json'
+          ..body = jsonEncode(<String, dynamic>{
+            'user_id': userId,
+            'memory_id': memoryId,
+            'expected_version': expectedVersion,
+            'action': delete ? 'delete' : 'update',
+            if (!delete) 'statement': statement,
+          });
+    await _attachAgentAuthorization(request, userId);
+    final response = await _client
+        .send(request)
+        .then(http.Response.fromStream)
+        .timeout(const Duration(seconds: 45));
+    final json = _decodeResponse(response);
+    final raw = json['memory'];
+    if (raw is! Map) {
+      throw const AyueV3ApiException('Server 沒有回傳更新後的關係記憶。');
+    }
+    return AyueRelationshipMemory.fromJson(Map<String, dynamic>.from(raw));
+  }
+
   Future<void> disableProfileMemory({
     required String userId,
     required String key,
@@ -1120,19 +1257,35 @@ class AyueV3ApiService {
             if (deviceLocation != null)
               'device_location': deviceLocation.toRequestJson(),
           });
-    final response = await _client
-        .send(request)
-        .timeout(const Duration(seconds: 15));
+    await _attachAgentAuthorization(request, userId);
+    late http.StreamedResponse response;
+    try {
+      response = await _client
+          .send(request)
+          .timeout(const Duration(seconds: 30));
+    } on TimeoutException {
+      throw const AyueV3ApiException('連線回應較慢，已送出的請求可能仍在處理。請重新整理查看結果，避免重複送出。');
+    }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final body = await response.stream.bytesToString();
       throw _exceptionFromBody(response.statusCode, body);
     }
     final decoder = AyueNdjsonDecoder();
+    final iterator = StreamIterator<List<int>>(response.stream);
+    final deadlineReached = Completer<bool>();
+    final deadlineTimer = Timer(const Duration(seconds: 150), () {
+      deadlineReached.completeError(TimeoutException('public turn deadline'));
+    });
     try {
-      await for (final chunk in response.stream.timeout(
-        const Duration(minutes: 2),
-      )) {
-        for (final event in decoder.add(chunk)) {
+      // A heartbeat keeps the transport alive, but cannot extend this overall
+      // wait forever. Server reasoning retains its own 90/120-second budget.
+      while (true) {
+        final hasNext = await Future.any<bool>([
+          iterator.moveNext().timeout(const Duration(minutes: 2)),
+          deadlineReached.future,
+        ]);
+        if (!hasNext) break;
+        for (final event in decoder.add(iterator.current)) {
           yield event;
         }
       }
@@ -1140,9 +1293,14 @@ class AyueV3ApiService {
         yield event;
       }
     } on TimeoutException {
-      throw const AyueV3ApiException('模型等待超過 120 秒，這次已停止，請稍後再試。');
+      throw const AyueV3ApiException('等待回覆逾時，後端可能仍在處理。請重新整理查看結果，避免重複送出。');
     } on FormatException {
       throw const AyueV3ApiException('阿月回傳的串流格式不完整，請稍後再試。');
+    } finally {
+      deadlineTimer.cancel();
+      // Cancellation starts synchronously. A slow transport cleanup must not
+      // delay delivery of the timeout error to the UI.
+      unawaited(iterator.cancel().catchError((Object _) {}));
     }
   }
 
@@ -1164,6 +1322,7 @@ class AyueV3ApiService {
             if (choiceId?.isNotEmpty == true) 'choice_id': choiceId,
             if (choiceAction?.isNotEmpty == true) 'choice_action': choiceAction,
           });
+    await _attachAgentAuthorization(request, userId);
     final response = await _client
         .send(request)
         .timeout(const Duration(seconds: 15));

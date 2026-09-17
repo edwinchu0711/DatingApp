@@ -1,5 +1,11 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'app_voice_capabilities.dart';
+
+enum AppVoiceInteractionMode { animated, direct }
 
 class AppVoicePreferences extends ChangeNotifier {
   static const String _visibleKey = 'app_voice_mascot_visible_v1';
@@ -11,8 +17,13 @@ class AppVoicePreferences extends ChangeNotifier {
   static const String _speechSpeedKey = 'app_voice_speech_speed_v1';
   static const String _responseLanguageKey = 'app_voice_response_language_v1';
   static const String _inputLanguageKey = 'app_voice_input_language_v1';
+  static const String _interactionModeKey = 'app_voice_interaction_mode_v1';
   static const List<String> inputLanguages = ['zh-en', 'zh-TW', 'en-US'];
   static const String _permissionPrefix = 'app_voice_permission_v1_';
+  static const String _routinesKey = 'app_voice_routines_v1';
+  static final Set<String> routineTemplates = appVoiceRoutineTemplates.keys
+      .toSet();
+  static const Set<String> routineSearchDomains = appVoiceSearchDomains;
 
   static const List<String> voiceNames = <String>[
     'Zephyr',
@@ -68,6 +79,7 @@ class AppVoicePreferences extends ChangeNotifier {
     'chat_list',
     'chat_content',
     'chat_send',
+    'safety_actions',
     'calendar_read',
     'calendar_write',
     'web_search',
@@ -83,6 +95,7 @@ class AppVoicePreferences extends ChangeNotifier {
     'private_ayue',
     'chat_content',
     'chat_send',
+    'safety_actions',
     'calendar_write',
     'location_precise',
     'memory_write',
@@ -99,10 +112,12 @@ class AppVoicePreferences extends ChangeNotifier {
   String _speechSpeed = 'normal';
   String _responseLanguage = 'zh-TW';
   String _inputLanguage = 'zh-en';
+  AppVoiceInteractionMode _interactionMode = AppVoiceInteractionMode.animated;
   final Map<String, bool> _permissions = <String, bool>{
     for (final key in permissionKeys) key: !_disabledByDefault.contains(key),
   };
   final Map<String, bool> _runtimeFeatureStatus = <String, bool>{};
+  final List<Map<String, dynamic>> _routines = <Map<String, dynamic>>[];
   String _wakeWordStatus = 'disabled';
   String _lastWakeWordHeard = '';
   Future<void>? _loading;
@@ -117,11 +132,19 @@ class AppVoicePreferences extends ChangeNotifier {
   String get speechSpeed => _speechSpeed;
   String get responseLanguage => _responseLanguage;
   String get inputLanguage => _inputLanguage;
+  AppVoiceInteractionMode get interactionMode => _interactionMode;
   String get recognitionLocale => _inputLanguage == 'en-US' ? 'en-US' : 'zh-TW';
   Map<String, bool> get permissions =>
       Map<String, bool>.unmodifiable(_permissions);
   Map<String, bool> get runtimeFeatureStatus =>
       Map<String, bool>.unmodifiable(_runtimeFeatureStatus);
+  List<Map<String, String>> get routineSummaries => <Map<String, String>>[
+    for (final routine in _routines)
+      <String, String>{
+        'name': routine['name']?.toString() ?? '',
+        'template_id': routine['template_id']?.toString() ?? '',
+      },
+  ];
   String get wakeWordStatus => _wakeWordStatus;
   String get lastWakeWordHeard => _lastWakeWordHeard;
 
@@ -132,6 +155,7 @@ class AppVoicePreferences extends ChangeNotifier {
     'speech_speed': _speechSpeed,
     'response_language': _responseLanguage,
     'input_language': _inputLanguage,
+    if (_routines.isNotEmpty) 'routines': routineSummaries,
   };
 
   Future<void> load() => _loading ??= _load();
@@ -151,6 +175,11 @@ class AppVoicePreferences extends ChangeNotifier {
       final language = preferences.getString(_responseLanguageKey) ?? 'zh-TW';
       final input = preferences.getString(_inputLanguageKey) ?? 'zh-en';
       _inputLanguage = inputLanguages.contains(input) ? input : 'zh-en';
+      final interactionMode = preferences.getString(_interactionModeKey);
+      _interactionMode = AppVoiceInteractionMode.values.firstWhere(
+        (mode) => mode.name == interactionMode,
+        orElse: () => AppVoiceInteractionMode.animated,
+      );
       _responseLanguage = responseLanguages.contains(language)
           ? language
           : 'zh-TW';
@@ -159,6 +188,9 @@ class AppVoicePreferences extends ChangeNotifier {
             preferences.getBool('$_permissionPrefix$key') ??
             !_disabledByDefault.contains(key);
       }
+      _routines
+        ..clear()
+        ..addAll(_decodeRoutines(preferences.getString(_routinesKey)));
     } catch (_) {
       // Keep safe defaults when local preferences are temporarily unavailable.
     } finally {
@@ -203,6 +235,130 @@ class AppVoicePreferences extends ChangeNotifier {
     notifyListeners();
     final preferences = await SharedPreferences.getInstance();
     await preferences.setBool('$_permissionPrefix$key', enabled);
+  }
+
+  Map<String, dynamic>? routineNamed(String name) {
+    final key = _routineName(name).toLowerCase();
+    if (key.isEmpty) return null;
+    for (final routine in _routines) {
+      if ((routine['name']?.toString() ?? '').toLowerCase() == key) {
+        return Map<String, dynamic>.from(routine);
+      }
+    }
+    return null;
+  }
+
+  Future<bool> saveRoutine({
+    required String name,
+    required String templateId,
+    Map<String, dynamic> arguments = const <String, dynamic>{},
+  }) async {
+    await load();
+    final cleanedName = _routineName(name);
+    final cleanedArguments = _routineArguments(templateId, arguments);
+    if (cleanedName.isEmpty || cleanedArguments == null) return false;
+    final next = <String, dynamic>{
+      'name': cleanedName,
+      'template_id': templateId,
+      'arguments': cleanedArguments,
+    };
+    final index = _routines.indexWhere(
+      (item) =>
+          (item['name']?.toString() ?? '').toLowerCase() ==
+          cleanedName.toLowerCase(),
+    );
+    if (index >= 0) {
+      _routines[index] = next;
+    } else {
+      if (_routines.length >= 8) _routines.removeAt(0);
+      _routines.add(next);
+    }
+    notifyListeners();
+    final preferences = await SharedPreferences.getInstance();
+    return preferences.setString(_routinesKey, jsonEncode(_routines));
+  }
+
+  Future<bool> deleteRoutine(String name) async {
+    await load();
+    final key = _routineName(name).toLowerCase();
+    final before = _routines.length;
+    _routines.removeWhere(
+      (item) => (item['name']?.toString() ?? '').toLowerCase() == key,
+    );
+    if (_routines.length == before) return false;
+    notifyListeners();
+    final preferences = await SharedPreferences.getInstance();
+    return preferences.setString(_routinesKey, jsonEncode(_routines));
+  }
+
+  static String _routineName(String value) {
+    final cleaned = value.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (cleaned.isEmpty ||
+        !RegExp(r'^[\u4e00-\u9fffA-Za-z0-9 _-]{1,30}$').hasMatch(cleaned)) {
+      return '';
+    }
+    return cleaned;
+  }
+
+  static Map<String, dynamic>? _routineArguments(
+    String templateId,
+    Map<String, dynamic> raw,
+  ) {
+    if (!routineTemplates.contains(templateId)) return null;
+    if (const <String>{
+      'daily_briefing',
+      'open_match_hub',
+      'open_calendar',
+    }.contains(templateId)) {
+      return raw.isEmpty ? <String, dynamic>{} : null;
+    }
+    final query = raw['query']?.toString().trim() ?? '';
+    if (query.isEmpty || query.length > 120) return null;
+    if (templateId == 'search_memory') {
+      return raw.keys.every((key) => key == 'query')
+          ? <String, dynamic>{'query': query}
+          : null;
+    }
+    final domains = <String>[
+      for (final item in raw['domains'] as List? ?? const <dynamic>[])
+        if (routineSearchDomains.contains(item?.toString())) item.toString(),
+    ];
+    if (domains.isEmpty ||
+        domains.length > 5 ||
+        domains.toSet().length != domains.length) {
+      return null;
+    }
+    if (!raw.keys.every((key) => key == 'query' || key == 'domains')) {
+      return null;
+    }
+    return <String, dynamic>{'query': query, 'domains': domains};
+  }
+
+  static List<Map<String, dynamic>> _decodeRoutines(String? raw) {
+    try {
+      final decoded = jsonDecode(raw ?? '[]');
+      if (decoded is! List) return const <Map<String, dynamic>>[];
+      final result = <Map<String, dynamic>>[];
+      for (final item in decoded.take(8)) {
+        if (item is! Map) continue;
+        final map = Map<String, dynamic>.from(item);
+        final name = _routineName(map['name']?.toString() ?? '');
+        final templateId = map['template_id']?.toString() ?? '';
+        final arguments = map['arguments'] is Map
+            ? Map<String, dynamic>.from(map['arguments'] as Map)
+            : const <String, dynamic>{};
+        final cleaned = _routineArguments(templateId, arguments);
+        if (name.isEmpty || cleaned == null) continue;
+        result.add(<String, dynamic>{
+          'name': name,
+          'template_id': templateId,
+          'arguments': cleaned,
+        });
+      }
+      return result;
+    } catch (_) {
+      return const <Map<String, dynamic>>[];
+    }
   }
 
   void updateRuntimeFeatureStatus(String key, bool enabled) {
@@ -255,6 +411,15 @@ class AppVoicePreferences extends ChangeNotifier {
     key: _responseLanguageKey,
     apply: (next) => _responseLanguage = next,
   );
+
+  Future<void> setInteractionMode(AppVoiceInteractionMode mode) async {
+    await load();
+    if (_interactionMode == mode) return;
+    _interactionMode = mode;
+    notifyListeners();
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString(_interactionModeKey, mode.name);
+  }
 
   Future<void> _setAllowedString({
     required String value,

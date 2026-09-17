@@ -5,8 +5,15 @@ import '../widgets/custom_widgets.dart';
 
 class AyueMemoryPage extends StatefulWidget {
   final String userId;
+  final String? otherUserId;
+  final String? otherUserName;
 
-  const AyueMemoryPage({super.key, required this.userId});
+  const AyueMemoryPage({
+    super.key,
+    required this.userId,
+    this.otherUserId,
+    this.otherUserName,
+  });
 
   @override
   State<AyueMemoryPage> createState() => _AyueMemoryPageState();
@@ -16,6 +23,7 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
   final AyueV3ApiService _api = AyueV3ApiService();
   final Set<String> _busyKeys = <String>{};
   List<AyueProfileMemory> _memories = const [];
+  List<AyueRelationshipMemory> _relationshipMemories = const [];
   bool _loading = true;
 
   @override
@@ -26,10 +34,21 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
 
   Future<void> _load() async {
     try {
-      final memories = await _api.getProfileMemories(widget.userId);
+      final results = await Future.wait<Object>([
+        widget.otherUserId == null
+            ? _api.getProfileMemories(widget.userId)
+            : Future<List<AyueProfileMemory>>.value(const []),
+        _api.getRelationshipMemories(
+          widget.userId,
+          otherUserId: widget.otherUserId,
+        ),
+      ]);
+      final memories = results[0] as List<AyueProfileMemory>;
+      final relationshipMemories = results[1] as List<AyueRelationshipMemory>;
       if (!mounted) return;
       setState(() {
         _memories = memories;
+        _relationshipMemories = relationshipMemories;
         _loading = false;
       });
     } catch (error) {
@@ -38,6 +57,87 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('無法讀取阿月記憶：$error')));
+    }
+  }
+
+  Future<void> _editRelationship(AyueRelationshipMemory memory) async {
+    final controller = TextEditingController(text: memory.statement);
+    final statement = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('關於 ${memory.otherDisplayName}'),
+        content: TextField(
+          controller: controller,
+          maxLength: 300,
+          maxLines: 4,
+          decoration: const InputDecoration(labelText: '你現在的看法'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, controller.text.trim()),
+            child: const Text('儲存'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (statement == null ||
+        statement.isEmpty ||
+        statement == memory.statement) {
+      return;
+    }
+    await _changeRelationship(memory, statement: statement);
+  }
+
+  Future<void> _deleteRelationship(AyueRelationshipMemory memory) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('刪除這則關係記憶？'),
+        content: const Text('只會刪除阿月整理的記憶，原本的聊天訊息仍會保留。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('刪除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) await _changeRelationship(memory, delete: true);
+  }
+
+  Future<void> _changeRelationship(
+    AyueRelationshipMemory memory, {
+    String? statement,
+    bool delete = false,
+  }) async {
+    if (_busyKeys.contains(memory.memoryId)) return;
+    setState(() => _busyKeys.add(memory.memoryId));
+    try {
+      await _api.updateRelationshipMemory(
+        userId: widget.userId,
+        memoryId: memory.memoryId,
+        expectedVersion: memory.version,
+        statement: statement,
+        delete: delete,
+      );
+      await _load();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('暫時無法更新這則關係記憶：$error')));
+      }
+    } finally {
+      if (mounted) setState(() => _busyKeys.remove(memory.memoryId));
     }
   }
 
@@ -63,85 +163,142 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
     final topInset = MediaQuery.of(context).padding.top + kToolbarHeight + 12;
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppBar(title: const Text('阿月記住的事')),
+      appBar: AppBar(
+        title: Text(
+          widget.otherUserName?.trim().isNotEmpty == true
+              ? '關於 ${widget.otherUserName}'
+              : '阿月記住的事',
+        ),
+      ),
       body: DreamyBackground(
         child: _loading
             ? const Center(child: TypingIndicator(label: '正在整理記憶'))
-            : _memories.isEmpty
-                ? ListView(
-                    physics: const ClampingScrollPhysics(),
-                    padding: EdgeInsets.fromLTRB(16, topInset, 16, 32),
-                    children: const [
-                      DreamyEmptyState(
-                        icon: Icons.psychology_alt_outlined,
-                        title: '目前沒有長期偏好',
-                        message: '阿月只會顯示已通過後端驗證的 owner 記憶。',
+            : _buildMemoryList(topInset),
+      ),
+    );
+  }
+
+  Widget _buildMemoryList(double topInset) {
+    if (_memories.isEmpty && _relationshipMemories.isEmpty) {
+      return ListView(
+        physics: const ClampingScrollPhysics(),
+        padding: EdgeInsets.fromLTRB(16, topInset, 16, 32),
+        children: const [
+          DreamyEmptyState(
+            icon: Icons.psychology_alt_outlined,
+            title: '目前沒有長期記憶',
+            message: '阿月只會顯示已通過後端驗證的本人記憶。',
+          ),
+        ],
+      );
+    }
+    final children = <Widget>[];
+    if (_relationshipMemories.isNotEmpty) {
+      children.add(
+        Text('你對關係的看法', style: Theme.of(context).textTheme.titleMedium),
+      );
+      children.add(const SizedBox(height: 6));
+      children.add(
+        Text(
+          '只有你的阿月看得到；刪除記憶不會刪除原聊天。',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      );
+      children.add(const SizedBox(height: 12));
+      for (final memory in _relationshipMemories) {
+        children.add(_relationshipMemoryCard(memory));
+        children.add(const SizedBox(height: 10));
+      }
+    }
+    if (_memories.isNotEmpty) {
+      if (children.isNotEmpty) children.add(const SizedBox(height: 12));
+      children.add(
+        Text('你的偏好', style: Theme.of(context).textTheme.titleMedium),
+      );
+      children.add(const SizedBox(height: 12));
+      for (final memory in _memories) {
+        children.add(_profileMemoryCard(memory));
+        children.add(const SizedBox(height: 10));
+      }
+    }
+    return ListView(
+      padding: EdgeInsets.fromLTRB(16, topInset, 16, 32),
+      physics: const ClampingScrollPhysics(),
+      children: children,
+    );
+  }
+
+  Widget _relationshipMemoryCard(AyueRelationshipMemory memory) {
+    final busy = _busyKeys.contains(memory.memoryId);
+    return GlassCard(
+      radius: 18,
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            memory.otherDisplayName,
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+          if (memory.topic.isNotEmpty)
+            Text(memory.topic, style: Theme.of(context).textTheme.bodySmall),
+          const SizedBox(height: 8),
+          Text(memory.statement),
+          Align(
+            alignment: Alignment.centerRight,
+            child: busy
+                ? const Padding(
+                    padding: EdgeInsets.all(12),
+                    child: SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  )
+                : Wrap(
+                    children: [
+                      TextButton(
+                        onPressed: () => _editRelationship(memory),
+                        child: const Text('修改'),
+                      ),
+                      TextButton(
+                        onPressed: () => _deleteRelationship(memory),
+                        child: const Text('刪除'),
                       ),
                     ],
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _profileMemoryCard(AyueProfileMemory memory) {
+    final busy = _busyKeys.contains(memory.key);
+    return GlassCard(
+      radius: 18,
+      padding: const EdgeInsets.all(14),
+      child: Row(
+        children: [
+          Icon(_memoryIcon(memory.stance), color: DreamyColors.brand(context)),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              memory.label,
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+          ),
+          TextButton(
+            onPressed: busy ? null : () => _disable(memory),
+            child: busy
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : ListView.separated(
-                    padding: EdgeInsets.fromLTRB(16, topInset, 16, 32),
-                    physics: const ClampingScrollPhysics(),
-                    itemCount: _memories.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 10),
-                        itemBuilder: (context, index) {
-                          final memory = _memories[index];
-                          final busy = _busyKeys.contains(memory.key);
-                          return GlassCard(
-                            radius: 18,
-                            padding: const EdgeInsets.all(14),
-                            child: Row(
-                              children: [
-                                Icon(
-                                  _memoryIcon(memory.stance),
-                                  color: DreamyColors.brand(context),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        memory.label,
-                                        style: Theme.of(
-                                          context,
-                                        ).textTheme.titleSmall,
-                                      ),
-                                      if (const {
-                                        'like', 'require', 'dislike', 'avoid',
-                                      }.contains(memory.stance))
-                                        Text(
-                                          memory.stance == 'dislike' ||
-                                                  memory.stance == 'avoid'
-                                              ? 'avoid'
-                                              : 'prefer',
-                                          style: Theme.of(
-                                            context,
-                                          ).textTheme.bodySmall,
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                                TextButton(
-                                  onPressed: busy
-                                      ? null
-                                      : () => _disable(memory),
-                                  child: busy
-                                      ? const SizedBox(
-                                          width: 16,
-                                          height: 16,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                          ),
-                                        )
-                                      : const Text('不是這樣'),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
+                : const Text('不是這樣'),
+          ),
+        ],
       ),
     );
   }
