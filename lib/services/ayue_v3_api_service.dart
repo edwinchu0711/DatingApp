@@ -92,6 +92,7 @@ class AyueV3FinalResponse {
   final num? matchReadinessScore;
   final String agentVersion;
   final List<Map<String, dynamic>> interactionBlocksV1;
+  final Map<String, dynamic>? relationshipMemoryEntry;
   final AyueChatChoice? choicePrompt;
   final AyueChatChoice? choiceResolution;
 
@@ -114,6 +115,7 @@ class AyueV3FinalResponse {
     required this.matchReadinessScore,
     required this.agentVersion,
     this.interactionBlocksV1 = const <Map<String, dynamic>>[],
+    this.relationshipMemoryEntry,
     this.choicePrompt,
     this.choiceResolution,
   });
@@ -146,6 +148,9 @@ class AyueV3FinalResponse {
           : null,
       agentVersion: json['agent_version']?.toString() ?? '',
       interactionBlocksV1: _mapList(json['interaction_blocks_v1']),
+      relationshipMemoryEntry: json['relationship_memory_entry'] is Map
+          ? Map<String, dynamic>.from(json['relationship_memory_entry'] as Map)
+          : null,
       choicePrompt: AyueChatChoice.tryParse(json['choice_prompt']),
       choiceResolution: AyueChatChoice.tryParse(json['choice_resolution']),
     );
@@ -347,12 +352,34 @@ class AyueProfileMemory {
   }
 }
 
+class AyueRelationshipFacet {
+  final String facetId;
+  final String text;
+  final double updatedAt;
+
+  const AyueRelationshipFacet({
+    required this.facetId,
+    required this.text,
+    required this.updatedAt,
+  });
+
+  factory AyueRelationshipFacet.fromJson(Map<String, dynamic> json) {
+    return AyueRelationshipFacet(
+      facetId: json['facet_id']?.toString() ?? '',
+      text: json['text']?.toString() ?? '',
+      updatedAt: (json['updated_at'] as num?)?.toDouble() ?? 0,
+    );
+  }
+}
+
 class AyueRelationshipMemory {
   final String memoryId;
   final String otherUserId;
   final String otherDisplayName;
   final String topic;
   final String statement;
+  final int schemaVersion;
+  final List<AyueRelationshipFacet> facets;
   final int version;
   final double updatedAt;
 
@@ -362,6 +389,8 @@ class AyueRelationshipMemory {
     required this.otherDisplayName,
     required this.topic,
     required this.statement,
+    required this.schemaVersion,
+    required this.facets,
     required this.version,
     required this.updatedAt,
   });
@@ -373,6 +402,11 @@ class AyueRelationshipMemory {
       otherDisplayName: json['other_display_name']?.toString() ?? '對方',
       topic: json['topic']?.toString() ?? '',
       statement: json['statement']?.toString() ?? '',
+      schemaVersion: _nullableInt(json['schema_version']) ?? 1,
+      facets: _mapList(json['facets'])
+          .map(AyueRelationshipFacet.fromJson)
+          .where((facet) => facet.facetId.isNotEmpty && facet.text.isNotEmpty)
+          .toList(growable: false),
       version: _nullableInt(json['version']) ?? 1,
       updatedAt: (json['updated_at'] as num?)?.toDouble() ?? 0,
     );
@@ -1145,6 +1179,7 @@ class AyueV3ApiService {
     required String memoryId,
     required int expectedVersion,
     String? statement,
+    String? facetId,
     bool delete = false,
   }) async {
     final request =
@@ -1158,6 +1193,7 @@ class AyueV3ApiService {
             'memory_id': memoryId,
             'expected_version': expectedVersion,
             'action': delete ? 'delete' : 'update',
+            if (facetId?.isNotEmpty == true) 'facet_id': facetId,
             if (!delete) 'statement': statement,
           });
     await _attachAgentAuthorization(request, userId);

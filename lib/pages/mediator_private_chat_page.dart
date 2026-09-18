@@ -28,12 +28,48 @@ import 'ayue_calendar_page.dart';
 import 'ayue_memory_page.dart';
 
 const String kMediatorDateCoordinationQuickAction = '幫我問對方要不要一起安排約會';
+const Duration kPrivateToolProgressMinimumVisibility = Duration(
+  milliseconds: 1200,
+);
 
 @visibleForTesting
 bool shouldShowPrivateWaitingIndicator({
   required bool isPending,
   required String text,
 }) => isPending && (text.trim().isEmpty || text.trim() == '阿月看一下...');
+
+@visibleForTesting
+bool shouldRevealPrivateProgressImmediately(String eventType) =>
+    eventType == 'tool_started';
+
+@visibleForTesting
+Duration remainingPrivateToolProgressVisibility(Duration elapsed) {
+  final remaining = kPrivateToolProgressMinimumVisibility - elapsed;
+  return remaining.isNegative ? Duration.zero : remaining;
+}
+
+@visibleForTesting
+Map<String, String>? normalizePrivateRelationshipMemoryEntry(Object? raw) {
+  if (raw is! Map) return null;
+  final entry = Map<String, dynamic>.from(raw);
+  if (entry['kind']?.toString() != 'relationship_memory_entry') return null;
+  final title = entry['title']?.toString().trim() ?? '';
+  final summary = entry['summary']?.toString().trim() ?? '';
+  final label = entry['label']?.toString().trim() ?? '';
+  final placement = entry['placement']?.toString() ?? '';
+  if (title.isEmpty ||
+      summary.isEmpty ||
+      label.isEmpty ||
+      !const {'before_reply', 'after_reply'}.contains(placement)) {
+    return null;
+  }
+  return <String, String>{
+    'title': title,
+    'summary': summary,
+    'label': label,
+    'placement': placement,
+  };
+}
 
 class MediatorPrivateChatPage extends StatefulWidget {
   final String currentUserId;
@@ -94,6 +130,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
   AgentActivityFeed _activityFeed = AgentActivityFeed.start();
   String _streamingVisibleText = '';
   Timer? _progressTimer;
+  Stopwatch? _toolProgressStopwatch;
   String? _processingChoiceId;
   Completer<(AyueV3FinalResponse?, String?)>? _voiceChoiceOutcome;
   bool _initialVoiceMessageSent = false;
@@ -603,6 +640,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       _streamingVisibleText = '';
     });
     _progressTimer?.cancel();
+    _toolProgressStopwatch = null;
     _progressTimer = Timer(const Duration(milliseconds: 250), () {
       _progressTimer = null;
       if (!mounted || !_isSending || !_activityStarted) return;
@@ -636,6 +674,9 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
             event.text?.trim().isNotEmpty == true
                 ? event.text!.trim()
                 : '我去找找線索，馬上回來～',
+            revealImmediately: shouldRevealPrivateProgressImmediately(
+              event.type,
+            ),
           );
         } else if (event.type == 'tool_finished') {
           _finishProgressTool(succeeded: event.outcome == 'ok');
@@ -674,6 +715,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       }
       await _streamingTextPacer.drain();
       if (!mounted) return;
+      await _holdToolProgressMinimumVisibility();
+      if (!mounted) return;
       _clearProgress();
       if (response.calendarStateChanged) {
         AppSession.instance.calendarRevision.value++;
@@ -686,6 +729,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       final metadata = <String, dynamic>{
         if (response.choicePrompt != null)
           'choice_prompt': response.choicePrompt!.toJson(),
+        if (response.relationshipMemoryEntry != null)
+          'relationship_memory_entry': response.relationshipMemoryEntry!,
       };
       setState(() {
         final shouldReplace =
@@ -752,6 +797,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
           _processingChoiceId = null;
           _showProgress = false;
           _activityStarted = false;
+          _toolProgressStopwatch = null;
         });
       }
     }
@@ -803,12 +849,19 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     _streamingTextPacer.add(fragment);
   }
 
-  void _updateProgress(String text) {
+  void _updateProgress(String text, {bool revealImmediately = false}) {
     if (!mounted) return;
+    if (revealImmediately) {
+      _progressTimer?.cancel();
+      _progressTimer = null;
+      _toolProgressStopwatch ??= Stopwatch()..start();
+    }
     setState(() {
       _activityStarted = true;
       _activityFeed = _activityFeed.advance(text);
-      if (!_showProgress && _progressTimer == null) _showProgress = true;
+      if (revealImmediately || (!_showProgress && _progressTimer == null)) {
+        _showProgress = true;
+      }
     });
     if (_showProgress) _scrollToEnd();
   }
@@ -821,9 +874,19 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     if (_showProgress) _scrollToEnd();
   }
 
+  Future<void> _holdToolProgressMinimumVisibility() async {
+    final stopwatch = _toolProgressStopwatch;
+    if (stopwatch == null) return;
+    final remaining = remainingPrivateToolProgressVisibility(stopwatch.elapsed);
+    if (remaining > Duration.zero) {
+      await Future<void>.delayed(remaining);
+    }
+  }
+
   void _clearProgress() {
     _progressTimer?.cancel();
     _progressTimer = null;
+    _toolProgressStopwatch = null;
     if (mounted && _showProgress) {
       setState(() => _showProgress = false);
     }
@@ -1077,6 +1140,11 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
   Widget _buildBubble(_PrivateChatEntry entry, {bool? isNextSameSender}) {
     final text = entry.text;
     final isMe = entry.isMe;
+    final relationshipMemoryEntry = isMe
+        ? null
+        : normalizePrivateRelationshipMemoryEntry(
+            entry.metadata['relationship_memory_entry'],
+          );
     final showWaitingIndicator = shouldShowPrivateWaitingIndicator(
       isPending: entry.isPending,
       text: text,
@@ -1141,6 +1209,13 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (relationshipMemoryEntry?['placement'] ==
+                            'before_reply') ...[
+                          _buildRelationshipMemoryEntry(
+                            relationshipMemoryEntry!,
+                          ),
+                          const SizedBox(height: 10),
+                        ],
                         if (entry.media != null)
                           ChatGifContent(
                             media: entry.media!,
@@ -1159,6 +1234,13 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
                             fontSize: AppFontSize.medium,
                             height: isDrift ? 1.4 : 1.5,
                           ),
+                        if (relationshipMemoryEntry?['placement'] ==
+                            'after_reply') ...[
+                          const SizedBox(height: 10),
+                          _buildRelationshipMemoryEntry(
+                            relationshipMemoryEntry!,
+                          ),
+                        ],
                         if (!isMe)
                           ChatChoiceControls(
                             rawChoice: entry.metadata['choice_prompt'],
@@ -1174,6 +1256,81 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildRelationshipMemoryEntry(Map<String, String> entry) {
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      color: colors.primary.withValues(alpha: 0.08),
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => Navigator.of(context).push<void>(
+          AppPageRoute<void>(
+            builder: (_) => AyueMemoryPage(
+              userId: widget.currentUserId,
+              otherUserId: widget.otherUserId,
+              otherUserName: widget.otherUserName,
+            ),
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.psychology_alt_outlined,
+                    size: 20,
+                    color: colors.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      entry['title']!,
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        color: DreamyColors.textPrimaryColor(context),
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                entry['summary']!,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: DreamyColors.textSubColor(context),
+                  height: 1.35,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    entry['label']!,
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      color: colors.primary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.arrow_forward_rounded,
+                    size: 17,
+                    color: colors.primary,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

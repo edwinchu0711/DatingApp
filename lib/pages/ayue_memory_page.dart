@@ -114,9 +114,74 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
     if (confirmed == true) await _changeRelationship(memory, delete: true);
   }
 
+  Future<void> _editRelationshipFacet(
+    AyueRelationshipMemory memory,
+    AyueRelationshipFacet facet,
+  ) async {
+    final controller = TextEditingController(text: facet.text);
+    final statement = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('修改這項看法'),
+        content: TextField(
+          controller: controller,
+          maxLength: 300,
+          maxLines: 3,
+          decoration: const InputDecoration(labelText: '你現在的看法'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, controller.text.trim()),
+            child: const Text('儲存'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (statement == null || statement.isEmpty || statement == facet.text) {
+      return;
+    }
+    await _changeRelationship(
+      memory,
+      statement: statement,
+      facetId: facet.facetId,
+    );
+  }
+
+  Future<void> _deleteRelationshipFacet(
+    AyueRelationshipMemory memory,
+    AyueRelationshipFacet facet,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('刪除這項看法？'),
+        content: Text(facet.text),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('刪除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await _changeRelationship(memory, facetId: facet.facetId, delete: true);
+    }
+  }
+
   Future<void> _changeRelationship(
     AyueRelationshipMemory memory, {
     String? statement,
+    String? facetId,
     bool delete = false,
   }) async {
     if (_busyKeys.contains(memory.memoryId)) return;
@@ -127,6 +192,7 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
         memoryId: memory.memoryId,
         expectedVersion: memory.version,
         statement: statement,
+        facetId: facetId,
         delete: delete,
       );
       await _load();
@@ -244,6 +310,37 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
             Text(memory.topic, style: Theme.of(context).textTheme.bodySmall),
           const SizedBox(height: 8),
           Text(memory.statement),
+          if (memory.facets.length > 1) ...[
+            const SizedBox(height: 12),
+            Text('個別管理', style: Theme.of(context).textTheme.labelMedium),
+            const SizedBox(height: 4),
+            for (final facet in memory.facets)
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(facet.text),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '修改這項看法',
+                    onPressed: busy
+                        ? null
+                        : () => _editRelationshipFacet(memory, facet),
+                    icon: const Icon(Icons.edit_outlined, size: 19),
+                  ),
+                  IconButton(
+                    tooltip: '刪除這項看法',
+                    onPressed: busy
+                        ? null
+                        : () => _deleteRelationshipFacet(memory, facet),
+                    icon: const Icon(Icons.delete_outline_rounded, size: 19),
+                  ),
+                ],
+              ),
+          ],
           Align(
             alignment: Alignment.centerRight,
             child: busy
@@ -259,11 +356,11 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
                     children: [
                       TextButton(
                         onPressed: () => _editRelationship(memory),
-                        child: const Text('修改'),
+                        child: Text(memory.facets.length > 1 ? '整組修改' : '修改'),
                       ),
                       TextButton(
                         onPressed: () => _deleteRelationship(memory),
-                        child: const Text('刪除'),
+                        child: Text(memory.facets.length > 1 ? '整組刪除' : '刪除'),
                       ),
                     ],
                   ),
