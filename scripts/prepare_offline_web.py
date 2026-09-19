@@ -27,7 +27,15 @@ const CACHE = PREFIX + VERSION;
 const resources = new Set(FILES.map(file => new URL(file.split('/').map(encodeURIComponent).join('/'), self.registration.scope).href));
 self.addEventListener('install', event => {
   // If any resource fails, keep the previous complete version.
-  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll([...resources])));
+  event.waitUntil(caches.open(CACHE).then(async cache => {
+    await cache.addAll([...resources]);
+    await self.skipWaiting();
+  }));
+});
+self.addEventListener('message', event => {
+  if (event.data?.type === 'SKIP_WAITING') {
+    event.waitUntil(self.skipWaiting());
+  }
 });
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
