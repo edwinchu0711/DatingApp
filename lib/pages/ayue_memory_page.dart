@@ -123,11 +123,13 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('修改這項看法'),
-        content: TextField(
+        content: AnimatedInputField(
           controller: controller,
-          maxLength: 300,
+          label: '你現在的看法',
+          hint: '寫下你此刻對這段關係的感受',
+          prefixIcon: Icons.edit_note_outlined,
           maxLines: 3,
-          decoration: const InputDecoration(labelText: '你現在的看法'),
+          maxLength: 300,
         ),
         actions: [
           TextButton(
