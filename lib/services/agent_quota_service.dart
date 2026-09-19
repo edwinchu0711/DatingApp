@@ -36,8 +36,15 @@ class AgentQuotaService {
   Future<Map<String, dynamic>> load() => _request('');
   Future<Map<String, dynamic>> redeem(String code) =>
       _request('/redeem', code: code);
+  Future<void> syncUserName() async {
+    await _request('/sync-name', body: const <String, dynamic>{});
+  }
 
-  Future<Map<String, dynamic>> _request(String path, {String? code}) async {
+  Future<Map<String, dynamic>> _request(
+    String path, {
+    String? code,
+    Map<String, dynamic>? body,
+  }) async {
     final epoch = AppSession.instance.epoch;
     final client = _clientFactory();
     try {
@@ -45,12 +52,12 @@ class AgentQuotaService {
         'https://service.misproject.us.ci/api/agent-quota$path',
       );
       final response =
-          await (code == null
+          await (code == null && body == null
                   ? client.get(uri, headers: await headers())
                   : client.post(
                       uri,
                       headers: await headers(),
-                      body: jsonEncode({'code': code}),
+                      body: jsonEncode(body ?? {'code': code}),
                     ))
               .timeout(const Duration(seconds: 20));
       if (epoch != AppSession.instance.epoch) throw StateError('登入狀態已變更');

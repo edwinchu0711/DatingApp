@@ -73,6 +73,32 @@ void main() {
     },
   );
 
+  test('profile name sync uses the dedicated quota endpoint', () async {
+    AppSession.instance.user = {'\$id': 'owner'};
+    AppSession.instance.mode = SessionMode.online;
+    final token =
+        'header.${base64Url.encode(utf8.encode(jsonEncode({'exp': DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch ~/ 1000})))}.signature';
+    AppwriteJwtProvider.instanceForTesting = AppwriteJwtProvider(
+      loader: () async => token,
+    );
+    addTearDown(() {
+      AppwriteJwtProvider.instanceForTesting = null;
+      AppSession.instance.user = null;
+      AppSession.instance.mode = SessionMode.signedOut;
+    });
+    var path = '';
+    final service = AgentQuotaService(
+      clientFactory: () => MockClient((request) async {
+        path = request.url.path;
+        expect(request.method, 'POST');
+        expect(request.headers['Authorization'], 'Bearer $token');
+        return http.Response(jsonEncode({'user_name': 'Candy'}), 200);
+      }),
+    );
+    await service.syncUserName();
+    expect(path, '/api/agent-quota/sync-name');
+  });
+
   testWidgets('warning dialog is compact and has one confirmation action', (
     tester,
   ) async {

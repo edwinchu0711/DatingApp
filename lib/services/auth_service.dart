@@ -310,6 +310,14 @@ class AuthService {
     await AppCache.instance.save(owner, 'profile-meta', userId, {
       'fetched_at': DateTime.now().toIso8601String(),
     }, ticket: ticket);
+    if (userId == AppSession.instance.userId && !useMock) {
+      unawaited(
+        AgentQuotaService.instance.syncUserName().then<void>(
+          (_) {},
+          onError: (_, __) {},
+        ),
+      );
+    }
     return document;
   }
 
@@ -403,7 +411,16 @@ class AuthService {
   // Update user name in Appwrite Account
   Future<models.User> updateName(String name) async {
     AppSession.instance.requireWrite();
-    return await _account.updateName(name: name);
+    final user = await _account.updateName(name: name);
+    if (!useMock) {
+      unawaited(
+        AgentQuotaService.instance.syncUserName().then<void>(
+          (_) {},
+          onError: (_, __) {},
+        ),
+      );
+    }
+    return user;
   }
 
   // Update user email in Appwrite Account
