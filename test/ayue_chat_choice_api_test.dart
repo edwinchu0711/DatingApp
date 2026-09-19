@@ -37,6 +37,22 @@ void main() {
     expect(response.choiceResolution?.state, 'superseded');
   });
 
+  test('final response decodes the private relationship memory entry', () {
+    final response = AyueV3FinalResponse.fromJson({
+      'reply': '你可以從這裡查看。',
+      'relationship_memory_entry': {
+        'kind': 'relationship_memory_entry',
+        'title': '我記得的相處線索',
+        'summary': '進去確認，也可以修改或撤銷。',
+        'label': '查看記憶',
+        'placement': 'after_reply',
+      },
+    });
+
+    expect(response.relationshipMemoryEntry?['title'], '我記得的相處線索');
+    expect(response.relationshipMemoryEntry?['placement'], 'after_reply');
+  });
+
   test(
     'final response decodes interaction layout and server display facts',
     () {

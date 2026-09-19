@@ -71,6 +71,9 @@ class _ChatChoiceControlsState extends State<ChatChoiceControls> {
     AppVoiceVisibleChoiceRegistry.instance.register(
       this,
       choiceId: choice.id,
+      title: choice.display?['title'] ?? '目前待確認操作',
+      confirmLabel: choice.confirmLabel,
+      cancelLabel: choice.cancelLabel,
       isCurrentRoute: () =>
           mounted && (ModalRoute.of(context)?.isCurrent ?? true),
       isVisible: _isVisibleOnScreen,

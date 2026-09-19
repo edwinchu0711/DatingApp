@@ -6,6 +6,7 @@ import '../services/app_session.dart';
 import '../services/app_voice/app_voice_conversation_updates.dart';
 import '../services/app_voice/app_voice_interaction.dart';
 import '../services/app_voice/app_voice_models.dart';
+import '../services/app_voice/app_voice_ayue_result.dart';
 import '../services/app_voice/app_voice_scope.dart';
 import '../services/app_voice/app_voice_visible_choice_registry.dart';
 import '../services/cache/app_cache.dart';
@@ -205,6 +206,11 @@ class _MatchChatPageState extends State<MatchChatPage>
       'title': _currentRoomTitle,
       'item_count': readable.length,
       'truncated': readable.length > visible.length,
+      'recommendations': voicePlaceRecommendations([
+        for (final message in _messages.reversed.take(12))
+          if (message.metadata['place_cards'] is List)
+            ...(message.metadata['place_cards'] as List),
+      ]),
       'items': [
         for (final message in visible)
           <String, dynamic>{
@@ -488,7 +494,13 @@ class _MatchChatPageState extends State<MatchChatPage>
     if (prompt.trim().isEmpty) {
       return const AppVoiceActionResult.failure('要詢問阿月的內容是空的。');
     }
-    final choiceAction = _voiceChoiceAction(prompt);
+    final pendingChoice = _pendingChoiceForTypedAction(prompt);
+    final choiceAction =
+        action.intent == 'ui.choice.activate' ||
+            pendingChoice != null ||
+            _latestPendingHubOnlyChoiceMessage() != null
+        ? _voiceChoiceAction(prompt)
+        : null;
     if (widget.aiRoomId?.trim().isNotEmpty == true &&
         !widget.requireExactRoom &&
         choiceAction == null) {
@@ -528,23 +540,35 @@ class _MatchChatPageState extends State<MatchChatPage>
       await AppVoiceInteractionController.instance.animateTap(
         anchorIds: <String>['voice.choice.$choiceAction'],
       );
-      final completion = Completer<(AyueV3FinalResponse?, String?)>();
-      _voiceChoiceOutcome = completion;
-      final button = await AppVoiceVisibleChoiceRegistry.instance.activate(
-        choiceAction,
-      );
-      if (!button.activated) {
-        if (identical(_voiceChoiceOutcome, completion)) {
-          _voiceChoiceOutcome = null;
+      if (pendingChoice != null) {
+        // The message is authoritative even before the button's post-frame
+        // registration has completed.
+        await _sendMessage(
+          overrideText: '',
+          choiceId: pendingChoice.id,
+          choiceAction: choiceAction,
+          onResponse: (value) => response = value,
+          onError: (value) => error = value,
+        );
+      } else {
+        final completion = Completer<(AyueV3FinalResponse?, String?)>();
+        _voiceChoiceOutcome = completion;
+        final button = await AppVoiceVisibleChoiceRegistry.instance.activate(
+          choiceAction,
+        );
+        if (!button.activated) {
+          if (identical(_voiceChoiceOutcome, completion)) {
+            _voiceChoiceOutcome = null;
+          }
+          return AppVoiceActionResult.failure(button.message);
         }
-        return AppVoiceActionResult.failure(button.message);
+        final outcome = await completion.future.timeout(
+          const Duration(minutes: 2),
+          onTimeout: () => (null, '按鈕已觸發，但等待阿月結果逾時。'),
+        );
+        response = outcome.$1;
+        error = outcome.$2;
       }
-      final outcome = await completion.future.timeout(
-        const Duration(minutes: 2),
-        onTimeout: () => (null, '按鈕已觸發，但等待阿月結果逾時。'),
-      );
-      response = outcome.$1;
-      error = outcome.$2;
     } else {
       await _typeAndSendVoicePrompt(
         prompt,
@@ -572,14 +596,7 @@ class _MatchChatPageState extends State<MatchChatPage>
         ),
       );
     }
-    final reply = finalResponse.messages
-        .map((item) => item.trim())
-        .where((item) => item.isNotEmpty)
-        .join('\n\n');
-    final spokenReply = reply.isNotEmpty ? reply : finalResponse.reply.trim();
-    return spokenReply.isEmpty
-        ? const AppVoiceActionResult.failure('阿月這次沒有文字回覆。')
-        : AppVoiceActionResult.success(spokenReply);
+    return ayueVoiceResult(finalResponse);
   }
 
   String? _voiceChoiceAction(String message) {

@@ -9,7 +9,7 @@ String? appVoiceVisibleChoiceAction(String value) {
     r'那就開始|那就開始吧|'
     r'我們開始吧|那我們開始吧|好那開始吧|好那我們開始吧|'
     r'重新開始|重新開始探索|開始探索|'
-    r'繼續|繼續吧|繼續探索|ok|okay|confirm|confirmed|yes)$',
+    r'繼續|繼續吧|繼續探索|ok|okay|confirm|confirmed|yes|start|goahead|begin|proceed)$',
     caseSensitive: false,
   ).hasMatch(compact)) {
     return 'confirm';
@@ -19,6 +19,21 @@ String? appVoiceVisibleChoiceAction(String value) {
     r'這次先不用|這次不用|先不用|'
     r'cancel|cancelled|no)$',
     caseSensitive: false,
+  ).hasMatch(compact)) {
+    return 'cancel';
+  }
+  if (RegExp(
+    r'^(?:嗯+|好(?:的|啊)?|那(?:就)?|我們|請|麻煩(?:你)?|幫我)*'
+    r'(?:可以|直接)?(?:確認|確定|同意|開始(?:個性探索|性格探索|探索)?|'
+    r'重新開始(?:探索)?|繼續(?:探索)?|套用(?:探索結果|結果)?|儲存|就這樣)'
+    r'(?:吧|啊|喔|哦|囉|了)*$',
+  ).hasMatch(compact)) {
+    return 'confirm';
+  }
+  if (RegExp(
+    r'^(?:嗯+|那(?:就)?|請|麻煩(?:你)?|幫我|先)*'
+    r'(?:取消|不要(?:開始|套用|儲存)?|不用(?:開始|套用|儲存)?|不同意|算了)'
+    r'(?:吧|啊|喔|哦|囉|了)*$',
   ).hasMatch(compact)) {
     return 'cancel';
   }
@@ -58,9 +73,25 @@ class AppVoiceVisibleChoiceRegistry extends ChangeNotifier {
   int get actionableCount => _actionableEntries.length;
   bool get hasActionableChoice => actionableCount > 0;
 
+  List<Map<String, dynamic>> get screenControls => [
+    for (final entry
+        in _entries.values.where((e) => e.isCurrentRoute()).take(4))
+      {
+        'kind': 'confirmation',
+        'title': entry.title,
+        'confirm_label': entry.confirmLabel,
+        'cancel_label': entry.cancelLabel,
+        'enabled': !_busy.contains(entry.owner) && entry.isAvailable(),
+        'visible': entry.isVisible(),
+      },
+  ];
+
   void register(
     Object owner, {
     required String choiceId,
+    String title = '目前待確認操作',
+    String confirmLabel = '確認',
+    String cancelLabel = '取消',
     required bool Function() isCurrentRoute,
     required bool Function() isVisible,
     required bool Function() isAvailable,
@@ -70,6 +101,9 @@ class AppVoiceVisibleChoiceRegistry extends ChangeNotifier {
     _entries[owner] = _VisibleChoiceEntry(
       owner: owner,
       choiceId: choiceId,
+      title: title,
+      confirmLabel: confirmLabel,
+      cancelLabel: cancelLabel,
       isCurrentRoute: isCurrentRoute,
       isVisible: isVisible,
       isAvailable: isAvailable,
@@ -137,6 +171,9 @@ class _VisibleChoiceEntry {
   const _VisibleChoiceEntry({
     required this.owner,
     required this.choiceId,
+    required this.title,
+    required this.confirmLabel,
+    required this.cancelLabel,
     required this.isCurrentRoute,
     required this.isVisible,
     required this.isAvailable,
@@ -145,6 +182,7 @@ class _VisibleChoiceEntry {
 
   final Object owner;
   final String choiceId;
+  final String title, confirmLabel, cancelLabel;
   final bool Function() isCurrentRoute;
   final bool Function() isVisible;
   final bool Function() isAvailable;

@@ -742,7 +742,20 @@ void main() {
                     'other_user_id': 'other',
                     'other_display_name': '小明',
                     'topic': '聊天感受',
-                    'statement': '本人覺得和對方聊天很自在',
+                    'statement': '我覺得聊天偏冷淡、我覺得對方外表很帥',
+                    'schema_version': 2,
+                    'facets': [
+                      {
+                        'facet_id': 'facet-1',
+                        'text': '我覺得聊天偏冷淡',
+                        'updated_at': 900,
+                      },
+                      {
+                        'facet_id': 'facet-2',
+                        'text': '我覺得對方外表很帥',
+                        'updated_at': 1000,
+                      },
+                    ],
                     'version': 2,
                     'updated_at': 1000,
                   },
@@ -761,8 +774,71 @@ void main() {
 
       expect(captured.headers['Authorization'], 'Bearer owner-jwt');
       expect(captured.url.queryParameters['other_id'], 'other');
-      expect(memories.single.statement, '本人覺得和對方聊天很自在');
+      expect(memories.single.statement, '我覺得聊天偏冷淡、我覺得對方外表很帥');
+      expect(memories.single.schemaVersion, 2);
+      expect(memories.single.facets.map((facet) => facet.facetId), [
+        'facet-1',
+        'facet-2',
+      ]);
       expect(memories.single.version, 2);
+    },
+  );
+
+  test(
+    'single relationship facet update sends facet id and CAS version',
+    () async {
+      final previousUser = AppSession.instance.user;
+      final previousMode = AppSession.instance.mode;
+      AppSession.instance.user = <String, dynamic>{r'$id': 'owner'};
+      AppSession.instance.mode = SessionMode.online;
+      addTearDown(() {
+        AppSession.instance.user = previousUser;
+        AppSession.instance.mode = previousMode;
+      });
+      late Map<String, dynamic> capturedBody;
+      final service = AyueV3ApiService(
+        agentJwtProvider: () async => 'owner-jwt',
+        client: MockClient((request) async {
+          capturedBody = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'memory': {
+                  'memory_id': 'memory-1',
+                  'other_user_id': 'other',
+                  'other_display_name': '小明',
+                  'topic': '相處感受',
+                  'statement': '我覺得對方見面時很熱情',
+                  'schema_version': 2,
+                  'facets': [
+                    {
+                      'facet_id': 'facet-1',
+                      'text': '我覺得對方見面時很熱情',
+                      'updated_at': 1100,
+                    },
+                  ],
+                  'version': 3,
+                  'updated_at': 1100,
+                },
+              }),
+            ),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+      );
+
+      final updated = await service.updateRelationshipMemory(
+        userId: 'owner',
+        memoryId: 'memory-1',
+        expectedVersion: 2,
+        facetId: 'facet-1',
+        statement: '我覺得對方見面時很熱情',
+      );
+
+      expect(capturedBody['facet_id'], 'facet-1');
+      expect(capturedBody['expected_version'], 2);
+      expect(updated.facets.single.text, '我覺得對方見面時很熱情');
     },
   );
 

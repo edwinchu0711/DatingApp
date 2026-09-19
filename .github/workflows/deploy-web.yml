@@ -1,42 +1,37 @@
-name: Deploy Flutter Web
+name: Request DatingApp Web Deploy
 
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  verify:
-    uses: ./.github/workflows/verify.yml
-
-  build-and-deploy:
-    needs: verify
+  notify-pages:
+    name: Trigger Pages repository build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Dispatch build event to Pages repository
+        env:
+          PAGES_PAT: ${{ secrets.PAGES_PAT }}
+          SOURCE_REF: ${{ github.ref_name }}
+          SOURCE_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${PAGES_PAT:-}" ]]; then
+            echo "::error::Missing required secret PAGES_PAT."
+            exit 1
+          fi
 
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.44.3'
-          channel: 'stable'
-          architecture: x64
-          cache: true
+          curl --fail-with-body --silent --show-error \
+            --request POST \
+            --header "Accept: application/vnd.github+json" \
+            --header "Authorization: Bearer ${PAGES_PAT}" \
+            --header "X-GitHub-Api-Version: 2022-11-28" \
+            --data "{\"event_type\":\"datingapp_updated\",\"client_payload\":{\"source_ref\":\"${SOURCE_REF}\",\"source_sha\":\"${SOURCE_SHA}\"}}" \
+            https://api.github.com/repos/sunnysideup116116-bit/dating-app-pages/dispatches
 
-      - name: Get dependencies
-        run: flutter pub get
-
-      - name: Build Flutter Web
-        # 注意：base-href 必須與目標公開倉庫名稱一致（前後加斜線，例如 /dating-app-pages/）
-        # 如果目標倉庫是 <username>.github.io 根網域倉庫，則改為 --base-href=/
-        run: bash scripts/build_web.sh --base-href=/dating-app-pages/
-
-      - name: Deploy to External GitHub Pages
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          personal_token: ${{ secrets.PAGES_PAT }}
-          external_repository: sunnysideup116116-bit/dating-app-pages # 請確認/替換為你的公開倉庫 (帳號/倉庫名)
-          publish_dir: ./build/web
-          publish_branch: gh-pages
-          force_orphan: true
+          echo "Triggered Pages repository build for ${SOURCE_SHA}."

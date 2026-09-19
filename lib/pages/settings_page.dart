@@ -1,3 +1,4 @@
+import 'agent_quota_page.dart';
 import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 
@@ -18,6 +19,8 @@ import '../services/device_location_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../services/match_test_service.dart';
 import '../services/post_service.dart';
+import '../services/profile_post_list.dart';
+import '../widgets/post_refresh_notice.dart';
 import '../services/notification_api_service.dart';
 import '../services/push_notification_service.dart';
 import '../services/app_voice/app_voice_interaction.dart';
@@ -146,9 +149,12 @@ class _SettingsPageState extends State<SettingsPage>
   final ScrollController _postsScrollController = ScrollController();
   List<PostModel> _posts = [];
   bool _isLoadingPosts = true;
+  bool _isRefreshingPosts = false;
+  bool _postsRequestInFlight = false;
   bool _isLoadingMorePosts = false;
   bool _hasMorePosts = true;
   bool _postsLoadError = false;
+  bool _wasPostsTabActive = false;
   static int _voiceSurfaceSequence = 0;
   late final String _voiceSurface = 'surface-${++_voiceSurfaceSequence}';
   int _voiceRevision = 0;
@@ -275,7 +281,7 @@ class _SettingsPageState extends State<SettingsPage>
   }
 
   void _sortPostsNewestFirst() {
-    _posts.sort((left, right) => right.createdAt.compareTo(left.createdAt));
+    _posts = copyPostsNewestFirst(_posts);
   }
 
   @override
@@ -293,6 +299,26 @@ class _SettingsPageState extends State<SettingsPage>
     _loadUserData();
     _postsScrollController.addListener(_onPostsScroll);
     if (!widget.settingsTab) AppVoiceScopeRegistry.instance.register(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final active = TickerMode.valuesOf(context).enabled;
+    if (!widget.settingsTab &&
+        active &&
+        !_wasPostsTabActive &&
+        _userId != null &&
+        !_isLoadingPosts) {
+      // PageView keeps the profile tab alive. Re-entering it must still give
+      // the post cache a chance to render and retry a previous failed read.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && TickerMode.valuesOf(context).enabled) {
+          unawaited(_loadPosts());
+        }
+      });
+    }
+    _wasPostsTabActive = active;
   }
 
   void _restoreSnapshot() {
@@ -419,18 +445,37 @@ class _SettingsPageState extends State<SettingsPage>
   }
 
   Future<void> _loadPosts({bool forceRefresh = false}) async {
+    if (_postsRequestInFlight) return;
+    final userId = _userId ?? AppSession.instance.userId;
+    if (userId == null || userId.isEmpty) return;
+
+    _postsRequestInFlight = true;
+    final hasVisiblePosts = _posts.isNotEmpty;
+    if (mounted) {
+      setState(() {
+        // Keep a visible snapshot on screen while a background refresh runs.
+        _isLoadingPosts = !hasVisiblePosts;
+        _isRefreshingPosts = hasVisiblePosts;
+        _postsLoadError = false;
+      });
+    }
     try {
       final page = await _postService.listPosts(
-        userId: _userId ?? '',
+        userId: userId,
         limit: 12,
         forceRefresh: forceRefresh,
       );
-      if (!mounted) return;
+      if (!mounted ||
+          AppSession.instance.epoch != _sessionEpoch ||
+          _userId != userId) {
+        return;
+      }
       setState(() {
         _posts = page.items;
         _sortPostsNewestFirst();
         _hasMorePosts = page.hasMore;
         _isLoadingPosts = false;
+        _isRefreshingPosts = false;
         _postsLoadError = false;
         _voiceRevision++;
       });
@@ -438,12 +483,21 @@ class _SettingsPageState extends State<SettingsPage>
       _rememberSnapshot();
     } catch (error) {
       debugPrint('Failed to load profile posts: $error');
-      if (!mounted) return;
+      if (!mounted ||
+          AppSession.instance.epoch != _sessionEpoch ||
+          _userId != userId) {
+        return;
+      }
       setState(() {
         _isLoadingPosts = false;
+        _isRefreshingPosts = false;
+        // A previously rendered snapshot is still useful when the refresh
+        // fails. The section below keeps it visible and offers a retry.
         _postsLoadError = true;
       });
       AppVoiceScopeRegistry.instance.changed(this);
+    } finally {
+      _postsRequestInFlight = false;
     }
   }
 
@@ -473,9 +527,10 @@ class _SettingsPageState extends State<SettingsPage>
   }
 
   void _onPostsScroll() {
-    if (_postsScrollController.position.pixels <
-            _postsScrollController.position.maxScrollExtent - 200 &&
+    final position = _postsScrollController.position;
+    if (position.pixels >= position.maxScrollExtent - 200 &&
         !_isLoadingMorePosts &&
+        !_postsRequestInFlight &&
         _hasMorePosts) {
       _loadMorePosts();
     }
@@ -1061,19 +1116,40 @@ class _SettingsPageState extends State<SettingsPage>
                   letterSpacing: -0.01,
                 ),
               ),
-              AppVoiceInteractionAnchor(
-                anchorIds: const <String>[
-                  'voice.destination.create_post',
-                  'voice.intent.post.open_draft',
-                  'voice.intent.post.select_recent_photos',
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_isRefreshingPosts) ...[
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '更新中',
+                      style: TextStyle(
+                        color: DreamyColors.textSubColor(context),
+                        fontSize: AppFontSize.small,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  AppVoiceInteractionAnchor(
+                    anchorIds: const <String>[
+                      'voice.destination.create_post',
+                      'voice.intent.post.open_draft',
+                      'voice.intent.post.select_recent_photos',
+                    ],
+                    child: DriftGlassCircleButton(
+                      onTap: _openCreatePost,
+                      icon: Icons.add_rounded,
+                      size: 34,
+                      filled: true,
+                      iconColor: DreamyColors.textPrimaryColor(context),
+                    ),
+                  ),
                 ],
-                child: DriftGlassCircleButton(
-                  onTap: _openCreatePost,
-                  icon: Icons.add_rounded,
-                  size: 34,
-                  filled: true,
-                  iconColor: DreamyColors.textPrimaryColor(context),
-                ),
               ),
             ],
           ),
@@ -1090,7 +1166,7 @@ class _SettingsPageState extends State<SettingsPage>
               ),
             ),
           )
-        else if (_postsLoadError)
+        else if (_posts.isEmpty && _postsLoadError)
           Padding(
             padding: const EdgeInsets.symmetric(
               horizontal: kDriftContainerPaddingMobile,
@@ -1100,7 +1176,7 @@ class _SettingsPageState extends State<SettingsPage>
               title: '讀不到動態',
               message: '點一下重新載入',
               actionLabel: '重新載入',
-              onAction: _loadPosts,
+              onAction: () => _loadPosts(forceRefresh: true),
             ),
           )
         else if (_posts.isEmpty)
@@ -1123,6 +1199,12 @@ class _SettingsPageState extends State<SettingsPage>
   Widget _buildPostsGrid(BuildContext context) {
     return Column(
       children: [
+        if (_postsLoadError)
+          PostRefreshNotice(
+            onRetry: _postsRequestInFlight
+                ? null
+                : () => _loadPosts(forceRefresh: true),
+          ),
         ProfilePostGrid(
           posts: _posts,
           onPostTap: _openPostDetail,
@@ -1174,6 +1256,7 @@ class _SettingsPageState extends State<SettingsPage>
         _rememberSnapshot();
       },
       postService: _postService,
+      profileLoader: (userId) => _authService.getUserProfile(userId),
     );
   }
 
@@ -1349,6 +1432,13 @@ class _SettingsPageState extends State<SettingsPage>
                       ).withValues(alpha: 0.36),
                     ),
                   ),
+          ),
+          _settingTile(
+            icon: Icons.auto_awesome_outlined,
+            title: 'Agent額度',
+            subtitle: '用量、剩餘額度與代碼',
+            onTap: () => Navigator.push<void>(context,
+              AppPageRoute<void>(builder: (_) => const AgentQuotaPage())),
           ),
           if (appVoicePlatformSupported())
             _settingTile(
@@ -2712,6 +2802,16 @@ class DriftSettingsPage extends StatelessWidget {
                       activeTrackColor: DreamyColors.bubbleUser(context),
                     ),
                   ),
+          ),
+          _driftDivider(context),
+          _driftTile(
+            context,
+            icon: Icons.auto_awesome_outlined,
+            title: 'Agent額度',
+            subtitle: '用量、剩餘額度與代碼',
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.push<void>(context,
+              AppPageRoute<void>(builder: (_) => const AgentQuotaPage())),
           ),
           _driftDivider(context),
           if (appVoicePlatformSupported()) ...[

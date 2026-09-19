@@ -1,3 +1,4 @@
+import 'agent_quota_service.dart';
 import 'package:appwrite/models.dart' as models;
 import 'dart:async';
 import 'dart:convert';
@@ -112,7 +113,32 @@ class SessionHttpClient extends http.BaseClient {
       AppSession.instance.requireWrite();
     }
     try {
-      return await _inner.send(request);
+      final aiRequest = request.url.host == 'service.misproject.us.ci' &&
+          request.method == 'POST' && {
+            '/api/direct_chat', '/api/direct_chat/stream',
+            '/api/mediator/private', '/api/mediator/private/stream',
+            '/api/match', '/api/match/request', '/api/app-voice/session',
+          }.contains(request.url.path);
+      if (aiRequest) {
+        request.headers.addAll(await AgentQuotaService.instance.headers());
+      }
+      final response = await _inner.send(request);
+      if (!aiRequest || epoch != AppSession.instance.epoch) return response;
+      final inspected = await AgentQuotaService.instance.inspect(response);
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        return http.StreamedResponse(inspected.stream.transform(
+          StreamTransformer<List<int>, List<int>>.fromHandlers(
+            handleData: (data, sink) => sink.add(data),
+            handleDone: (sink) {
+              if (epoch == AppSession.instance.epoch) AgentQuotaService.instance.changed();
+              sink.close();
+            },
+          )), inspected.statusCode, headers: inspected.headers,
+          request: inspected.request, contentLength: inspected.contentLength,
+          reasonPhrase: inspected.reasonPhrase,
+          isRedirect: inspected.isRedirect, persistentConnection: inspected.persistentConnection);
+      }
+      return inspected;
     } on http.ClientException catch (e) {
       if (!_closed && epoch == AppSession.instance.epoch) {
         AppSession.instance.connectionFailed(e);

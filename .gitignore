@@ -52,6 +52,7 @@ Thumbs.db
 *.apk
 *.aab
 build/
+dist/
 
 # Appwrite
 appwrite.json

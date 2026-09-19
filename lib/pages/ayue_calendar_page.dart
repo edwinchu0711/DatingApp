@@ -6,6 +6,7 @@ import '../services/app_session.dart';
 import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_scope.dart';
 import '../services/calendar_repository.dart';
+import '../services/calendar_creation_notice.dart';
 import '../services/google_calendar_api_service.dart';
 import '../services/google_calendar_connection_controller.dart';
 import 'package:flutter/material.dart';
@@ -36,6 +37,14 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
   bool _saving = false;
   bool _mediatorAccess = true;
   bool _refreshing = false;
+  bool _refreshAgain = false;
+  final ScrollController _scrollController = ScrollController();
+  final Map<String, GlobalKey> _eventKeys = {};
+  CreatedCalendarEvent? _createdNotice;
+  CreatedCalendarEvent? _revealedNotice;
+  bool _revealingCreated = false;
+  String? _highlightedEventId;
+  Timer? _highlightTimer;
   bool _synced = false;
   bool _wasReadOnly = false;
   DateTime? _googleCachedAt;
@@ -71,6 +80,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     _wasReadOnly = AppSession.instance.readOnly;
     AppSession.instance.addListener(_sessionChanged);
     AppSession.instance.calendarRevision.addListener(_calendarChanged);
+    CalendarCreationNotice.instance.addListener(_creationChanged);
     _googleCalendar.addListener(_googleCalendarChanged);
     _calendarSubscription = _calendarRepository.updates.listen((update) {
       if (!mounted ||
@@ -81,6 +91,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
       _applySnapshot(update.snapshot);
     });
     _restoreAndLoad();
+    _creationChanged();
   }
 
   void _googleCalendarChanged() {
@@ -107,11 +118,101 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     if (mounted) unawaited(_load(forceRefresh: true));
   }
 
+  void _creationChanged() {
+    final request = CalendarCreationNotice.instance.forOwner(widget.userId);
+    if (!mounted || request == null || identical(request, _createdNotice)) {
+      return;
+    }
+    _createdNotice = request;
+    setState(() {
+      _events = [
+        ..._events.where((event) => event.eventId != request.event.eventId),
+        request.event,
+      ];
+      _loading = false;
+    });
+    unawaited(_load(forceRefresh: true));
+    _scheduleCreatedFocus();
+  }
+
+  void _scheduleCreatedFocus() {
+    final request = _createdNotice;
+    if (_loading ||
+        _refreshing ||
+        request == null ||
+        identical(request, _revealedNotice) ||
+        _revealingCreated) {
+      return;
+    }
+    _revealingCreated = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        for (var attempt = 0; attempt < 16; attempt++) {
+          if (!mounted ||
+              !identical(request, _createdNotice) ||
+              !_scrollController.hasClients) {
+            return;
+          }
+          if (ModalRoute.of(context)?.isCurrent == false) return;
+          final target = _eventKeys[request.event.eventId]?.currentContext;
+          if (target != null && target.mounted) {
+            await Scrollable.ensureVisible(
+              target,
+              alignment: .35,
+              duration: const Duration(milliseconds: 450),
+              curve: Curves.easeOutCubic,
+            );
+            if (!mounted || !identical(request, _createdNotice)) return;
+            _revealedNotice = request;
+            CalendarCreationNotice.instance.consume(request);
+            _highlightTimer?.cancel();
+            setState(() => _highlightedEventId = request.event.eventId);
+            _highlightTimer = Timer(const Duration(milliseconds: 2400), () {
+              if (mounted) setState(() => _highlightedEventId = null);
+            });
+            return;
+          }
+          final events = _displayEvents;
+          final index = events.indexWhere(
+            (event) => event.eventId == request.event.eventId,
+          );
+          if (index < 0) return;
+          final built = <int>[
+            for (var i = 0; i < events.length; i++)
+              if (_eventKeys[events[i].eventId]?.currentContext != null) i,
+          ];
+          final position = _scrollController.position;
+          final next = built.isEmpty
+              ? position.maxScrollExtent * index / events.length
+              : position.pixels +
+                    (index > built.last ? 1 : -1) *
+                        position.viewportDimension *
+                        .8;
+          final offset = next.clamp(0.0, position.maxScrollExtent).toDouble();
+          if ((offset - position.pixels).abs() < 1) return;
+          await _scrollController.animateTo(
+            offset,
+            duration: const Duration(milliseconds: 250),
+            curve: Curves.easeOutCubic,
+          );
+        }
+      } finally {
+        _revealingCreated = false;
+        if (mounted && !identical(request, _createdNotice)) {
+          _scheduleCreatedFocus();
+        }
+      }
+    });
+  }
+
   @override
   void dispose() {
     AppVoiceScopeRegistry.instance.unregister(this);
     AppSession.instance.removeListener(_sessionChanged);
     AppSession.instance.calendarRevision.removeListener(_calendarChanged);
+    CalendarCreationNotice.instance.removeListener(_creationChanged);
+    _highlightTimer?.cancel();
+    _scrollController.dispose();
     _googleCalendar.removeListener(_googleCalendarChanged);
     _calendarSubscription.cancel();
     if (widget.api != null) _calendarRepository.dispose();
@@ -125,7 +226,11 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
 
   Future<void> _restoreAndLoad() async {
     try {
-      final snapshot = await _calendarRepository.load(widget.userId);
+      final snapshot = await _calendarRepository.load(
+        widget.userId,
+        forceRefresh:
+            CalendarCreationNotice.instance.forOwner(widget.userId) != null,
+      );
       if (!mounted) return;
       _applySnapshot(snapshot);
     } catch (error) {
@@ -143,7 +248,10 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     bool forceGoogle = false,
     bool forceRefresh = false,
   }) async {
-    if (_refreshing) return;
+    if (_refreshing) {
+      _refreshAgain = _refreshAgain || forceRefresh || forceGoogle;
+      return;
+    }
     _refreshing = true;
     try {
       final snapshot = await _calendarRepository.load(
@@ -159,6 +267,12 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     } finally {
       _refreshing = false;
       if (mounted) setState(() => _loading = false);
+      if (mounted && _refreshAgain) {
+        _refreshAgain = false;
+        unawaited(_load(forceRefresh: true));
+      } else if (mounted) {
+        _scheduleCreatedFocus();
+      }
     }
   }
 
@@ -167,11 +281,17 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     setState(() {
       _synced = true;
       _events = List<AyueCalendarEvent>.of(snapshot.events);
+      final created = _createdNotice?.event;
+      if (created != null &&
+          !_events.any((event) => event.eventId == created.eventId)) {
+        _events = [..._events, created];
+      }
       _googleEvents = List<AyueCalendarEvent>.of(snapshot.googleEvents);
       _mediatorAccess = snapshot.mediatorAccess;
       _googleCachedAt = snapshot.googleSavedAt;
       _loading = false;
     });
+    _scheduleCreatedFocus();
   }
 
   Future<void> _createEvent() async {
@@ -182,7 +302,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     if (draft == null || _saving) return;
     setState(() => _saving = true);
     try {
-      await _calendarRepository.createEvent(
+      final created = await _calendarRepository.createEvent(
         userId: widget.userId,
         title: draft.title,
         date: draft.date,
@@ -191,6 +311,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
         location: draft.location,
         notes: draft.notes,
       );
+      CalendarCreationNotice.instance.publish(widget.userId, created);
       await _load();
     } catch (error) {
       if (mounted) _showError(error.toString());
@@ -436,6 +557,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
           ),
         ),
         body: ListView(
+          controller: _scrollController,
           physics: const ClampingScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
           children: [
@@ -543,14 +665,32 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
                       ? null
                       : () => _cancelEvent(event),
                 );
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: isGoogle
-                      ? card
-                      : AppVoiceTargetMarker(
-                          targetKey: event.eventId,
-                          child: card,
-                        ),
+                return AnimatedContainer(
+                  key: _eventKeys.putIfAbsent(event.eventId, () => GlobalKey()),
+                  duration: const Duration(milliseconds: 550),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(16),
+                    boxShadow: _highlightedEventId == event.eventId
+                        ? [
+                            BoxShadow(
+                              color: const Color(
+                                0xFFE7AE56,
+                              ).withValues(alpha: .55),
+                              blurRadius: 18,
+                              spreadRadius: 3,
+                            ),
+                          ]
+                        : const [],
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: isGoogle
+                        ? card
+                        : AppVoiceTargetMarker(
+                            targetKey: event.eventId,
+                            child: card,
+                          ),
+                  ),
                 );
               }),
             const SizedBox(height: 80),

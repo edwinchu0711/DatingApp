@@ -194,9 +194,38 @@ void main() {
       find.byKey(const Key('app_voice_interaction_cursor')),
       findsOneWidget,
     );
+    expect(
+      find.byKey(const Key('app_voice_interaction_cursor_arrow')),
+      findsOneWidget,
+    );
+    expect(
+      tester.getSize(
+        find.byKey(const Key('app_voice_interaction_cursor_arrow')),
+      ),
+      const Size(36 * (.66 * .9), 40 * (.66 * .9)),
+    );
+    expect(find.byIcon(Icons.touch_app_rounded), findsNothing);
+    expect(find.byKey(const Key('app_voice_interaction_ripple')), findsNothing);
     expect(interaction.visible, isTrue);
+    // Flush the queued controller update before advancing the position tween.
+    await tester.pump();
     await tester.pump(AppVoiceInteractionController.movementDuration);
+    final arrow = tester.renderObject<RenderBox>(
+      find.byKey(const Key('app_voice_interaction_cursor_arrow')),
+    );
+    expect(
+      (arrow.localToGlobal(const Offset(4 * .66 * .9, 2 * .66 * .9)) -
+              destination)
+          .distance,
+      lessThan(.01),
+    );
     await tester.pump(AppVoiceInteractionController.pressDuration);
+    expect(
+      (arrow.localToGlobal(const Offset(4 * .66 * .9, 2 * .66 * .9)) -
+              destination)
+          .distance,
+      lessThan(.01),
+    );
     await tester.pump(AppVoiceInteractionController.releaseDuration);
     await animation;
 

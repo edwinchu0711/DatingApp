@@ -446,6 +446,38 @@ void main() {
     },
   );
 
+  test('first voice session sends the persisted response language', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'app_voice_consent_demo-free-gemini-live-v2': true,
+      'app_voice_response_language_v1': 'en-US',
+    });
+    final previousUser = AppSession.instance.user;
+    final previousReady = AppSession.instance.profileReady;
+    final previousMode = AppSession.instance.mode;
+    AppSession.instance.user = <String, dynamic>{r'$id': 'language-owner'};
+    AppSession.instance.profileReady = true;
+    AppSession.instance.mode = SessionMode.online;
+    addTearDown(() {
+      AppSession.instance.user = previousUser;
+      AppSession.instance.profileReady = previousReady;
+      AppSession.instance.mode = previousMode;
+    });
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    final client = _FakeClient();
+    final coordinator = AppVoiceCoordinator(
+      navigatorKey: GlobalKey<NavigatorState>(),
+      client: client,
+      speech: _FakeSpeech(),
+      preferences: preferences,
+    );
+    addTearDown(coordinator.dispose);
+
+    await coordinator.toggle();
+
+    expect(client.lastContext?.voiceConfig['response_language'], 'en-US');
+  });
+
   test(
     'stopping while nickname is loading cannot open a late voice session',
     () async {
@@ -1470,6 +1502,91 @@ void main() {
     expect(speech.liveFinishCount, 1);
     expect(coordinator.phase, AppVoicePhase.idle);
   });
+
+  for (final outcome in [
+    'timeout',
+    'reply',
+    'confirmation',
+    'stopped',
+    'speaking',
+  ]) {
+    test(
+      'first reply watchdog handles $outcome without replaying requests',
+      () async {
+        SharedPreferences.setMockInitialValues(<String, Object>{
+          'app_voice_consent_demo-free-gemini-live-v2': true,
+        });
+        final previousUser = AppSession.instance.user;
+        final previousReady = AppSession.instance.profileReady;
+        final previousMode = AppSession.instance.mode;
+        AppSession.instance.user = <String, dynamic>{r'$id': 'watchdog-user'};
+        AppSession.instance.profileReady = true;
+        AppSession.instance.mode = SessionMode.online;
+        addTearDown(() {
+          AppSession.instance.user = previousUser;
+          AppSession.instance.profileReady = previousReady;
+          AppSession.instance.mode = previousMode;
+        });
+        final prefs = AppVoicePreferences();
+        await prefs.load();
+        final client = _FakeClient()
+          ..liveAudio = true
+          ..fullDuplex = true;
+        final speech = _FakeSpeech()
+          ..livePcm = true
+          ..duplexInput = true;
+        final coordinator = AppVoiceCoordinator(
+          navigatorKey: GlobalKey<NavigatorState>(),
+          client: client,
+          speech: speech,
+          preferences: prefs,
+          profileNameLoader: (_) async => 'Sunny',
+          audioResponseInactivityTimeout: const Duration(milliseconds: 60),
+        );
+        addTearDown(coordinator.dispose);
+        await coordinator.toggle();
+        client.controller.add(
+          const AppVoiceEvent('user_transcript', {
+            'text': '今天你好嗎',
+            'final': true,
+          }),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(coordinator.phase, AppVoicePhase.processing);
+        if (outcome == 'reply') {
+          client.controller.add(
+            const AppVoiceEvent('assistant_reply', {
+              'response_id': 'ready',
+              'text': '很好',
+            }),
+          );
+          client.controller.add(
+            const AppVoiceEvent('audio_complete', {'response_id': 'ready'}),
+          );
+        } else if (outcome == 'confirmation') {
+          client.controller.add(
+            const AppVoiceEvent('confirmation_required', {
+              'confirmation_id': 'pending',
+              'phrase': '確認',
+            }),
+          );
+        } else if (outcome == 'stopped') {
+          await coordinator.stopAndCollapse();
+        } else if (outcome == 'speaking') {
+          client.controller.add(
+            const AppVoiceEvent('microphone_state', {
+              'state': 'speech_started',
+            }),
+          );
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+        expect(client.connectCount, outcome == 'timeout' ? 2 : 1);
+        expect(client.utterances, isEmpty);
+        expect(client.actionResults, isEmpty);
+        if (outcome == 'timeout') expect(coordinator.microphoneActive, isTrue);
+      },
+    );
+  }
 
   test(
     'full duplex keeps the real microphone open across reply and reconnect',

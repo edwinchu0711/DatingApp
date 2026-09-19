@@ -15,6 +15,15 @@ const double _appContentMaxWidth = 1200;
 const double _voiceSplitBreakpoint = 840;
 const double _voicePanelMinWidth = 360;
 const double _voicePanelMaxWidth = 520;
+const double _voiceCursorScale = .66 * .9;
+const Size _voiceCursorSize = Size(
+  36 * _voiceCursorScale,
+  40 * _voiceCursorScale,
+);
+const Offset _voiceCursorTip = Offset(
+  4 * _voiceCursorScale,
+  2 * _voiceCursorScale,
+);
 
 class AppVoiceAssistantOverlay extends StatefulWidget {
   final Widget child;
@@ -193,7 +202,7 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
                   _coordinator.interaction.position.dx >
                       constraints.maxWidth * .62;
               final position = _positionFor(constraints, padding);
-              final bubbleWidth = (constraints.maxWidth - 24).clamp(0.0, 286.0);
+              final bubbleWidth = (constraints.maxWidth - 24).clamp(0.0, 264.0);
               final maxBubbleX = (constraints.maxWidth - bubbleWidth - 12)
                   .clamp(12.0, double.infinity);
               final bubbleX = (position.dx + 64 - bubbleWidth).clamp(
@@ -212,8 +221,11 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
                     curve: Curves.easeOutCubic,
                     left:
                         _coordinator.interaction.position.dx -
-                        (interactionPreviewOnLeft ? 168 : 22),
-                    top: _coordinator.interaction.position.dy - 24,
+                        (interactionPreviewOnLeft ? 146 : 0) -
+                        _voiceCursorTip.dx,
+                    top:
+                        _coordinator.interaction.position.dy -
+                        _voiceCursorTip.dy,
                     child: IgnorePointer(
                       child: AnimatedOpacity(
                         duration: const Duration(milliseconds: 100),
@@ -247,9 +259,9 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
                       width: bubbleWidth,
                       child: ConstrainedBox(
                         constraints: BoxConstraints(
-                          maxHeight: (constraints.maxHeight * .42).clamp(
+                          maxHeight: (constraints.maxHeight * .32).clamp(
                             100,
-                            360,
+                            248,
                           ),
                         ),
                         child: _CompactVoiceBubble(
@@ -369,86 +381,22 @@ class _AppVoiceInteractionCursor extends StatelessWidget {
     final preview = controller.typingPreview;
     return SizedBox(
       key: const Key('app_voice_interaction_cursor'),
-      width: preview.isEmpty ? 48 : 190,
-      height: preview.isEmpty ? 52 : 96,
+      width: preview.isEmpty ? _voiceCursorSize.width : 190,
+      height: preview.isEmpty ? _voiceCursorSize.height : 96,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
-          if (controller.pulse > 0)
-            Positioned(
-              left: previewOnLeft ? 148 : 2,
-              top: 5,
-              child: TweenAnimationBuilder<double>(
-                key: ValueKey<int>(controller.pulse),
-                tween: Tween<double>(begin: .55, end: 1.45),
-                duration: const Duration(milliseconds: 260),
-                curve: Curves.easeOut,
-                builder: (context, value, _) => Opacity(
-                  opacity: (1.45 - value).clamp(0, 1),
-                  child: Transform.scale(
-                    scale: value,
-                    child: Container(
-                      key: const Key('app_voice_interaction_ripple'),
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: colors.primary.withValues(alpha: .8),
-                          width: 2,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
           Positioned(
             left: previewOnLeft ? 146 : 0,
             child: AnimatedScale(
               scale: controller.pressed ? .84 : 1,
+              // Keep the upper tip on the target throughout the press.
+              alignment: const Alignment(2 * 4 / 36 - 1, 2 * 2 / 40 - 1),
               duration: const Duration(milliseconds: 80),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: colors.primaryContainer.withValues(alpha: .96),
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: colors.primary.withValues(alpha: .55),
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: colors.shadow.withValues(alpha: .24),
-                      blurRadius: 10,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: SizedBox(
-                  width: 44,
-                  height: 44,
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      Icon(
-                        Icons.touch_app_rounded,
-                        color: colors.onPrimaryContainer,
-                        size: 25,
-                      ),
-                      Positioned(
-                        right: 0,
-                        bottom: 0,
-                        child: ClipOval(
-                          child: Image.asset(
-                            'assets/images/NavBar 愛心.webp',
-                            width: 17,
-                            height: 17,
-                            fit: BoxFit.cover,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+              child: CustomPaint(
+                key: const Key('app_voice_interaction_cursor_arrow'),
+                size: _voiceCursorSize,
+                painter: const _AppVoiceCursorArrowPainter(),
               ),
             ),
           ),
@@ -487,6 +435,59 @@ class _AppVoiceInteractionCursor extends StatelessWidget {
   }
 }
 
+/// A small pointer-shaped cursor used for App Voice's guided actions.
+///
+/// The silhouette follows the supplied pointer reference: a straight tail on
+/// the left, a single point on the right, and a lower return point. Keeping it
+/// as a painter avoids the circular touch icon and keeps the white outline and
+/// shadow crisp at every device pixel ratio.
+class _AppVoiceCursorArrowPainter extends CustomPainter {
+  const _AppVoiceCursorArrowPainter();
+
+  Path _path(Size size) {
+    final sx = size.width / 36;
+    final sy = size.height / 40;
+    return Path()
+      ..moveTo(4 * sx, 2 * sy)
+      ..cubicTo(6 * sx, 2 * sy, 7 * sx, 3 * sy, 10 * sx, 6 * sy)
+      ..lineTo(28 * sx, 21 * sy)
+      ..cubicTo(34 * sx, 26 * sy, 32 * sx, 28 * sy, 26 * sx, 28 * sy)
+      ..lineTo(22 * sx, 28 * sy)
+      ..quadraticBezierTo(19 * sx, 28 * sy, 16 * sx, 31 * sy)
+      ..lineTo(10 * sx, 35 * sy)
+      ..cubicTo(5 * sx, 39 * sy, 3 * sx, 36 * sy, 3 * sx, 30 * sy)
+      ..lineTo(2.7 * sx, 9 * sy)
+      ..cubicTo(2.7 * sx, 5 * sy, 2 * sx, 2 * sy, 4 * sx, 2 * sy)
+      ..close();
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = _path(size);
+    final shadow = Paint()
+      ..color = Colors.black.withValues(alpha: .48)
+      ..style = PaintingStyle.fill
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.2);
+    canvas.drawPath(path.shift(const Offset(.6, 1)), shadow);
+
+    final fill = Paint()
+      ..color = Colors.black
+      ..style = PaintingStyle.fill;
+    canvas.drawPath(path, fill);
+
+    final outline = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.8
+      ..strokeJoin = StrokeJoin.round;
+    canvas.drawPath(path, outline);
+  }
+
+  @override
+  bool shouldRepaint(covariant _AppVoiceCursorArrowPainter oldDelegate) =>
+      false;
+}
+
 class _CompactVoiceBubble extends StatelessWidget {
   const _CompactVoiceBubble({
     required this.coordinator,
@@ -498,12 +499,28 @@ class _CompactVoiceBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final message = coordinator.assistantReply.isNotEmpty
+        ? coordinator.assistantReply
+        : coordinator.message;
+    final fontSize = message.runes.length > 160
+        ? 13.0
+        : message.runes.length > 70
+        ? 14.0
+        : 15.0;
+    final outline = colors.outline.withValues(
+      alpha: Theme.of(context).brightness == Brightness.dark ? .45 : .28,
+    );
     return Material(
-      elevation: 5,
-      color: colors.surface.withValues(alpha: .94),
-      borderRadius: BorderRadius.circular(22),
+      key: const Key('app_voice_compact_card'),
+      elevation: 3,
+      color: colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: outline, width: .8),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 8, 6, 10),
+        padding: const EdgeInsets.fromLTRB(12, 4, 8, 10),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -518,16 +535,23 @@ class _CompactVoiceBubble extends StatelessWidget {
                 ),
                 IconButton(
                   key: const Key('app_voice_expand'),
+                  visualDensity: VisualDensity.compact,
                   tooltip: '全螢幕模式',
                   onPressed: onExpand,
                   icon: const Icon(Icons.open_in_full_rounded, size: 18),
                 ),
                 IconButton(
                   tooltip: '結束語音',
+                  visualDensity: VisualDensity.compact,
                   onPressed: coordinator.stopAndCollapse,
                   icon: const Icon(Icons.close_rounded, size: 18),
                 ),
               ],
+            ),
+            Divider(
+              height: 8,
+              thickness: 0.6,
+              color: outline.withValues(alpha: .7),
             ),
             if (coordinator.activeTaskCount > 0)
               Padding(
@@ -558,15 +582,15 @@ class _CompactVoiceBubble extends StatelessWidget {
                 child: Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    coordinator.assistantReply.isNotEmpty
-                        ? coordinator.assistantReply
-                        : coordinator.message,
+                    message,
                     key: const Key('app_voice_message'),
                     softWrap: true,
                     overflow: TextOverflow.visible,
-                    style: Theme.of(
-                      context,
-                    ).textTheme.bodyMedium?.copyWith(height: 1.5),
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      fontSize: fontSize,
+                      height: 1.35,
+                      color: colors.onSurface,
+                    ),
                   ),
                 ),
               ),

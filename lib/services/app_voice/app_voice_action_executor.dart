@@ -23,11 +23,13 @@ import '../auth_service.dart';
 import '../ayue_v3_api_service.dart';
 import '../chat_service.dart';
 import '../device_location_service.dart';
+import '../calendar_creation_notice.dart';
 import '../google_calendar_api_service.dart';
 import '../google_calendar_connection_controller.dart';
 import '../matchmaking_api_service.dart';
 import '../push_notification_service.dart';
 import 'app_voice_models.dart';
+import 'app_voice_ayue_result.dart';
 import 'app_voice_capabilities.dart';
 import 'app_voice_dates.dart';
 import 'app_voice_interaction.dart';
@@ -294,7 +296,18 @@ class AppVoiceActionExecutor {
       }
     }
     final scriptedInteraction = _usesScriptedInteraction(action);
-    if (!scriptedInteraction) {
+    if (action.intent == 'post.open' &&
+        boundTarget != null &&
+        _interaction.animationsEnabled) {
+      if (!await _interaction.waitForAnchor(boundTarget.ref) ||
+          !_targetStillCurrent(boundTarget)) {
+        return const AppVoiceActionResult.failure('這篇貼文尚未顯示在可操作區域，請稍後再試。');
+      }
+      await _interaction.animateTap(anchorIds: [boundTarget.ref]);
+      if (!_targetStillCurrent(boundTarget)) {
+        return const AppVoiceActionResult.failure('貼文清單已更新，請重新選擇。');
+      }
+    } else if (!scriptedInteraction) {
       await _interaction.animateAction(action, target: boundTarget);
       await _previewVisibleText(action, target: boundTarget);
     }
@@ -570,9 +583,10 @@ class AppVoiceActionExecutor {
         action.intent == 'ayue.private_query') {
       return true;
     }
-    if (action.intent == 'match.ayue_query') return true;
-    return action.intent == 'ayue.public_query' &&
-        action.arguments['domain']?.toString() == 'matching';
+    // The destination chat owns its composer tap and typing sequence.
+    return action.intent == 'match.ayue_query' ||
+        action.intent == 'personality.explore' ||
+        action.intent == 'ayue.public_query';
   }
 
   bool _targetStillCurrent(AppVoiceTarget target) {
@@ -1146,6 +1160,22 @@ class AppVoiceActionExecutor {
       RegExp(r'[\s，,。.!！?？、]'),
       '',
     );
+    if (RegExp(r'(?:不要|不用|不想)(?:再|幫我|替我)?(?:找|配對)').hasMatch(compact)) {
+      return false;
+    }
+    if (const [
+      '不要配對',
+      '不想配對',
+      '不要找',
+      '不用找',
+      '取消配對',
+      "don'tfind",
+      'donotfind',
+      'stopmatching',
+      'cancelmatching',
+    ].any(compact.contains)) {
+      return false;
+    }
     if (const <String>{
       '新的配對',
       '新配對',
@@ -1178,6 +1208,14 @@ class AppVoiceActionExecutor {
       '想找旅伴',
       '找旅伴',
       'findnewmatch',
+      'findanewmatch',
+      'findmeanewmatch',
+      'searchforanewmatch',
+      'startnewmatch',
+      'startanewmatch',
+      'findnewpartner',
+      'findmeanewpartner',
+      'matchmewithsomeone',
       'startmatching',
       'findmatchingpartner',
     ].any(compact.contains);
@@ -1907,15 +1945,7 @@ class AppVoiceActionExecutor {
       }
       _updatePublicChoice(response);
       AppVoiceConversationUpdates.instance.publishPublic(userId);
-      final reply = response.messages
-          .map((item) => item.trim())
-          .where((item) => item.isNotEmpty)
-          .join('\n\n');
-      final fallback = response.reply.trim();
-      final result = reply.isNotEmpty ? reply : fallback;
-      return result.isEmpty
-          ? const AppVoiceActionResult.failure('配對阿月這次沒有文字回覆。')
-          : AppVoiceActionResult.success(result);
+      return ayueVoiceResult(response);
     } on AyueV3ApiException catch (error) {
       return AppVoiceActionResult.failure(
         error.toString(),
@@ -2021,26 +2051,14 @@ class AppVoiceActionExecutor {
     AyueV3FinalResponse response,
     String emptyMessage,
   ) {
-    final messages = response.messages
-        .map((item) => item.trim())
-        .where((item) => item.isNotEmpty)
-        .join('\n\n');
-    final reply = messages.isNotEmpty ? messages : response.reply.trim();
-    return reply.isEmpty
-        ? AppVoiceActionResult.failure(emptyMessage)
-        : AppVoiceActionResult.success(reply);
+    return ayueVoiceResult(response, emptyMessage: emptyMessage);
   }
 
   Future<void> _openCalendarAfterChange(String userId) async {
     if (AppVoiceScopeRegistry.instance.context.scope == 'calendar') return;
     final navigator = await _waitForNavigator();
     if (navigator == null) return;
-    unawaited(
-      navigator.push<void>(
-        AppPageRoute<void>(builder: (_) => AyueCalendarPage(userId: userId)),
-      ),
-    );
-    await Future<void>.delayed(const Duration(milliseconds: 240));
+    await _navigate('calendar');
   }
 
   Future<AppVoiceActionResult> _queryCalendar(
@@ -2274,25 +2292,86 @@ class AppVoiceActionExecutor {
       return const AppVoiceActionResult.failure('請補充晚於開始時間的結束時間。');
     }
     try {
-      await _ayueV3.createCalendarEvent(
+      final location = await _resolveCalendarAddress(
+        title,
+        arguments['location']?.toString().trim() ?? '',
+      );
+      final created = await _ayueV3.createCalendarEvent(
         userId: userId,
         title: title,
         date: date,
         startTime: startTime,
         endTime: endTime,
-        location: arguments['location']?.toString().trim() ?? '',
+        location: location,
         notes: arguments['notes']?.toString().trim() ?? '',
       );
+      CalendarCreationNotice.instance.publish(userId, created);
       AppSession.instance.calendarRevision.value++;
       await _openCalendarAfterChange(userId);
       return AppVoiceActionResult.success(
-        '已新增$title，時間是 $date $startTime 到 $endTime。',
+        '已新增$title，時間是 $date $startTime 到 $endTime。${location.isEmpty ? '' : '地點：$location。'}',
       );
     } on AyueV3ApiException catch (error) {
       return AppVoiceActionResult.failure(
         error.toString(),
         errorCode: _voiceErrorCode(error),
       );
+    }
+  }
+
+  Future<String> _resolveCalendarAddress(String title, String location) async {
+    if (!_preferences.allows('places')) return location;
+    final query = location.isEmpty || location.contains(title)
+        ? (location.isEmpty ? title : location)
+        : '$title $location';
+    if (query.length < 3 ||
+        const {
+          '咖啡廳',
+          '咖啡店',
+          '餐廳',
+          '吃飯',
+          '喝咖啡',
+          '開會',
+          '上班',
+          '打工',
+          '體育館',
+          '公園',
+          '學校',
+        }.contains(location.isEmpty ? title : location)) {
+      return location;
+    }
+    // Existing street addresses are already more precise than a name search.
+    if (RegExp(r'(路|街|巷|弄).{0,12}\d+號').hasMatch(location)) return location;
+    String normalize(String value) => value
+        .toLowerCase()
+        .replaceAll(RegExp(r'[\s，,。·・—－-]'), '')
+        .replaceAll('臺', '台');
+    final token = 'voice-${DateTime.now().microsecondsSinceEpoch}';
+    try {
+      final suggestions = await _ayueV3
+          .autocompletePlaces(input: query, sessionToken: token)
+          .timeout(const Duration(seconds: 4));
+      final matches = suggestions.where((item) {
+        final name = normalize(item['name']?.toString() ?? '');
+        final venue = normalize(title)
+            .replaceAll(RegExp(r'^(?:去|到|拜訪|前往)'), '')
+            .replaceAll(RegExp(r'(?:喝咖啡|吃飯|用餐)$'), '');
+        return name.length >= 3 &&
+            (normalize(query).contains(name) ||
+                normalize(title).contains(name) ||
+                (venue.length >= 3 && name.contains(venue)));
+      }).toList();
+      if (matches.length != 1) return location;
+      final id = matches.single['place_id']?.toString() ?? '';
+      if (id.isEmpty) return location;
+      final place = await _ayueV3
+          .getPlaceDetails(placeId: id, sessionToken: token)
+          .timeout(const Duration(seconds: 4));
+      final address = place?['address']?.toString().trim() ?? '';
+      return address.isEmpty ? location : address;
+    } catch (_) {
+      // An unavailable/no-match Places lookup must not block saving the event.
+      return location;
     }
   }
 

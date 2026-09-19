@@ -1,3 +1,4 @@
+import 'agent_quota_service.dart';
 import 'dart:async';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'app_session.dart';
@@ -67,6 +68,7 @@ class AuthService {
       final user = await _account.get().timeout(const Duration(seconds: 5));
       if (epoch != AppSession.instance.epoch) return null;
       await AppSession.instance.verified(user.toMap());
+      if (!useMock) unawaited(AgentQuotaService.instance.initialize());
       return user;
     } on AppwriteException catch (e) {
       if (epoch != AppSession.instance.epoch) return null;

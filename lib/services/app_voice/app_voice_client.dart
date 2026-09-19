@@ -1,3 +1,4 @@
+import '../agent_quota_service.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
@@ -64,6 +65,8 @@ class AppVoiceSocketClient implements AppVoiceClient {
       StreamController<AppVoiceEvent>.broadcast();
 
   WebSocketChannel? _channel;
+  WebSocketChannel? _lastContextChannel;
+  String? _lastContextPayload;
   StreamSubscription<dynamic>? _subscription;
   Completer<void>? _ready;
   Completer<void>? _duplexReady;
@@ -192,9 +195,13 @@ class AppVoiceSocketClient implements AppVoiceClient {
         .timeout(const Duration(seconds: 10));
     final payload = _decode(response.body);
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw StateError(
-        payload['detail']?.toString() ?? 'app_voice_session_failed',
-      );
+      final detail = payload['detail'];
+      final code = detail is Map ? detail['code']?.toString() : detail?.toString();
+      if (code == 'agent_quota_exhausted' || code == 'agent_quota_unavailable') {
+        unawaited(AgentQuotaService.instance.warn(code == 'agent_quota_exhausted'
+            ? agentQuotaExhausted : agentQuotaUnavailable));
+      }
+      throw StateError(code ?? 'app_voice_session_failed');
     }
     final uri = Uri.tryParse(payload['websocket_url']?.toString() ?? '');
     final ticket = payload['ticket']?.toString() ?? '';
@@ -266,6 +273,9 @@ class AppVoiceSocketClient implements AppVoiceClient {
   void _handleMessage(dynamic message) {
     if (message is! String) return;
     final event = AppVoiceEvent.fromJson(_decode(message));
+    if ({'audio_complete', 'audio_unavailable', 'closed'}.contains(event.type)) {
+      AgentQuotaService.instance.changed();
+    }
     if (event.type == 'ready' && !(_ready?.isCompleted ?? true)) {
       _ready!.complete();
     }
@@ -287,10 +297,15 @@ class AppVoiceSocketClient implements AppVoiceClient {
 
   @override
   void updateContext(AppVoicePageContext context) {
-    _send(<String, dynamic>{
-      'type': 'context_changed',
-      'context': context.toJson(),
-    });
+    if (_channel == null) return;
+    final safe = context.toJson();
+    final encoded = jsonEncode(safe);
+    if (identical(_lastContextChannel, _channel) &&
+        _lastContextPayload == encoded)
+      return;
+    _lastContextChannel = _channel;
+    _lastContextPayload = encoded;
+    _send(<String, dynamic>{'type': 'context_changed', 'context': safe});
   }
 
   @override
