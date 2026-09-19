@@ -3,6 +3,7 @@ import 'cached_app_image.dart';
 import '../services/appwrite_config.dart';
 
 import 'package:flutter/material.dart';
+import 'package:appwrite/models.dart' as models;
 
 import '../models/post_model.dart';
 import '../navigation/app_page_route.dart';
@@ -18,6 +19,7 @@ Future<void> showPostDetailModal(
   required VoidCallback onDeleted,
   ValueChanged<PostModel>? onUpdated,
   required PostService postService,
+  Future<models.Document> Function(String userId)? profileLoader,
 }) async {
   await Navigator.push(
     context,
@@ -28,6 +30,7 @@ Future<void> showPostDetailModal(
         onDeleted: onDeleted,
         onUpdated: onUpdated,
         postService: postService,
+        profileLoader: profileLoader,
       ),
     ),
   );

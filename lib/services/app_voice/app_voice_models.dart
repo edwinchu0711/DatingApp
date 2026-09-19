@@ -173,6 +173,21 @@ class AppVoicePageContext {
           raw['truncated'] == true ||
           (rawItems is List && rawItems.length > safeItems.length),
       'items': safeItems,
+      'recommendations': [
+        for (final item
+            in (raw['recommendations'] is List
+                    ? raw['recommendations'] as List
+                    : const [])
+                .take(12))
+          if (item is Map)
+            {
+              for (final key in const ['name', 'category', 'address_summary'])
+                key: (item[key]?.toString() ?? '').substring(
+                  0,
+                  (item[key]?.toString() ?? '').length.clamp(0, 180),
+                ),
+            },
+      ],
     };
     while (jsonEncode(safe).length > 8000 && safeItems.isNotEmpty) {
       safeItems.removeLast();

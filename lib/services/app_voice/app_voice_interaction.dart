@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import 'app_voice_models.dart';
 import 'app_voice_preferences.dart';
@@ -61,6 +62,18 @@ class AppVoiceInteractionController extends ChangeNotifier {
   int get pulse => _pulse;
   Offset get position => _position;
   String get typingPreview => _typingPreview;
+  Map<String, bool> get screenInputState {
+    final inputs = <TextEditingController>{
+      for (final entry in _textInputs.entries)
+        if (hasVisibleAnchor([entry.key])) ...entry.value.values,
+    };
+    return {
+      'present': inputs.isNotEmpty,
+      'has_draft': inputs.any((input) => input.text.trim().isNotEmpty),
+      'typing': _activeTextController != null,
+    };
+  }
+
   bool get animationsEnabled =>
       preferences.interactionMode == AppVoiceInteractionMode.animated &&
       !_reduceMotion &&
@@ -621,7 +634,37 @@ class _AppVoiceInteractionAnchorState extends State<AppVoiceInteractionAnchor> {
       return null;
     }
     final origin = renderObject.localToGlobal(Offset.zero);
-    return origin & renderObject.size;
+    var visible = (origin & renderObject.size).intersect(
+      Offset.zero & MediaQuery.sizeOf(context!),
+    );
+    RenderObject? ancestor = renderObject.parent;
+    while (ancestor != null) {
+      if (ancestor is RenderAbstractViewport && ancestor is RenderBox) {
+        final viewportBox = ancestor as RenderBox;
+        visible = visible.intersect(
+          viewportBox.localToGlobal(Offset.zero) & viewportBox.size,
+        );
+      }
+      ancestor = ancestor.parent;
+    }
+    if (visible.isEmpty) return null;
+    final hits = BoxHitTestResult();
+    WidgetsBinding.instance.hitTestInView(
+      hits,
+      visible.center,
+      View.of(context).viewId,
+    );
+    // A floating nav bar, app bar or another route can cover a laid-out tile.
+    if (!hits.path.any((entry) => identical(entry.target, renderObject))) {
+      // Non-interactive anchors can hit their containing surface instead.
+      final firstHit = hits.path.firstOrNull?.target;
+      RenderObject? parent = renderObject.parent;
+      while (parent != null && !identical(parent, firstHit)) {
+        parent = parent.parent;
+      }
+      if (parent == null) return null;
+    }
+    return visible;
   }
 
   Future<void> _reveal() async {

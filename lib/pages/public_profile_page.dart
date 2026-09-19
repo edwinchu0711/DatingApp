@@ -894,6 +894,15 @@ class _PublicProfilePageState extends State<PublicProfilePage>
         ),
       );
     }
-    return ProfilePostGrid(posts: _posts, onPostTap: _openPost);
+    return ProfilePostGrid(
+      posts: _posts,
+      onPostTap: _openPost,
+      voiceAnchorIdBuilder: (post) =>
+          _voicePostTargets()
+              .where((target) => target.localId == post.id)
+              .firstOrNull
+              ?.ref ??
+          '',
+    );
   }
 }

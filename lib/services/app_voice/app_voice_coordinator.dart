@@ -645,6 +645,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
 
   Timer? _fallbackStopTimer;
   Timer? _audioResponseTimeoutTimer;
+  Timer? _firstResponseTimeoutTimer;
   Timer? _resumeListeningTimer;
   Timer? _reconnectTimer;
   Timer? _microphoneWatchdog;
@@ -751,6 +752,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   AppVoicePageContext _serverContext() {
+    final page = AppVoiceScopeRegistry.instance.context;
     final sessionName = _profileOwnerId == AppSession.instance.userId
         ? _profileDisplayName
         : '';
@@ -760,6 +762,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         'self_name': sessionName,
     };
     final featureStatus = <String, dynamic>{
+      ...page.featureStatus,
       ...preferences.runtimeFeatureStatus,
       'assistant_enabled': preferences.assistantEnabled,
       'wake_word_enabled': preferences.wakeWordEnabled,
@@ -777,7 +780,17 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         featureStatus['dark_mode_enabled'] = theme.otterDarkMode;
       } catch (_) {}
     }
-    return AppVoiceScopeRegistry.instance.context.withRuntime(
+    return AppVoicePageContext(
+      scope: page.scope,
+      revision: page.revision,
+      mediaCount: page.mediaCount,
+      canPublish: page.canPublish,
+      screen: {
+        ...page.screen,
+        'controls': AppVoiceVisibleChoiceRegistry.instance.screenControls,
+        'composer': interaction.screenInputState,
+        'operation_in_progress': _screenActionsInFlight > 0,
+      },
       permissions: preferences.permissions,
       featureStatus: featureStatus,
       voiceConfig: voiceConfig,
@@ -902,6 +915,12 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         notifyListeners();
         return;
       }
+      // The settings page persists language asynchronously. Load it after
+      // consent (so the consent sheet can appear immediately), but before
+      // creating the session context; otherwise a first tap can race the
+      // loader and send the safe zh-TW default.
+      await preferences.load();
+      if (!await _continueVoiceStart(generation, sessionEpoch, userId)) return;
       if (!client.connected) {
         _profileDisplayName = '';
         _profileOwnerId = userId;
@@ -1237,6 +1256,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
       _pendingConfirmationPhrase,
     );
     if (_sendStructuredConfirmation(canonical)) return;
+    client.updateContext(_serverContext());
     client.sendUtterance(canonical);
   }
 
@@ -1394,9 +1414,18 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     _reconnectTimer = Timer(delay, () => unawaited(_reconnectVoiceMode()));
   }
 
+  DateTime? _lastScreenRefreshAt;
+  int _screenActionsInFlight = 0;
+
   void _forwardDuplexAudio(Uint8List bytes) {
     if (_disposed || !_voiceModeActive || !_duplexMode) return;
     _lastMicrophoneFrameAt = DateTime.now();
+    if (_lastScreenRefreshAt == null ||
+        _lastMicrophoneFrameAt!.difference(_lastScreenRefreshAt!) >=
+            const Duration(milliseconds: 500)) {
+      _lastScreenRefreshAt = _lastMicrophoneFrameAt;
+      client.updateContext(_serverContext());
+    }
     client.sendAudio(_bargeInEchoGate.filterMicrophone(bytes));
   }
 
@@ -1449,6 +1478,17 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     if (_disposed ||
         (_manualStop && !_voiceModeActive && event.type != 'closed')) {
       return;
+    }
+    if (const {
+      'assistant_reply',
+      'action_proposal',
+      'confirmation_required',
+      'permission_repair',
+      'task_update',
+      'error',
+      'closed',
+    }.contains(event.type)) {
+      _firstResponseTimeoutTimer?.cancel();
     }
     switch (event.type) {
       case 'assistant_reply':
@@ -1679,6 +1719,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
           if (event.data['final'] == true && phase != AppVoicePhase.speaking) {
             phase = AppVoicePhase.processing;
             message = '已聽到，阿月正在理解…';
+            _armFirstResponseTimeout();
           }
           notifyListeners();
         }
@@ -1686,12 +1727,14 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         final state = event.data['state']?.toString() ?? '';
         _serverHearing = state == 'speech_started';
         if (_serverHearing) {
+          _firstResponseTimeoutTimer?.cancel();
           _userTranscriptId = null;
           phase = AppVoicePhase.listening;
           message = '已聽到你開口，請繼續說';
         } else if (_duplexMode && _pendingResponseId == null) {
           phase = AppVoicePhase.processing;
           message = '已聽到，阿月正在理解…';
+          _armFirstResponseTimeout();
         }
         notifyListeners();
       case 'state':
@@ -1768,6 +1811,8 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
       onMatchStatusChanged: _upsertLocalMatchTask,
     );
     late final AppVoiceActionResult result;
+    _screenActionsInFlight++;
+    client.updateContext(_serverContext());
     try {
       result = await executor.execute(action);
     } catch (_) {
@@ -1776,6 +1821,8 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         errorCode: 'operation_failed',
       );
     }
+    _screenActionsInFlight--;
+    client.updateContext(_serverContext());
     client.sendActionResult(action.actionId, result);
   }
 
@@ -1838,6 +1885,32 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
       if (_pendingResponseId == responseId) {
         unawaited(_finishResponse(responseId, audioUnavailable: true));
       }
+    });
+  }
+
+  void _armFirstResponseTimeout() {
+    if (!_duplexMode || _firstResponseTimeoutTimer?.isActive == true) return;
+    _firstResponseTimeoutTimer = Timer(audioResponseInactivityTimeout, () {
+      if (_disposed ||
+          _manualStop ||
+          !_voiceModeActive ||
+          !_duplexMode ||
+          phase != AppVoicePhase.processing ||
+          _pendingResponseId != null ||
+          _pendingConfirmationId != null ||
+          _screenActionsInFlight > 0 ||
+          _visibleChoiceActivationInFlight) {
+        return;
+      }
+      phase = AppVoicePhase.connecting;
+      message = switch (preferences.responseLanguage) {
+        'en-US' => 'The reply timed out. Reconnecting voice…',
+        'zh-CN' => '回复等待过久，正在恢复语音连线…',
+        _ => '回覆等待過久，正在恢復語音連線…',
+      };
+      notifyListeners();
+      // Reconnect without replaying the utterance or any write operation.
+      _scheduleReconnect();
     });
   }
 
@@ -1985,6 +2058,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     _bargeInEchoGate.endPlayback();
     _fallbackStopTimer?.cancel();
     _audioResponseTimeoutTimer?.cancel();
+    _firstResponseTimeoutTimer?.cancel();
     _resumeListeningTimer?.cancel();
     _reconnectTimer?.cancel();
     _microphoneWatchdog?.cancel();
@@ -2015,6 +2089,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     );
     _fallbackStopTimer?.cancel();
     _audioResponseTimeoutTimer?.cancel();
+    _firstResponseTimeoutTimer?.cancel();
     _resumeListeningTimer?.cancel();
     _reconnectTimer?.cancel();
     _microphoneWatchdog?.cancel();

@@ -457,7 +457,12 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     if (prompt.isEmpty) {
       return const AppVoiceActionResult.failure('悄悄話問題是空的。');
     }
-    final choiceAction = _voiceChoiceAction(prompt);
+    final choiceAction =
+        action.intent == 'ui.choice.activate' ||
+            _latestPendingChoice() != null ||
+            AppVoiceVisibleChoiceRegistry.instance.hasActionableChoice
+        ? _voiceChoiceAction(prompt)
+        : null;
     AyueV3FinalResponse? response;
     String? error;
     if (choiceAction != null) {
