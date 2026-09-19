@@ -156,6 +156,7 @@ class _FakeClient implements AppVoiceClient {
 class _BlockingConnectClient extends _FakeClient {
   final Completer<void> connectEntered = Completer<void>();
   final Completer<void> allowConnect = Completer<void>();
+  final Completer<void> lateCloseCompleted = Completer<void>();
 
   @override
   Future<void> connect({
@@ -171,6 +172,14 @@ class _BlockingConnectClient extends _FakeClient {
     if (!connectEntered.isCompleted) connectEntered.complete();
     await allowConnect.future;
     _connected = true;
+  }
+
+  @override
+  Future<void> close() async {
+    await super.close();
+    if (allowConnect.isCompleted && !lateCloseCompleted.isCompleted) {
+      lateCloseCompleted.complete();
+    }
   }
 }
 
@@ -2596,11 +2605,14 @@ void main() {
       final navigatorKey = GlobalKey<NavigatorState>();
       final client = _BlockingConnectClient();
       final speech = _FakeSpeech();
+      final preferences = AppVoicePreferences();
+      await preferences.load();
       final coordinator = AppVoiceCoordinator(
         profileNameLoader: (_) async => 'Sunny',
         navigatorKey: navigatorKey,
         client: client,
         speech: speech,
+        preferences: preferences,
       );
       addTearDown(coordinator.dispose);
       await tester.pumpWidget(
@@ -2624,7 +2636,12 @@ void main() {
       await tester.pump();
       expect(find.byKey(const Key('app_voice_bubble')), findsNothing);
       client.allowConnect.complete();
-      await tester.pumpAndSettle();
+      await client.lateCloseCompleted.future.timeout(
+        const Duration(seconds: 5),
+      );
+      await tester.pump();
+      await Future<void>.delayed(Duration.zero);
+      await tester.pump();
       debugDefaultTargetPlatformOverride = previousPlatform;
 
       expect(client.connected, isFalse);
