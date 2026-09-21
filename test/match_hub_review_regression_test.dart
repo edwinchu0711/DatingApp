@@ -100,7 +100,7 @@ void main() {
     );
     await showHub(tester, api);
     expect(find.text('離線瀏覽，連線後才能回覆'), findsNothing);
-    expect(find.text('正在更新這張邀請…'), findsOneWidget);
+    expect(find.text('更新中'), findsOneWidget);
     expect(
       tester
           .widget<FilledButton>(find.widgetWithText(FilledButton, '請阿月介紹'))
@@ -114,7 +114,7 @@ void main() {
       }),
     );
     await tester.pumpAndSettle();
-    expect(find.text('正在更新這張邀請…'), findsNothing);
+    expect(find.text('更新中'), findsNothing);
     expect(
       tester
           .widget<FilledButton>(find.widgetWithText(FilledButton, '請阿月介紹'))
@@ -266,7 +266,7 @@ void main() {
       await tester.pump(const Duration(seconds: 3));
       await tester.pump();
       expect(find.byType(MatchHubInvitationCard), findsOneWidget);
-      expect(find.text('正在更新這張邀請…'), findsOneWidget);
+      expect(find.text('更新中'), findsOneWidget);
       expect(
         tester
             .widget<FilledButton>(find.widgetWithText(FilledButton, '請阿月介紹'))

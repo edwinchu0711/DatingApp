@@ -1,4 +1,5 @@
 import 'app_session.dart';
+import 'match_hub_cards.dart';
 import 'appwrite_jwt_provider.dart';
 import 'device_location_service.dart';
 import 'dart:async';
@@ -698,6 +699,12 @@ class AyueMatchProposalProjection {
     required bool isReceiver,
     required String fallbackText,
   }) {
+    final safe = publicHubCard({
+      ...metadata,
+      'voice_fallback_text': fallbackText,
+    });
+    fallbackText = '${safe.remove('voice_fallback_text') ?? ''}';
+    metadata = safe;
     final proposal = proposalFrom(metadata);
     String proposalText(String key) => proposal?[key]?.toString().trim() ?? '';
 
@@ -719,7 +726,7 @@ class AyueMatchProposalProjection {
   }
 
   static String nicknameOf(Map<String, dynamic> metadata) {
-    if ((metadata['canonical_status'] ?? metadata['status']) == 'unavailable') {
+    if (statusOf(metadata) != 'accepted') {
       return '';
     }
     final raw = metadata.containsKey('counterparty_nickname')

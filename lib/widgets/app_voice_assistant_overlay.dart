@@ -6,6 +6,8 @@ import '../services/app_session.dart';
 import '../services/onboarding_access_controller.dart';
 import '../services/app_voice/app_voice_coordinator.dart';
 import '../services/app_voice/app_voice_interaction.dart';
+import '../services/app_voice/app_voice_draft.dart';
+import 'voice_date_plan_cards.dart';
 import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_preferences.dart';
 import '../services/app_voice/app_voice_platform.dart';
@@ -553,6 +555,19 @@ class _CompactVoiceBubble extends StatelessWidget {
               thickness: 0.6,
               color: outline.withValues(alpha: .7),
             ),
+            if (coordinator.waitSeconds >= 3 &&
+                coordinator.waitLabel.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Text(
+                  '${coordinator.waitLabel} · ${coordinator.waitSeconds} 秒${coordinator.waitSeconds >= 30 ? '\n等待較久，請先不要重複操作。' : ''}',
+                  key: const Key('app_voice_wait_detail'),
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
             if (coordinator.activeTaskCount > 0)
               Padding(
                 padding: const EdgeInsets.only(bottom: 6),
@@ -705,7 +720,7 @@ class _VoiceConversationSheetState extends State<_VoiceConversationSheet> {
               ),
               SafeArea(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                  padding: EdgeInsets.fromLTRB(16, 8, 16, 12),
                   child: Column(
                     children: [
                       Material(
@@ -744,9 +759,11 @@ class _VoiceConversationSheetState extends State<_VoiceConversationSheet> {
                           ),
                         ),
                       ),
-                      if (coordinator.permissionRepair != null ||
+                      if ((coordinator.datePlanOptions.isNotEmpty ||
+                          coordinator.nextSteps.isNotEmpty ||
+                          coordinator.permissionRepair != null ||
                           coordinator.guide != null ||
-                          coordinator.tasks.isNotEmpty) ...[
+                          coordinator.tasks.isNotEmpty)) ...[
                         const SizedBox(height: 8),
                         ConstrainedBox(
                           constraints: const BoxConstraints(maxHeight: 220),
@@ -767,6 +784,39 @@ class _VoiceConversationSheetState extends State<_VoiceConversationSheet> {
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
+                                  if (coordinator.datePlanOptions.isNotEmpty)
+                                    VoiceDatePlanCards(
+                                      options: coordinator.datePlanOptions,
+                                      onSelect: coordinator.selectDatePlan,
+                                    ),
+                                  if (coordinator.nextSteps.any(
+                                    (step) => !const {
+                                      'quota',
+                                      'cooldown',
+                                      'delivery',
+                                    }.contains(step.action),
+                                  ))
+                                    Wrap(
+                                      spacing: 8,
+                                      children: [
+                                        for (final step
+                                            in coordinator.nextSteps.where(
+                                              (step) => !const {
+                                                'quota',
+                                                'cooldown',
+                                                'delivery',
+                                              }.contains(step.action),
+                                            ))
+                                          ActionChip(
+                                            key: ValueKey(
+                                              'voice_next_${step.action}',
+                                            ),
+                                            label: Text(step.label),
+                                            onPressed: () =>
+                                                coordinator.takeNextStep(step),
+                                          ),
+                                      ],
+                                    ),
                                   if (coordinator.permissionRepair != null)
                                     _PermissionRepairCard(
                                       repair: coordinator.permissionRepair!,
@@ -800,6 +850,8 @@ class _VoiceConversationSheetState extends State<_VoiceConversationSheet> {
                                       ),
                                       onCancel: coordinator.cancelTask,
                                       onRetry: coordinator.retryTask,
+                                      onConfirm: coordinator.confirmDraft,
+                                      onPause: coordinator.pauseDraft,
                                       onDismiss: coordinator.dismissTask,
                                       onUndo: coordinator.undoTask,
                                       onSubmitInput:
@@ -811,7 +863,7 @@ class _VoiceConversationSheetState extends State<_VoiceConversationSheet> {
                           ),
                         ),
                       ],
-                      const SizedBox(height: 16),
+                      SizedBox(height: 16),
                       Expanded(
                         child: entries.isEmpty
                             ? Center(
@@ -957,7 +1009,12 @@ class _VoiceConversationSheetState extends State<_VoiceConversationSheet> {
                               const SizedBox(width: 10),
                               Expanded(
                                 child: Text(
-                                  coordinator.microphoneActive
+                                  coordinator.statusOnlyMode
+                                      ? '點麥克風可詢問額度與傳送狀態'
+                                      : coordinator.waitSeconds >= 3 &&
+                                            coordinator.waitLabel.isNotEmpty
+                                      ? '${coordinator.waitLabel} · ${coordinator.waitSeconds} 秒'
+                                      : coordinator.microphoneActive
                                       ? (coordinator.serverHearing
                                             ? '正在聽你說…'
                                             : '可直接說話，也可以打斷阿月')
@@ -1166,6 +1223,8 @@ class _VoiceTaskTray extends StatelessWidget {
     required this.onToggle,
     required this.onCancel,
     required this.onRetry,
+    required this.onConfirm,
+    required this.onPause,
     required this.onDismiss,
     required this.onUndo,
     required this.onSubmitInput,
@@ -1176,6 +1235,8 @@ class _VoiceTaskTray extends StatelessWidget {
   final VoidCallback onToggle;
   final ValueChanged<AppVoiceTask> onCancel;
   final ValueChanged<AppVoiceTask> onRetry;
+  final ValueChanged<AppVoiceTask> onConfirm;
+  final ValueChanged<AppVoiceTask> onPause;
   final ValueChanged<AppVoiceTask> onDismiss;
   final ValueChanged<AppVoiceTask> onUndo;
   final void Function(AppVoiceTask, Map<String, dynamic>) onSubmitInput;
@@ -1195,6 +1256,9 @@ class _VoiceTaskTray extends StatelessWidget {
   };
 
   String _stage(AppVoiceTask task) => switch (task.stage) {
+    'draft_collecting' => '等待補充草稿',
+    'draft_ready' => '草稿已準備好',
+    'draft_paused' || 'session_closed' => '草稿已保留',
     'queued' => '等待排程',
     'waiting_worker' => '等待伺服器',
     'weather_lookup' => '查詢氣象資料',
@@ -1255,6 +1319,22 @@ class _VoiceTaskTray extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 5),
+                if (task.draft != null) ...[
+                  Text(
+                    task.draft!.summary,
+                    key: ValueKey('voice_draft_summary_${task.taskRef}'),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  if (task.draft!.changedFields.isNotEmpty)
+                    Text(
+                      '剛修改：${task.draft!.changedFields.map((key) => AppVoiceDraft.labels[key]).join('、')}',
+                      key: ValueKey('voice_draft_changed_${task.taskRef}'),
+                      style: Theme.of(
+                        context,
+                      ).textTheme.labelSmall?.copyWith(color: colors.primary),
+                    ),
+                  const SizedBox(height: 5),
+                ],
                 Text(
                   [
                     if (_stage(task).isNotEmpty) '階段：${_stage(task)}',
@@ -1269,7 +1349,10 @@ class _VoiceTaskTray extends StatelessWidget {
                 ),
                 const SizedBox(height: 5),
                 LinearProgressIndicator(
-                  value: task.active
+                  value:
+                      task.status == 'waiting_input' || task.waitingConfirmation
+                      ? 0
+                      : task.active
                       ? task.progressPercent == null
                             ? null
                             : task.progressPercent! / 100
@@ -1302,6 +1385,20 @@ class _VoiceTaskTray extends StatelessWidget {
                     spacing: 4,
                     runSpacing: 2,
                     children: [
+                      if (task.draft?.editable == true &&
+                          task.waitingConfirmation)
+                        FilledButton.tonal(
+                          key: ValueKey('voice_draft_confirm_${task.taskRef}'),
+                          onPressed: () => onConfirm(task),
+                          child: const Text('確認最新內容'),
+                        ),
+                      if (task.draft?.editable == true &&
+                          task.stage != 'draft_paused')
+                        TextButton(
+                          key: ValueKey('voice_draft_pause_${task.taskRef}'),
+                          onPressed: () => onPause(task),
+                          child: const Text('先保留'),
+                        ),
                       if (task.retryable)
                         AppVoiceInteractionAnchor(
                           anchorIds: <String>[
@@ -1311,7 +1408,7 @@ class _VoiceTaskTray extends StatelessWidget {
                           child: TextButton(
                             key: ValueKey('app_voice_retry_${task.taskRef}'),
                             onPressed: () => onRetry(task),
-                            child: const Text('重試'),
+                            child: Text(task.draft == null ? '重試' : '繼續草稿'),
                           ),
                         ),
                       if (task.interaction!.fields.isNotEmpty)
@@ -1387,7 +1484,7 @@ class _VoiceTaskTray extends StatelessWidget {
               : field.value?.toString() ?? '',
         ),
     };
-    final submitted = await showDialog<Map<String, dynamic>>(
+    final route = DialogRoute<Map<String, dynamic>>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         key: const Key('app_voice_task_edit_dialog'),
@@ -1427,6 +1524,12 @@ class _VoiceTaskTray extends StatelessWidget {
               final values = <String, dynamic>{};
               for (final field in fields) {
                 final text = controllers[field.key]!.text.trim();
+                if (task.draft != null) {
+                  if (text != (field.value?.toString() ?? '')) {
+                    values[field.key] = text;
+                  }
+                  continue;
+                }
                 if (field.required && text.isEmpty) return;
                 if (text.isEmpty) continue;
                 if (field.type == 'boolean') {
@@ -1463,11 +1566,17 @@ class _VoiceTaskTray extends StatelessWidget {
               }
               Navigator.of(dialogContext).pop(values);
             },
-            child: const Text('儲存並重試'),
+            child: Text(task.draft == null ? '儲存並重試' : '更新草稿並重新確認'),
           ),
         ],
       ),
     );
+    final submitted = await Navigator.of(
+      context,
+      rootNavigator: true,
+    ).push(route);
+    // The pop result arrives before the closing animation unmounts TextFields.
+    await route.completed;
     for (final controller in controllers.values) {
       controller.dispose();
     }

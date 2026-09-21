@@ -11,6 +11,7 @@ import 'package:dating_app/services/app_voice/app_voice_scope.dart';
 import 'package:dating_app/services/auth_service.dart';
 import 'package:dating_app/services/cache/app_cache.dart';
 import 'package:dating_app/services/chat_service.dart';
+import 'package:dating_app/services/voice_operational_status.dart';
 import 'package:dating_app/services/matchmaking_api_service.dart';
 import 'package:dating_app/services/push_notification_service.dart';
 import 'package:flutter/material.dart';
@@ -29,6 +30,23 @@ http.Response _json(Object body) => http.Response(
     'content-type': 'application/json; charset=utf-8',
   },
 );
+
+class _VoiceSendStatus extends VoiceStatusApi {
+  @override
+  Future<Map<String, dynamic>> chat(
+    String contactId, {
+    String attemptId = '',
+  }) async => {
+    'success': true,
+    'data': {
+      'cooldown': {
+        'state': 'clear',
+        'server_time': DateTime.now().toUtc().toIso8601String(),
+        'until': null,
+      },
+    },
+  };
+}
 
 class _VoiceSendAuth implements AuthService {
   @override
@@ -94,6 +112,7 @@ void main() {
 
     final sentBodies = <Map<String, dynamic>>[];
     final pageChat = ChatService(
+      statusApi: _VoiceSendStatus(),
       client: MockClient((request) async {
         if (request.method == 'POST' &&
             request.url.path == '/api/direct_chat') {

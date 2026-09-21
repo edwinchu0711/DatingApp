@@ -21,6 +21,8 @@ import 'package:image_picker/image_picker.dart';
 import '../services/chat_image_cache.dart';
 import '../services/chat_list_cache.dart';
 import '../services/chat_service.dart';
+import '../services/voice_operational_status.dart';
+import '../services/voice_message_attempts.dart';
 import '../services/image_optimization_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../services/notification_api_service.dart';
@@ -198,6 +200,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   final SenderCooldownController _senderCooldown = SenderCooldownController();
   final SenderCooldownCache _senderCooldownCache = SenderCooldownCache();
   bool _cooldownCacheReady = false;
+  ChatSendOutcome? _lastVoiceOutcome;
 
   // 收件方介入狀態（指令驅動）
   // 初次載入只建立歷史基線；停留期間才顯示新收到的 receiver directive。
@@ -244,6 +247,22 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       _cooldownCacheReady = true;
     }
     unawaited(_restoreCachedCooldownThenSync());
+    unawaited(_restoreVoiceDraft());
+  }
+
+  Future<void> _restoreVoiceDraft() async {
+    final draft = await VoiceMessageAttempts.instance.last(
+      widget.currentUserId,
+      widget.otherUserId,
+    );
+    if (!mounted ||
+        !_currentSession ||
+        _messageController.text.isNotEmpty ||
+        draft['state'] == 'delivered') {
+      return;
+    }
+    final text = draft['text']?.toString() ?? '';
+    if (text.isNotEmpty) _messageController.text = text;
   }
 
   @override
@@ -516,6 +535,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         userId: widget.currentUserId,
       );
       if (!mounted) return;
+      if (!snapshot.known) return;
       final skippedForTesting = await RiskTestControls.isCooldownSkipped(
         userId: widget.currentUserId,
         conversationId: conversationId,
@@ -525,6 +545,22 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       if (skippedForTesting) {
         await _senderCooldownCache.clear(widget.currentUserId, conversationId);
         _senderCooldown.stop();
+        return;
+      }
+      if (snapshot.cooldown != null) {
+        // Versioned authority replaces old device-clock estimates, including
+        // an explicit clear. Unknown snapshots returned above never unlock.
+        final seconds = snapshot.cooldown!.remainingSeconds;
+        await _senderCooldownCache.remember(
+          widget.currentUserId,
+          conversationId,
+          seconds,
+        );
+        if (!mounted) return;
+        if (_showImagePicker && seconds > 0) {
+          setState(() => _showImagePicker = false);
+        }
+        _senderCooldown.start(seconds);
         return;
       }
       final effective = await _senderCooldownCache.mergeServerRemaining(
@@ -874,6 +910,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     AppVoiceAction action,
     AppVoiceTarget? target,
   ) async {
+    final recipientName = widget.otherUserName;
     if (action.intent != 'chat.request_send') {
       return const AppVoiceActionResult.failure(
         '目前聊天室不支援這個語音操作。',
@@ -927,8 +964,20 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     if (!mounted) {
       return const AppVoiceActionResult.failure('聊天室已關閉，訊息沒有送出。');
     }
-    final sent = await _sendMessage();
-    interaction.clearRegisteredText(const <String>['voice.chat.composer']);
+    _lastVoiceOutcome = null;
+    final sent = await _sendMessage(voice: true);
+    if (sent && mounted && ModalRoute.of(context)?.isCurrent != false) {
+      interaction.clearRegisteredText(const <String>['voice.chat.composer']);
+    }
+    final outcome = _lastVoiceOutcome;
+    if (outcome != null) {
+      return AppVoiceActionResult(
+        outcome.sent,
+        '$recipientName：${outcome.message}',
+        errorCode: outcome.errorCode,
+        data: outcome.data,
+      );
+    }
     return sent
         ? AppVoiceActionResult.success('訊息已傳送給${widget.otherUserName}。')
         : const AppVoiceActionResult.failure(
@@ -937,10 +986,15 @@ class _ChatRoomPageState extends State<ChatRoomPage>
           );
   }
 
-  Future<bool> _sendMessage() async {
-    if (!roomActionsEnabled || _senderCooldown.isCooling) return false;
+  Future<bool> _sendMessage({bool voice = false}) async {
+    if (!roomActionsEnabled || (!voice && _senderCooldown.isCooling)) {
+      return false;
+    }
     final text = _messageController.text.trim();
     if (text.isEmpty) return false;
+    final sender = widget.currentUserId;
+    final recipient = widget.otherUserId;
+    // Clear before the first await, preserving the original double-tap guard.
     _messageController.clear();
 
     final localMsg = ChatMessage.local(
@@ -963,18 +1017,67 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     }
 
     try {
-      final result = await _chatService.sendMessage(
-        senderId: widget.currentUserId,
-        receiverId: widget.otherUserId,
-        content: text,
-        clientMessageId: localMsg.id,
-      );
+      final prior = await VoiceMessageAttempts.instance.last(sender, recipient);
+      if (!mounted ||
+          !_currentSession ||
+          widget.currentUserId != sender ||
+          widget.otherUserId != recipient) {
+        return false;
+      }
+      // A manual retry of an uncertain voice draft also reconciles its receipt.
+      voice = voice || (prior['state'] == 'unknown' && prior['text'] == text);
+      final voiceResult = voice
+          ? await _chatService.sendVoiceMessage(
+              senderId: widget.currentUserId,
+              receiverId: widget.otherUserId,
+              content: text,
+            )
+          : null;
+      if (voiceResult != null) {
+        _lastVoiceOutcome = voiceResult.outcome;
+        if (!mounted ||
+            !_currentSession ||
+            widget.otherUserId != recipient ||
+            ModalRoute.of(context)?.isCurrent == false) {
+          return voiceResult.outcome.sent;
+        }
+        if (voiceResult.message == null) {
+          if (mounted) {
+            setState(() => _messages.removeWhere((m) => m.id == localMsg.id));
+            if (!voiceResult.outcome.sent && _messageController.text.isEmpty) {
+              _messageController.text = text;
+            }
+            _showInlineNotice(
+              voiceResult.outcome.message,
+              isError: !voiceResult.outcome.sent,
+            );
+            if (voiceResult.outcome.cooldown.active) {
+              _senderCooldown.start(
+                voiceResult.outcome.cooldown.remainingSeconds,
+              );
+            }
+            if (voiceResult.outcome.sent) unawaited(_loadMessages());
+          }
+          return voiceResult.outcome.sent;
+        }
+      }
+      final result =
+          voiceResult?.message ??
+          await _chatService.sendMessage(
+            senderId: widget.currentUserId,
+            receiverId: widget.otherUserId,
+            content: text,
+            clientMessageId: localMsg.id,
+          );
 
       if (!mounted) return !result.isFailed;
       final receipt = result.senderReceipt;
       final senderDirective = receipt?.senderDirective;
 
       if (result.isFailed) {
+        if (voice && _messageController.text.isEmpty) {
+          _messageController.text = text;
+        }
         final idx = _messages.indexWhere((m) => m.id == localMsg.id);
         final wasBlocked =
             result.riskLevel == 'blocked' || result.riskDelivery == 'blocked';
@@ -992,10 +1095,15 @@ class _ChatRoomPageState extends State<ChatRoomPage>
           });
         }
         if (senderDirective != null && !senderDirective.suppressed) {
-          await _presentSenderDirective(
+          final presentation = _presentSenderDirective(
             senderDirective,
             result.triggeredByMsgId,
           );
+          if (voice) {
+            unawaited(presentation);
+          } else {
+            await presentation;
+          }
           return false;
         }
         _showInlineNotice(
@@ -1016,12 +1124,23 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         });
       }
       if (senderDirective != null && !senderDirective.suppressed) {
-        await _presentSenderDirective(senderDirective, result.triggeredByMsgId);
+        final presentation = _presentSenderDirective(
+          senderDirective,
+          result.triggeredByMsgId,
+        );
+        if (voice) {
+          unawaited(presentation);
+        } else {
+          await presentation;
+        }
       }
       return true;
     } catch (e) {
       debugPrint('Failed to send: $e');
       if (!mounted) return false;
+      if (voice && _messageController.text.isEmpty) {
+        _messageController.text = text;
+      }
       final idx = _messages.indexWhere((m) => m.id == localMsg.id);
       if (idx >= 0) {
         setState(() {
@@ -1296,6 +1415,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       autoSelectSingle: true,
       actions: const [
         'chat.open',
+        'chat.status.query',
         'chat.request_send',
         'ayue.private_query',
         'date.query',
@@ -1312,6 +1432,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
           localId: widget.otherUserId,
           actions: const [
             'chat.open',
+            'chat.status.query',
             'chat.request_send',
             'ayue.private_query',
             'date.query',

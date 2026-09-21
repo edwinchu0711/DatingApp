@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 
 class MainActivity : FlutterActivity() {
+    private var statusAudio: VoiceStatusAudio? = null
     private val audioExecutor = Executors.newSingleThreadExecutor()
     private val playbackGeneration = AtomicInteger(0)
 
@@ -37,6 +38,17 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        statusAudio = VoiceStatusAudio(this)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "folks/app_voice_status")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "speak" -> statusAudio?.speak(call.argument<String>("text") ?: "",
+                        call.argument<String>("locale") ?: "zh-TW", result)
+                    "listen" -> statusAudio?.listen(call.argument<String>("locale") ?: "zh-TW", result)
+                    "stop" -> { statusAudio?.stop(); result.success(null) }
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "folks/app_voice_pcm",
@@ -343,6 +355,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        statusAudio?.shutdown()
+        statusAudio = null
         stopWakeWord()
         wakeChannel?.setMethodCallHandler(null)
         wakeChannel = null

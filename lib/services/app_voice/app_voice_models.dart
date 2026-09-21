@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'app_voice_capabilities.dart';
+import 'app_voice_draft.dart';
 
 /// The local identity never crosses the voice socket. Only ref + safe fields do.
 class AppVoiceTarget {
@@ -328,6 +329,7 @@ class AppVoiceTask {
     this.resultSummary = '',
     this.errorCode = '',
     this.updatedAt = 0,
+    this.draft,
   }) : _undoable = undoable;
 
   final String taskRef;
@@ -346,6 +348,7 @@ class AppVoiceTask {
   final String resultSummary;
   final String errorCode;
   final double updatedAt;
+  final AppVoiceDraft? draft;
 
   static const Set<String> activeStatuses = <String>{
     'queued',
@@ -387,6 +390,11 @@ class AppVoiceTask {
       resultSummary: json['result_summary']?.toString() ?? '',
       errorCode: json['error_code']?.toString() ?? '',
       updatedAt: (json['updated_at'] as num?)?.toDouble() ?? 0,
+      draft: json['draft'] is Map
+          ? AppVoiceDraft.fromJson(
+              Map<String, dynamic>.from(json['draft'] as Map),
+            )
+          : null,
     );
   }
 }

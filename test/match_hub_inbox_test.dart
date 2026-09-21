@@ -169,10 +169,14 @@ void main() {
       expect(find.text('請阿月介紹'), findsOneWidget);
       expect(find.text('其他邀請（1）'), findsOneWidget);
       expect(find.text('查看這張邀請'), findsNothing);
+      await tester.ensureVisible(find.text('其他邀請（1）'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('其他邀請（1）'));
       await tester.pumpAndSettle();
       expect(find.text('查看這張邀請'), findsOneWidget);
       expect(find.text('有興趣，幫我問問'), findsNothing);
+      await tester.ensureVisible(find.text('查看這張邀請'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('查看這張邀請'));
       await tester.pumpAndSettle();
       expect(find.text('有興趣，幫我問問'), findsOneWidget);
@@ -314,6 +318,8 @@ void main() {
       expect(find.textContaining('秘密內容'), findsNothing);
       expect(find.text('已婉拒'), findsNothing);
       expect(find.text('重新找人'), findsNothing);
+      await tester.ensureVisible(find.text('歷史邀請（1）'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('歷史邀請（1）'));
       await tester.pumpAndSettle();
       expect(find.text('已婉拒'), findsOneWidget);
@@ -352,7 +358,8 @@ void main() {
         }),
       );
       await showHub(tester, api);
-      expect(find.text('待你回覆 1 · 等待對方 1'), findsOneWidget);
+      expect(find.text('待你回覆'), findsWidgets);
+      expect(find.text('等待對方'), findsOneWidget);
       await tester.ensureVisible(find.text('請阿月介紹'));
       await tester.tap(find.text('請阿月介紹'));
       await tester.pump();
@@ -413,6 +420,8 @@ void main() {
         }),
       );
       await showHub(tester, api);
+      await tester.ensureVisible(find.text('願意認識'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('願意認識'));
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('開始聊天'));

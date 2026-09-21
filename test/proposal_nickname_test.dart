@@ -10,38 +10,32 @@ String reason(Map<String, dynamic> metadata, {bool receiver = false}) =>
     );
 
 void main() {
-  test(
-    'normal and event proposal reasons include the verified public nickname',
-    () {
-      for (final namespace in ['relationship_match', 'event_invitation']) {
-        final metadata = <String, dynamic>{
-          'counterparty_nickname': '小晴',
-          'viewer_reason': '你們都喜歡看電影。',
-          'proposal_namespace': namespace,
-        };
-        expect(reason(metadata), '這次的牽線對象是「小晴」。\n你們都喜歡看電影。');
-        expect(reason(metadata, receiver: true), reason(metadata));
-        expect(metadata['viewer_reason'], '你們都喜歡看電影。');
-      }
-    },
-  );
-
-  test(
-    'legacy nested cards keep their role-specific reason and public nickname',
-    () {
+  test('normal and event proposals stay anonymous before acceptance', () {
+    for (final namespace in ['relationship_match', 'event_invitation']) {
       final metadata = <String, dynamic>{
-        'matches': [
-          {
-            'counterparty_nickname': '小葵',
-            'recommendation_reason': '給發起人的理由',
-            'receiver_reason': '給接收人的理由',
-          },
-        ],
+        'counterparty_nickname': '小晴',
+        'viewer_reason': '你們都喜歡看電影。',
+        'proposal_namespace': namespace,
       };
-      expect(reason(metadata), contains('「小葵」。\n給發起人的理由'));
-      expect(reason(metadata, receiver: true), contains('「小葵」。\n給接收人的理由'));
-    },
-  );
+      expect(reason(metadata), '你們都喜歡看電影。');
+      expect(reason(metadata, receiver: true), reason(metadata));
+      expect(metadata['viewer_reason'], '你們都喜歡看電影。');
+    }
+  });
+
+  test('legacy nested cards keep the role-specific reason without a name', () {
+    final metadata = <String, dynamic>{
+      'matches': [
+        {
+          'counterparty_nickname': '小葵',
+          'recommendation_reason': '給發起人的理由',
+          'receiver_reason': '給接收人的理由',
+        },
+      ],
+    };
+    expect(reason(metadata), '給發起人的理由');
+    expect(reason(metadata, receiver: true), '給接收人的理由');
+  });
 
   test(
     'missing nickname never falls back to raw IDs or unverified candidate names',
@@ -86,13 +80,13 @@ void main() {
       final metadata = <String, dynamic>{
         'match_id': 'proposal',
         'proposal_revision': 2,
-        'canonical_status': 'pending',
+        'canonical_status': 'accepted',
         'counterparty_nickname': '舊暱稱',
       };
       final fresh = AyueMatchProposalProjection.mergeState(metadata, {
         'match_id': 'proposal',
         'proposal_revision': 2,
-        'status': 'pending',
+        'status': 'accepted',
         'counterparty_nickname': '新暱稱',
       });
       expect(AyueMatchProposalProjection.nicknameOf(fresh), '新暱稱');
@@ -106,37 +100,39 @@ void main() {
     },
   );
 
-  test(
-    'history retains names after decisions but unavailable cards hide them',
-    () {
-      for (final status in ['accepted', 'declined', 'expired']) {
-        final metadata = <String, dynamic>{
-          'canonical_status': status,
-          'counterparty_nickname': '小葵',
-        };
-        expect(reason(metadata), contains('「小葵」'));
-      }
+  test('only accepted history reveals the counterparty name', () {
+    for (final status in ['accepted', 'declined', 'expired']) {
+      final metadata = <String, dynamic>{
+        'canonical_status': status,
+        'counterparty_nickname': '小葵',
+      };
       expect(
-        reason({
-          'canonical_status': 'unavailable',
-          'counterparty_nickname': '不可保留',
-        }),
-        '原本的理由',
+        reason(metadata),
+        status == 'accepted' ? contains('「小葵」') : '原本的理由',
       );
-    },
-  );
+    }
+    expect(
+      reason({
+        'canonical_status': 'unavailable',
+        'counterparty_nickname': '不可保留',
+      }),
+      '原本的理由',
+    );
+  });
 
   test(
     'nickname rendering is bounded and does not duplicate its own introduction',
     () {
       expect(
         AyueMatchProposalProjection.nicknameOf({
+          'canonical_status': 'accepted',
           'counterparty_nickname': '晴' * 80,
         }),
         '晴' * 30,
       );
       final metadata = <String, dynamic>{
         'counterparty_nickname': '小葵',
+        'canonical_status': 'accepted',
         'viewer_reason': '這次的牽線對象是「小葵」。\n原本的理由',
       };
       expect(reason(metadata), metadata['viewer_reason']);
@@ -157,6 +153,7 @@ void main() {
     tester,
   ) async {
     final text = reason({
+      'canonical_status': 'accepted',
       'counterparty_nickname': '小葵 [A]',
       'viewer_reason': '你們都有共同興趣。',
     });

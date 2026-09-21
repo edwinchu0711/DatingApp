@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:appwrite/models.dart' as models;
 import 'package:dating_app/services/auth_service.dart';
 import 'package:dating_app/services/chat_service.dart';
+import 'package:dating_app/services/voice_operational_status.dart';
 import 'package:dating_app/services/matchmaking_api_service.dart';
 import 'package:dating_app/services/app_session.dart';
 import 'package:dating_app/services/app_voice/app_voice_action_executor.dart';
@@ -98,6 +99,23 @@ AppVoiceAction action(String intent, String ref, {int? revision}) {
     confirmed: true,
     arguments: {'target_ref': ref, 'target': '晚餐'},
   );
+}
+
+class _ContextVoiceStatus extends VoiceStatusApi {
+  @override
+  Future<Map<String, dynamic>> chat(
+    String contactId, {
+    String attemptId = '',
+  }) async => {
+    'success': true,
+    'data': {
+      'cooldown': {
+        'state': 'clear',
+        'server_time': DateTime.now().toUtc().toIso8601String(),
+        'until': null,
+      },
+    },
+  };
 }
 
 void main() {
@@ -317,6 +335,7 @@ void main() {
       ),
     );
     final chat = ChatService(
+      statusApi: _ContextVoiceStatus(),
       client: MockClient((request) async {
         sent.add(jsonDecode(request.body) as Map<String, dynamic>);
         return http.Response('{"detail":"test delivery failure"}', 500);
