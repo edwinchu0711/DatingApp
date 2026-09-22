@@ -3,6 +3,7 @@ import 'package:dating_app/widgets/custom_widgets/glass_widgets.dart';
 import 'package:dating_app/services/app_session.dart';
 import 'package:dating_app/services/appwrite_jwt_provider.dart';
 import 'package:http/testing.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,7 +26,8 @@ class FakeQuotaService extends AgentQuotaService {
   };
   String? enteredCode;
   @override
-  Future<Map<String, dynamic>> load() async => Map.of(quota);
+  Future<Map<String, dynamic>> load({bool forceFresh = false}) async =>
+      Map.of(quota);
   @override
   Future<Map<String, dynamic>> redeem(String code) async {
     enteredCode = code;
@@ -42,36 +44,276 @@ class RecordingQuotaService extends AgentQuotaService {
   }
 }
 
+class _GateQuotaService extends AgentQuotaService {
+  Map<String, dynamic> quota = {
+    'infinity': false,
+    'remaining_percent': 92,
+    'used_tokens': 12500,
+    'refill_time': '00:00',
+    'matching_tokens': 10000,
+    'private_tokens': 2000,
+    'voice_tokens': 500,
+  };
+  bool blockLoad = false;
+  Completer<Map<String, dynamic>>? loadGate;
+
+  @override
+  Future<Map<String, dynamic>> load({bool forceFresh = false}) async {
+    if (blockLoad) return loadGate!.future;
+    return Map.of(quota);
+  }
+
+  @override
+  Future<Map<String, dynamic>> redeem(String code) async {
+    quota = {...quota, 'infinity': true, 'remaining_percent': 100};
+    return {'status': 'redeemed', 'quota': quota};
+  }
+}
+
+class _QuotaClock {
+  _QuotaClock(this.value);
+
+  DateTime value;
+
+  DateTime now() => value;
+}
+
+Map<String, dynamic> _quotaPayload({int remainingPercent = 92}) => {
+  'infinity': false,
+  'remaining_percent': remainingPercent,
+  'used_tokens': 12500,
+  'refill_time': '00:00',
+  'matching_tokens': 10000,
+  'private_tokens': 2000,
+  'voice_tokens': 500,
+};
+
+http.Response _redeemResponse(Map<String, dynamic> quota) => http.Response(
+  jsonEncode({'status': 'redeemed', 'quota': quota}),
+  200,
+  headers: const {'content-type': 'application/json; charset=utf-8'},
+);
+
+http.Response _quotaResponse(Map<String, dynamic> quota) => http.Response(
+  jsonEncode(quota),
+  200,
+  headers: const {'content-type': 'application/json; charset=utf-8'},
+);
+
+void _prepareQuotaSession() {
+  final session = AppSession.instance;
+  session.user = {'\$id': 'quota-owner'};
+  session.mode = SessionMode.online;
+  AppwriteJwtProvider.instanceForTesting = AppwriteJwtProvider(
+    loader: () async => 'quota-test-token',
+  );
+}
+
+void _resetQuotaSession() {
+  AppwriteJwtProvider.instanceForTesting = null;
+  AppSession.instance.user = null;
+  AppSession.instance.mode = SessionMode.signedOut;
+}
+
 void main() {
+  test('same-session initialize reuses the quota snapshot', () async {
+    AppSession.instance.user = {'\$id': 'owner'};
+    AppSession.instance.mode = SessionMode.online;
+    final token =
+        'header.${base64Url.encode(utf8.encode(jsonEncode({'exp': DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch ~/ 1000})))}.signature';
+    AppwriteJwtProvider.instanceForTesting = AppwriteJwtProvider(
+      loader: () async => token,
+    );
+    addTearDown(() {
+      AppwriteJwtProvider.instanceForTesting = null;
+      AppSession.instance.user = null;
+      AppSession.instance.mode = SessionMode.signedOut;
+    });
+    var calls = 0;
+    final service = AgentQuotaService(
+      clientFactory: () => MockClient((request) async {
+        calls++;
+        expect(request.url.host, 'service.misproject.us.ci');
+        expect(request.headers['Authorization'], 'Bearer $token');
+        return http.Response(jsonEncode(FakeQuotaService().quota), 200);
+      }),
+    );
+    await service.initialize();
+    await service.initialize();
+    expect(calls, 1);
+  });
+
   test(
-    'every authenticated login rechecks quota even for the same account',
+    'quota snapshot honors TTL, stale display and force fresh loads',
     () async {
-      AppSession.instance.user = {'\$id': 'owner'};
-      AppSession.instance.mode = SessionMode.online;
-      final token =
-          'header.${base64Url.encode(utf8.encode(jsonEncode({'exp': DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch ~/ 1000})))}.signature';
-      AppwriteJwtProvider.instanceForTesting = AppwriteJwtProvider(
-        loader: () async => token,
-      );
-      addTearDown(() {
-        AppwriteJwtProvider.instanceForTesting = null;
-        AppSession.instance.user = null;
-        AppSession.instance.mode = SessionMode.signedOut;
-      });
+      _prepareQuotaSession();
+      addTearDown(_resetQuotaSession);
+      final clock = _QuotaClock(DateTime(2026, 9, 22, 10));
       var calls = 0;
       final service = AgentQuotaService(
-        clientFactory: () => MockClient((request) async {
+        clock: clock.now,
+        clientFactory: () => MockClient((_) async {
           calls++;
-          expect(request.url.host, 'service.misproject.us.ci');
-          expect(request.headers['Authorization'], 'Bearer $token');
-          return http.Response(jsonEncode(FakeQuotaService().quota), 200);
+          return _quotaResponse(_quotaPayload(remainingPercent: 90 + calls));
         }),
       );
-      await service.initialize();
-      await service.initialize();
+
+      await service.load(forceFresh: true);
+      await service.load();
+      expect(calls, 1);
+      expect(service.hasFreshSnapshot, isTrue);
+      clock.value = clock.value.add(const Duration(seconds: 21));
+      expect(service.cachedSnapshot?['remaining_percent'], 91);
+      expect(service.hasFreshSnapshot, isFalse);
+      await service.load();
       expect(calls, 2);
+      await service.load(forceFresh: true);
+      expect(calls, 3);
     },
   );
+
+  test('concurrent force fresh loads share one request', () async {
+    _prepareQuotaSession();
+    addTearDown(_resetQuotaSession);
+    final gate = Completer<http.Response>();
+    var calls = 0;
+    final service = AgentQuotaService(
+      clientFactory: () => MockClient((_) async {
+        calls++;
+        return gate.future;
+      }),
+    );
+
+    final first = service.load(forceFresh: true);
+    await Future<void>.delayed(Duration.zero);
+    final second = service.load(forceFresh: true);
+    expect(calls, 1);
+    gate.complete(_quotaResponse(_quotaPayload()));
+    await Future.wait([first, second]);
+    expect(calls, 1);
+  });
+
+  test('usage invalidation forces the next load to reach the server', () async {
+    _prepareQuotaSession();
+    addTearDown(_resetQuotaSession);
+    var calls = 0;
+    final service = AgentQuotaService(
+      clientFactory: () => MockClient((_) async {
+        calls++;
+        return _quotaResponse(_quotaPayload(remainingPercent: 80 - calls));
+      }),
+    );
+
+    await service.load(forceFresh: true);
+    expect(service.cachedSnapshot, isNotNull);
+    service.changed();
+    expect(service.cachedSnapshot, isNull);
+    await service.load();
+    expect(calls, 2);
+  });
+
+  test('offline or signed-out sessions cannot read a prior snapshot', () async {
+    _prepareQuotaSession();
+    addTearDown(_resetQuotaSession);
+    final service = AgentQuotaService(
+      clientFactory: () =>
+          MockClient((_) async => _quotaResponse(_quotaPayload())),
+    );
+
+    await service.load(forceFresh: true);
+    expect(service.cachedSnapshot, isNotNull);
+    AppSession.instance.mode = SessionMode.offline;
+    expect(service.cachedSnapshot, isNull);
+    AppSession.instance.mode = SessionMode.signedOut;
+    expect(service.hasFreshSnapshot, isFalse);
+  });
+
+  testWidgets('quota page reuses a fresh login snapshot before refreshing', (
+    tester,
+  ) async {
+    _prepareQuotaSession();
+    addTearDown(_resetQuotaSession);
+    var calls = 0;
+    final service = AgentQuotaService(
+      clientFactory: () => MockClient((_) async {
+        calls++;
+        return _quotaResponse(_quotaPayload(remainingPercent: 88));
+      }),
+    );
+    await service.initialize();
+    await tester.pumpWidget(
+      MaterialApp(home: AgentQuotaPage(service: service)),
+    );
+    await tester.pumpAndSettle();
+    expect(calls, 1);
+    expect(find.text('88%'), findsOneWidget);
+  });
+
+  test('late GET cannot overwrite a successful redeem snapshot', () async {
+    _prepareQuotaSession();
+    addTearDown(_resetQuotaSession);
+    final gate = Completer<http.Response>();
+    final service = AgentQuotaService(
+      clientFactory: () => MockClient((request) async {
+        if (request.method == 'GET') return gate.future;
+        return _redeemResponse(_quotaPayload(remainingPercent: 95));
+      }),
+    );
+
+    final lateLoad = service.load(forceFresh: true);
+    await Future<void>.delayed(Duration.zero);
+    final result = await service.redeem('fresh-code');
+    expect(result['quota'], isA<Map>());
+    expect(service.cachedSnapshot?['remaining_percent'], 95);
+    gate.complete(_quotaResponse(_quotaPayload(remainingPercent: 10)));
+    await lateLoad;
+    expect(service.cachedSnapshot?['remaining_percent'], 95);
+  });
+
+  test(
+    'late response from a different account is rejected and not cached',
+    () async {
+      _prepareQuotaSession();
+      addTearDown(_resetQuotaSession);
+      final gate = Completer<http.Response>();
+      final service = AgentQuotaService(
+        clientFactory: () => MockClient((_) async => gate.future),
+      );
+
+      final lateLoad = service.load(forceFresh: true);
+      await Future<void>.delayed(Duration.zero);
+      AppSession.instance.user = {'\$id': 'different-owner'};
+      gate.complete(_quotaResponse(_quotaPayload()));
+      await expectLater(lateLoad, throwsA(isA<StateError>()));
+      expect(service.cachedSnapshot, isNull);
+    },
+  );
+
+  test('profile name sync uses the dedicated quota endpoint', () async {
+    AppSession.instance.user = {'\$id': 'owner'};
+    AppSession.instance.mode = SessionMode.online;
+    final token =
+        'header.${base64Url.encode(utf8.encode(jsonEncode({'exp': DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch ~/ 1000})))}.signature';
+    AppwriteJwtProvider.instanceForTesting = AppwriteJwtProvider(
+      loader: () async => token,
+    );
+    addTearDown(() {
+      AppwriteJwtProvider.instanceForTesting = null;
+      AppSession.instance.user = null;
+      AppSession.instance.mode = SessionMode.signedOut;
+    });
+    var path = '';
+    final service = AgentQuotaService(
+      clientFactory: () => MockClient((request) async {
+        path = request.url.path;
+        expect(request.method, 'POST');
+        expect(request.headers['Authorization'], 'Bearer $token');
+        return http.Response(jsonEncode({'user_name': 'Candy'}), 200);
+      }),
+    );
+    await service.syncUserName();
+    expect(path, '/api/agent-quota/sync-name');
+  });
 
   testWidgets('warning dialog is compact and has one confirmation action', (
     tester,
@@ -138,7 +380,7 @@ void main() {
     expect(find.text('Agent額度'), findsOneWidget);
     expect(find.text('92%'), findsOneWidget);
     expect(find.textContaining('137.5K'), findsNothing);
-    expect(find.text('每日午夜 00:00 更新'), findsOneWidget);
+    expect(find.text('每日 00:00 補充額度'), findsOneWidget);
     expect(find.textContaining('補充 40K'), findsNothing);
     expect(find.textContaining('150K'), findsNothing);
     expect(tester.widget<Text>(find.text('92%')).style?.fontSize, 44);
@@ -171,6 +413,60 @@ void main() {
     expect(find.text('無限'), findsOneWidget);
     expect(find.text('12.5K token'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('session change clears the visible quota before new load', (
+    tester,
+  ) async {
+    final service = _GateQuotaService();
+    final session = AppSession.instance;
+    session.user = {'\$id': 'quota-owner'};
+    session.mode = SessionMode.online;
+    addTearDown(() {
+      session.user = null;
+      session.mode = SessionMode.signedOut;
+    });
+    await tester.pumpWidget(
+      MaterialApp(home: AgentQuotaPage(service: service)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('92%'), findsOneWidget);
+
+    service.blockLoad = true;
+    service.loadGate = Completer<Map<String, dynamic>>();
+    session.user = {'\$id': 'different-owner'};
+    session.notifyListeners();
+    await tester.pump();
+    expect(find.text('92%'), findsNothing);
+    service.loadGate!.complete(service.quota);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('redeem clears a superseded refresh spinner', (tester) async {
+    final service = _GateQuotaService();
+    final session = AppSession.instance;
+    session.user = {'\$id': 'quota-owner'};
+    session.mode = SessionMode.online;
+    addTearDown(() {
+      session.user = null;
+      session.mode = SessionMode.signedOut;
+    });
+    await tester.pumpWidget(
+      MaterialApp(home: AgentQuotaPage(service: service)),
+    );
+    await tester.pumpAndSettle();
+    service.blockLoad = true;
+    service.loadGate = Completer<Map<String, dynamic>>();
+    service.changed();
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'RACE-CODE');
+    await tester.ensureVisible(find.text('兌換'));
+    await tester.pump();
+    await tester.tap(find.text('兌換'));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    service.loadGate!.complete(service.quota);
+    await tester.pumpAndSettle();
   });
 
   test('error inspection preserves original body and HTTP status', () async {

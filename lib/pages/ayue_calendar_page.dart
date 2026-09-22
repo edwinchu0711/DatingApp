@@ -6,6 +6,7 @@ import '../services/app_session.dart';
 import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_scope.dart';
 import '../services/calendar_repository.dart';
+import '../services/calendar_event_sections.dart';
 import '../services/calendar_creation_notice.dart';
 import '../services/google_calendar_api_service.dart';
 import '../services/google_calendar_connection_controller.dart';
@@ -26,6 +27,7 @@ class AyueCalendarPage extends StatefulWidget {
 }
 
 class _AyueCalendarPageState extends State<AyueCalendarPage>
+    with WidgetsBindingObserver
     implements AppVoicePageScope {
   late final CalendarRepository _calendarRepository = widget.api == null
       ? CalendarRepository.instance
@@ -37,6 +39,9 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
   bool _saving = false;
   bool _mediatorAccess = true;
   bool _refreshing = false;
+  String? _loadError;
+  bool _hasSnapshot = false;
+  bool _showingCachedData = false;
   bool _refreshAgain = false;
   final ScrollController _scrollController = ScrollController();
   final Map<String, GlobalKey> _eventKeys = {};
@@ -45,6 +50,8 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
   bool _revealingCreated = false;
   String? _highlightedEventId;
   Timer? _highlightTimer;
+  Timer? _dayTimer;
+  DateTime _calendarDay = DateUtils.dateOnly(DateTime.now());
   bool _synced = false;
   bool _wasReadOnly = false;
   DateTime? _googleCachedAt;
@@ -53,20 +60,39 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
   late final GoogleCalendarConnectionController _googleCalendar =
       GoogleCalendarConnectionController.instance;
 
-  List<AyueCalendarEvent> get _displayEvents {
-    final merged = <AyueCalendarEvent>[..._events, ..._googleEvents];
-    merged.sort((left, right) {
-      final leftStart = left.startAt;
-      final rightStart = right.startAt;
-      if (leftStart == null && rightStart == null) {
-        return left.eventId.compareTo(right.eventId);
-      }
-      if (leftStart == null) return 1;
-      if (rightStart == null) return -1;
-      final byStart = leftStart.compareTo(rightStart);
-      return byStart != 0 ? byStart : left.eventId.compareTo(right.eventId);
-    });
-    return merged;
+  List<CalendarEventSection> get _eventSections =>
+      groupCalendarEvents([..._events, ..._googleEvents], now: _calendarDay);
+
+  List<AyueCalendarEvent> get _displayEvents =>
+      _eventSections.expand((section) => section.events).toList();
+
+  void _scheduleDayRollover() {
+    _dayTimer?.cancel();
+    final now = DateTime.now();
+    final nextDay = DateTime(now.year, now.month, now.day + 1);
+    _dayTimer = Timer(
+      nextDay.difference(now) + const Duration(milliseconds: 50),
+      _updateCalendarDay,
+    );
+  }
+
+  void _updateCalendarDay() {
+    if (!mounted) return;
+    final today = DateUtils.dateOnly(DateTime.now());
+    if (today != _calendarDay) {
+      setState(() => _calendarDay = today);
+      unawaited(_load(forceRefresh: true));
+    }
+    _scheduleDayRollover();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _updateCalendarDay();
+    } else {
+      _dayTimer?.cancel();
+    }
   }
 
   @override
@@ -76,6 +102,8 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _scheduleDayRollover();
     AppVoiceScopeRegistry.instance.register(this);
     _wasReadOnly = AppSession.instance.readOnly;
     AppSession.instance.addListener(_sessionChanged);
@@ -103,6 +131,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     final readOnly = AppSession.instance.readOnly;
     if (readOnly) {
       _synced = false;
+      _showingCachedData = _hasSnapshot;
     }
     if (AppSession.instance.userId != widget.userId) {
       _googleEvents = const [];
@@ -207,6 +236,8 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _dayTimer?.cancel();
     AppVoiceScopeRegistry.instance.unregister(this);
     AppSession.instance.removeListener(_sessionChanged);
     AppSession.instance.calendarRevision.removeListener(_calendarChanged);
@@ -226,22 +257,13 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
 
   Future<void> _restoreAndLoad() async {
     try {
-      final snapshot = await _calendarRepository.load(
-        widget.userId,
-        forceRefresh:
-            CalendarCreationNotice.instance.forOwner(widget.userId) != null,
-      );
+      final snapshot = await _calendarRepository.readCached(widget.userId);
       if (!mounted) return;
-      _applySnapshot(snapshot);
-    } catch (error) {
-      if (!mounted) return;
-      if (AppSession.instance.readOnly) {
-        setState(() => _loading = false);
-      } else {
-        _showError(error.toString());
-        setState(() => _loading = false);
-      }
+      if (snapshot != null) _applySnapshot(snapshot, cached: true);
+    } catch (_) {
+      // Let the load path report a recoverable error if restoring failed.
     }
+    if (mounted) await _load(forceRefresh: true);
   }
 
   Future<void> _load({
@@ -252,17 +274,30 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
       _refreshAgain = _refreshAgain || forceRefresh || forceGoogle;
       return;
     }
-    _refreshing = true;
+    setState(() {
+      _refreshing = true;
+      _loadError = null;
+      if (!_hasSnapshot) _loading = true;
+    });
     try {
       final snapshot = await _calendarRepository.load(
         widget.userId,
         forceRefresh: forceRefresh || forceGoogle,
         forceGoogle: forceGoogle,
       );
-      if (mounted) _applySnapshot(snapshot);
-    } catch (error) {
-      if (mounted && !AppSession.instance.readOnly) {
-        _showError(error.toString());
+      if (mounted) {
+        _applySnapshot(snapshot, cached: AppSession.instance.readOnly);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _loadError = AppSession.instance.readOnly
+              ? '目前離線，尚無已儲存的行程。連線後請重新載入。'
+              : _hasSnapshot
+              ? '行程更新失敗，先顯示上次儲存的內容。'
+              : '目前無法讀取行程，請檢查連線後重試。';
+          _showingCachedData = _hasSnapshot;
+        });
       }
     } finally {
       _refreshing = false;
@@ -276,10 +311,13 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     }
   }
 
-  void _applySnapshot(CalendarSnapshot snapshot) {
+  void _applySnapshot(CalendarSnapshot snapshot, {bool cached = false}) {
     if (!mounted) return;
     setState(() {
-      _synced = true;
+      _synced = !cached && !AppSession.instance.readOnly;
+      _hasSnapshot = true;
+      _showingCachedData = cached;
+      _loadError = null;
       _events = List<AyueCalendarEvent>.of(snapshot.events);
       final created = _createdNotice?.event;
       if (created != null &&
@@ -332,7 +370,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
           ),
         ),
         content: Text(
-          '「${event.title}」取消後，會以目前 revision 送交後端確認。',
+          '確定取消「${event.title}」嗎？完成後會更新你的行事曆。',
           style: const TextStyle(fontSize: AppFontSize.medium),
         ),
         actions: [
@@ -448,6 +486,39 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
     ).showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Widget _buildLoadNotice() {
+    final message =
+        _loadError ??
+        (AppSession.instance.readOnly
+            ? '目前離線，顯示上次儲存的行程；連線後可繼續編輯。'
+            : '先顯示上次儲存的行程，正在更新…');
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: GlassCard(
+        padding: const EdgeInsets.all(14),
+        radius: 14,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                message,
+                style: TextStyle(color: DreamyColors.textPrimaryColor(context)),
+              ),
+            ),
+            if (_loadError != null || AppSession.instance.readOnly)
+              TextButton.icon(
+                onPressed: _refreshing ? null : () => _load(forceRefresh: true),
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('重新載入'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Map<String, dynamic> _voiceScreenContent(List<AyueCalendarEvent> events) {
     String dateOf(DateTime? value) =>
         value == null ? '' : value.toLocal().toIso8601String().split('T').first;
@@ -477,7 +548,8 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
 
   @override
   Widget build(BuildContext context) {
-    final displayEvents = _displayEvents;
+    final sections = _eventSections;
+    final displayEvents = sections.expand((section) => section.events).toList();
     final googleStatus = switch (_googleCalendar.status.state) {
       GoogleCalendarConnectionState.connected => '已連接',
       GoogleCalendarConnectionState.reauthRequired => '需重新連接',
@@ -496,7 +568,7 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
         'ui.target.select',
       ],
       targets: [
-        for (final event in _events.where(
+        for (final event in displayEvents.where(
           (event) => event.sourceType != 'google',
         ))
           AppVoiceTarget(
@@ -537,7 +609,10 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
           title: const Text('阿月行事曆'),
           actions: [
             IconButton(
-              onPressed: _loading ? null : () => _load(forceGoogle: true),
+              tooltip: '重新載入行程',
+              onPressed: _loading || _refreshing
+                  ? null
+                  : () => _load(forceGoogle: true),
               icon: const Icon(Icons.refresh),
             ),
           ],
@@ -587,12 +662,20 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
                 ),
               ),
             ),
+            if (_loadError != null || _showingCachedData) _buildLoadNotice(),
+            if (_refreshing && _hasSnapshot)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 12),
+                child: LinearProgressIndicator(),
+              ),
             if (_loading)
               const Padding(
                 padding: EdgeInsets.all(32),
                 child: Center(child: CircularProgressIndicator()),
               )
-            else if (displayEvents.isEmpty)
+            else if (displayEvents.isEmpty &&
+                _loadError == null &&
+                !_showingCachedData)
               GlassCard(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
@@ -621,84 +704,129 @@ class _AyueCalendarPageState extends State<AyueCalendarPage>
                 ),
               )
             else
-              ...displayEvents.map((event) {
-                final isGoogle = event.sourceType == 'google';
-                final card = _CalendarEventCard(
-                  event: event,
-                  showEdit:
-                      !isGoogle &&
-                      event.sourceType == 'personal' &&
-                      !event.allDay &&
-                      event.status != 'cancelled',
-                  onEdit:
-                      !isGoogle &&
-                          _canEdit &&
-                          event.sourceType == 'personal' &&
-                          !event.allDay &&
-                          event.status != 'cancelled'
-                      ? () => _editPersonalEvent(event)
-                      : null,
-                  showReschedule:
-                      !isGoogle &&
-                      event.sourceType == 'date' &&
-                      event.status == 'confirmed',
-                  onReschedule:
-                      !isGoogle &&
-                          _canEdit &&
-                          event.sourceType == 'date' &&
-                          event.status == 'confirmed'
-                      ? () => _rescheduleEvent(event)
-                      : null,
-                  showWithdraw:
-                      !isGoogle &&
-                      event.sourceType == 'date' &&
-                      event.status == 'pending_reconfirmation',
-                  onWithdraw:
-                      !isGoogle &&
-                          _canEdit &&
-                          event.sourceType == 'date' &&
-                          event.status == 'pending_reconfirmation'
-                      ? () => _withdrawReschedule(event)
-                      : null,
-                  showCancel: !isGoogle && event.status != 'cancelled',
-                  onCancel: isGoogle || !_canEdit || event.status == 'cancelled'
-                      ? null
-                      : () => _cancelEvent(event),
-                );
-                return AnimatedContainer(
-                  key: _eventKeys.putIfAbsent(event.eventId, () => GlobalKey()),
-                  duration: const Duration(milliseconds: 550),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(16),
-                    boxShadow: _highlightedEventId == event.eventId
-                        ? [
-                            BoxShadow(
-                              color: const Color(
-                                0xFFE7AE56,
-                              ).withValues(alpha: .55),
-                              blurRadius: 18,
-                              spreadRadius: 3,
+              for (final section in sections) ...[
+                _buildSectionHeading(section),
+                if (section.events.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(2, 0, 2, 20),
+                    child: Text(
+                      '今天沒有安排。',
+                      style: TextStyle(
+                        color: DreamyColors.textSubColor(context),
+                      ),
+                    ),
+                  ),
+                ...section.events.map((event) {
+                  final isGoogle = event.sourceType == 'google';
+                  final card = _CalendarEventCard(
+                    event: event,
+                    showEdit:
+                        !isGoogle &&
+                        event.sourceType == 'personal' &&
+                        !event.allDay &&
+                        event.status != 'cancelled',
+                    onEdit:
+                        !isGoogle &&
+                            _canEdit &&
+                            event.sourceType == 'personal' &&
+                            !event.allDay &&
+                            event.status != 'cancelled'
+                        ? () => _editPersonalEvent(event)
+                        : null,
+                    showReschedule:
+                        !isGoogle &&
+                        event.sourceType == 'date' &&
+                        event.status == 'confirmed',
+                    onReschedule:
+                        !isGoogle &&
+                            _canEdit &&
+                            event.sourceType == 'date' &&
+                            event.status == 'confirmed'
+                        ? () => _rescheduleEvent(event)
+                        : null,
+                    showWithdraw:
+                        !isGoogle &&
+                        event.sourceType == 'date' &&
+                        event.status == 'pending_reconfirmation',
+                    onWithdraw:
+                        !isGoogle &&
+                            _canEdit &&
+                            event.sourceType == 'date' &&
+                            event.status == 'pending_reconfirmation'
+                        ? () => _withdrawReschedule(event)
+                        : null,
+                    showCancel: !isGoogle && event.status != 'cancelled',
+                    onCancel:
+                        isGoogle || !_canEdit || event.status == 'cancelled'
+                        ? null
+                        : () => _cancelEvent(event),
+                  );
+                  return AnimatedContainer(
+                    key: _eventKeys.putIfAbsent(
+                      event.eventId,
+                      () => GlobalKey(),
+                    ),
+                    duration: const Duration(milliseconds: 550),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(16),
+                      boxShadow: _highlightedEventId == event.eventId
+                          ? [
+                              BoxShadow(
+                                color: const Color(
+                                  0xFFE7AE56,
+                                ).withValues(alpha: .55),
+                                blurRadius: 18,
+                                spreadRadius: 3,
+                              ),
+                            ]
+                          : const [],
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: isGoogle
+                          ? card
+                          : AppVoiceTargetMarker(
+                              targetKey: event.eventId,
+                              child: card,
                             ),
-                          ]
-                        : const [],
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: isGoogle
-                        ? card
-                        : AppVoiceTargetMarker(
-                            targetKey: event.eventId,
-                            child: card,
-                          ),
-                  ),
-                );
-              }),
+                    ),
+                  );
+                }),
+              ],
             const SizedBox(height: 80),
           ],
         ),
       ),
     );
   }
+
+  Widget _buildSectionHeading(CalendarEventSection section) => Padding(
+    padding: const EdgeInsets.fromLTRB(2, 12, 2, 10),
+    child: Semantics(
+      header: true,
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              section.id == 'today'
+                  ? '今天 · ${_calendarDay.month}/${_calendarDay.day}'
+                  : section.title,
+              key: ValueKey('calendar-section-${section.id}'),
+              style: TextStyle(
+                fontSize: AppFontSize.large,
+                fontWeight: FontWeight.w700,
+                color: DreamyColors.textPrimaryColor(context),
+              ),
+            ),
+          ),
+          Text(
+            '${section.events.length} 項',
+            style: TextStyle(color: DreamyColors.textSubColor(context)),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 class _CalendarEventCard extends StatelessWidget {
@@ -977,6 +1105,8 @@ class _CalendarEditorDialog extends StatefulWidget {
 }
 
 class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
+  final _titleFocus = FocusNode();
+  String? _titleError;
   static final List<TimeOfDay> _timeOptions = List<TimeOfDay>.unmodifiable(
     List<TimeOfDay>.generate(
       48,
@@ -1001,6 +1131,7 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
     final start = event?.startAt?.toLocal();
     final end = event?.endAt?.toLocal();
     _title = TextEditingController(text: event?.title ?? '');
+    _title.addListener(_clearTitleError);
     _location = TextEditingController(text: event?.location ?? '');
     _notes = TextEditingController(text: event?.notes ?? '');
     _date = start ?? DateTime.now().add(const Duration(days: 1));
@@ -1039,9 +1170,23 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
             if (!_isReschedule) ...[
               SystemInputField(
                 controller: _title,
+                focusNode: _titleFocus,
                 label: '標題',
                 hint: '例如：吃飯、看電影或散步',
               ),
+              if (_titleError != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      _titleError!,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ),
+                ),
               const SizedBox(height: 10),
             ],
             Material(
@@ -1134,7 +1279,11 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
         ),
         FilledButton(
           onPressed: () {
-            if (_title.text.trim().isEmpty) return;
+            if (_title.text.trim().isEmpty) {
+              setState(() => _titleError = '請填寫行程標題');
+              _titleFocus.requestFocus();
+              return;
+            }
             Navigator.pop(
               context,
               _CalendarDraft(
@@ -1195,6 +1344,12 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
     );
   }
 
+  void _clearTitleError() {
+    if (_titleError != null && _title.text.trim().isNotEmpty) {
+      setState(() => _titleError = null);
+    }
+  }
+
   List<TimeOfDay> _availableTimes(
     TimeOfDay current, {
     int minimum = 0,
@@ -1216,6 +1371,7 @@ class _CalendarEditorDialogState extends State<_CalendarEditorDialog> {
   @override
   void dispose() {
     _title.dispose();
+    _titleFocus.dispose();
     _location.dispose();
     _notes.dispose();
     super.dispose();

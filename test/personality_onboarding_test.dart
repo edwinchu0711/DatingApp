@@ -440,12 +440,57 @@ void main() {
   );
 
   testWidgets(
+    'onboarding pauses with saved history and resumes without bypassing the gate',
+    (tester) async {
+      const owner = 'pause-onboarding';
+      var calls = 0;
+      final api = profileApi((_) async {
+        calls++;
+        return reply({'reply': customQuestion, 'is_complete': false});
+      });
+      OnboardingAccessController.instance.requireFor(owner);
+      await mountProfile(tester, ProfileAuth(owner), api);
+      await finishTyping(tester);
+      await tester.enterText(find.byType(TextField), '還沒送出的草稿');
+      await tester.tap(find.byKey(const Key('pause_onboarding')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('初次對話已暫停'), findsOneWidget);
+      expect(
+        OnboardingAccessController.instance.state,
+        OnboardingAccessState.required,
+      );
+      final saved = await MessageCache().load(
+        owner,
+        'personality-state:big_five',
+      );
+      expect(jsonEncode(saved), contains(customQuestion));
+      expect(jsonEncode(saved), isNot(contains('還沒送出的草稿')));
+      await tester.tap(find.byKey(const Key('resume_onboarding')));
+      await tester.pump();
+      expect(find.text(customQuestion), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '還沒送出的草稿',
+      );
+      expect(calls, 1);
+      expect(
+        OnboardingAccessController.instance.state,
+        OnboardingAccessState.required,
+      );
+      await closeProfile(tester);
+      OnboardingAccessController.instance.reset();
+    },
+  );
+
+  testWidgets(
     'registration asks about usual interests with concrete examples',
     (tester) async {
       await tester.pumpWidget(const MaterialApp(home: RegisterPage()));
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 30)),
       );
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('interest_field')), findsOneWidget);
       expect(find.text('平常的興趣與休閒活動'), findsOneWidget);
       expect(find.text('例如：平常喜歡看電影、爬山或做甜點'), findsOneWidget);

@@ -1,6 +1,10 @@
 import 'app_session.dart';
+import 'match_hub_cards.dart';
 import 'appwrite_jwt_provider.dart';
 import 'device_location_service.dart';
+import 'memory_cache_events.dart';
+import 'ai_room_repository.dart';
+import 'cache/app_cache.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -698,6 +702,12 @@ class AyueMatchProposalProjection {
     required bool isReceiver,
     required String fallbackText,
   }) {
+    final safe = publicHubCard({
+      ...metadata,
+      'voice_fallback_text': fallbackText,
+    });
+    fallbackText = '${safe.remove('voice_fallback_text') ?? ''}';
+    metadata = safe;
     final proposal = proposalFrom(metadata);
     String proposalText(String key) => proposal?[key]?.toString().trim() ?? '';
 
@@ -719,7 +729,7 @@ class AyueMatchProposalProjection {
   }
 
   static String nicknameOf(Map<String, dynamic> metadata) {
-    if ((metadata['canonical_status'] ?? metadata['status']) == 'unavailable') {
+    if (statusOf(metadata) != 'accepted') {
       return '';
     }
     final raw = metadata.containsKey('counterparty_nickname')
@@ -1182,6 +1192,7 @@ class AyueV3ApiService {
     String? facetId,
     bool delete = false,
   }) async {
+    final scope = MemoryCacheScope.capture(userId);
     final request =
         http.Request(
             'POST',
@@ -1206,18 +1217,36 @@ class AyueV3ApiService {
     if (raw is! Map) {
       throw const AyueV3ApiException('Server 沒有回傳更新後的關係記憶。');
     }
-    return AyueRelationshipMemory.fromJson(Map<String, dynamic>.from(raw));
+    final value = Map<String, dynamic>.from(raw);
+    final memory = AyueRelationshipMemory.fromJson(value);
+    MemoryCacheEvents.publish(
+      MemoryCacheChange(
+        scope: scope,
+        kind: MemoryCacheKind.relationship,
+        id: memoryId,
+        value:
+            (delete && (facetId == null || facetId.isEmpty)) ||
+                memory.statement.trim().isEmpty
+            ? null
+            : value,
+      ),
+    );
+    return memory;
   }
 
   Future<void> disableProfileMemory({
     required String userId,
     required String key,
-  }) {
-    return _post('/api/profile/memories/action', <String, dynamic>{
+  }) async {
+    final scope = MemoryCacheScope.capture(userId);
+    await _post('/api/profile/memories/action', <String, dynamic>{
       'user_id': userId,
       'key': key,
       'action': 'disable',
-    }).then((_) {});
+    });
+    MemoryCacheEvents.publish(
+      MemoryCacheChange(scope: scope, kind: MemoryCacheKind.profile, id: key),
+    );
   }
 
   Future<AyueProfileMemory> addProfileMemory({
@@ -1226,6 +1255,7 @@ class AyueV3ApiService {
     required String stance,
     required String requestId,
   }) async {
+    final scope = MemoryCacheScope.capture(userId);
     final json = await _post('/api/profile/memories/add', <String, dynamic>{
       'user_id': userId,
       'label': label,
@@ -1240,6 +1270,14 @@ class AyueV3ApiService {
     if (memory.key.isEmpty || memory.label.isEmpty) {
       throw const AyueV3ApiException('新增的阿月記憶格式不完整。');
     }
+    MemoryCacheEvents.publish(
+      MemoryCacheChange(
+        scope: scope,
+        kind: MemoryCacheKind.profile,
+        id: memory.key,
+        value: Map<String, dynamic>.from(raw),
+      ),
+    );
     return memory;
   }
 
@@ -1751,10 +1789,28 @@ class AyueV3ApiService {
     String userId, {
     String roomKind = 'conversation',
   }) async {
-    return _post('/api/ai_rooms', <String, dynamic>{
+    final owner = AppSession.instance.userId;
+    final epoch = AppSession.instance.epoch;
+    final generation = AppCache.instance.generation(userId);
+    final response = await _post('/api/ai_rooms', <String, dynamic>{
       'user_id': userId,
       'room_kind': roomKind,
     });
+    if (owner == userId &&
+        AppSession.instance.userId == owner &&
+        AppSession.instance.epoch == epoch &&
+        AppCache.instance.isCurrent(userId, generation)) {
+      final room = response['room'];
+      if (room is Map) {
+        await AiRoomRepository.instance.recordCreated(
+          userId,
+          Map<String, dynamic>.from(room),
+        );
+      } else {
+        await AiRoomRepository.instance.invalidate(userId);
+      }
+    }
+    return response;
   }
 
   Future<Map<String, dynamic>> renameAiRoom({
@@ -1762,16 +1818,29 @@ class AyueV3ApiService {
     required String userId,
     required String title,
   }) async {
-    return _patch(
+    final owner = AppSession.instance.userId;
+    final epoch = AppSession.instance.epoch;
+    final generation = AppCache.instance.generation(userId);
+    final response = await _patch(
       '/api/ai_rooms/${Uri.encodeComponent(roomId)}',
       <String, dynamic>{'user_id': userId, 'title': title},
     );
+    if (owner == userId &&
+        AppSession.instance.userId == owner &&
+        AppSession.instance.epoch == epoch &&
+        AppCache.instance.isCurrent(userId, generation)) {
+      await AiRoomRepository.instance.recordRenamed(userId, roomId, title);
+    }
+    return response;
   }
 
   Future<void> deleteAiRoom({
     required String roomId,
     required String userId,
   }) async {
+    final owner = AppSession.instance.userId;
+    final epoch = AppSession.instance.epoch;
+    final generation = AppCache.instance.generation(userId);
     final uri = Uri.parse(
       '$baseUrl/api/ai_rooms/${Uri.encodeComponent(roomId)}',
     ).replace(queryParameters: <String, String>{'user_id': userId});
@@ -1779,6 +1848,12 @@ class AyueV3ApiService {
         .delete(uri)
         .timeout(const Duration(seconds: 45));
     _decodeResponse(response);
+    if (owner == userId &&
+        AppSession.instance.userId == owner &&
+        AppSession.instance.epoch == epoch &&
+        AppCache.instance.isCurrent(userId, generation)) {
+      await AiRoomRepository.instance.recordDeleted(userId, roomId);
+    }
   }
 
   Map<String, dynamic> _decodeResponse(http.Response response) {

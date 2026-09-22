@@ -10,9 +10,11 @@ import 'package:dating_app/services/app_voice/app_voice_navigation_observer.dart
 import 'package:dating_app/services/app_voice/app_voice_preferences.dart';
 import 'package:dating_app/services/app_voice/app_voice_scope.dart';
 import 'package:dating_app/services/app_session.dart';
+import 'package:dating_app/services/cache/app_cache.dart';
 import 'package:dating_app/services/auth_service.dart';
 import 'package:dating_app/services/ayue_v3_api_service.dart';
 import 'package:dating_app/services/chat_service.dart';
+import 'package:dating_app/services/voice_operational_status.dart';
 import 'package:dating_app/services/matchmaking_api_service.dart';
 import 'package:dating_app/services/push_notification_service.dart';
 import 'package:dating_app/services/google_calendar_api_service.dart';
@@ -30,6 +32,25 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fake_google_calendar_gateway.dart';
+import 'support/memory_cache_store.dart';
+
+class _ClearVoiceStatus extends VoiceStatusApi {
+  @override
+  Future<Map<String, dynamic>> chat(
+    String contactId, {
+    String attemptId = '',
+  }) async => {
+    'success': true,
+    'data': {
+      'cooldown': {
+        'state': 'clear',
+        'remaining_seconds': 0,
+        'server_time': DateTime.now().toUtc().toIso8601String(),
+        'until': null,
+      },
+    },
+  };
+}
 
 class _ExecutorAuth implements AuthService {
   final models.User owner = models.User.fromMap(<String, dynamic>{
@@ -204,12 +225,18 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
+    // Successful room mutations now publish into the shared room cache.
+    // Keep this widget suite off real disk I/O and give each fixture its own
+    // login generation, including tests that intentionally use offline mode.
+    AppCache.instanceForTesting = AppCache(store: MemoryCacheStore());
+    AppSession.instance.epoch++;
     GoogleCalendarConnectionController.instanceForTesting =
         GoogleCalendarConnectionController(
           gateway: FakeGoogleCalendarGateway(),
         );
   });
   tearDown(() {
+    AppCache.instanceForTesting = null;
     GoogleCalendarConnectionController.instanceForTesting = null;
   });
 
@@ -248,6 +275,9 @@ void main() {
   testWidgets(
     'matching Ayue voice route can open again after returning to main',
     (tester) async {
+      // Create the write queue inside this widget's fake-async zone so frame
+      // pumping can finish the API hook's awaited cache publication.
+      AppCache.instanceForTesting = AppCache(store: MemoryCacheStore());
       final previousUser = AppSession.instance.user;
       final previousMode = AppSession.instance.mode;
       AppSession.instance.user = _ExecutorAuth().owner.toMap();
@@ -838,7 +868,7 @@ void main() {
       expect(result.message, contains('64%'));
       expect(result.message, contains('正在比較合適程度'));
       expect(result.message, contains('1 則等你確認'));
-      expect(result.message, contains('小美'));
+      expect(result.message, isNot(contains('小美')));
       expect(statusReads, 1);
     },
   );
@@ -946,6 +976,7 @@ void main() {
       );
       Map<String, dynamic>? sentBody;
       final chat = ChatService(
+        statusApi: _ClearVoiceStatus(),
         client: MockClient((request) async {
           expect(request.url.path, '/api/direct_chat');
           sentBody = jsonDecode(request.body) as Map<String, dynamic>;
@@ -1171,6 +1202,7 @@ void main() {
       ),
     );
     final chat = ChatService(
+      statusApi: _ClearVoiceStatus(),
       client: MockClient(
         (request) async => http.Response(
           jsonEncode(<String, dynamic>{
@@ -1427,7 +1459,10 @@ void main() {
       );
 
       expect(read.success, isTrue, reason: read.message);
-      expect(read.message, contains('小美'));
+      expect(read.message, isNot(contains('小美')));
+      expect(read.message, isNot(contains('小明')));
+      expect(read.message, isNot(contains('小華')));
+      expect(read.message, contains('小安'));
       expect(read.message, contains('喜歡打籃球'));
       expect(read.message, contains('目前待你回覆 1 則'));
       expect(read.message, contains('歷史已拒絕 1 則'));

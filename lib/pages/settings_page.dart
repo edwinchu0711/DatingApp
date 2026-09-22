@@ -1,4 +1,5 @@
 import 'agent_quota_page.dart';
+import 'about_app_page.dart';
 import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 
@@ -20,6 +21,7 @@ import '../services/matchmaking_api_service.dart';
 import '../services/match_test_service.dart';
 import '../services/post_service.dart';
 import '../services/profile_post_list.dart';
+import '../services/profile_form_validation.dart';
 import '../widgets/post_refresh_notice.dart';
 import '../services/notification_api_service.dart';
 import '../services/push_notification_service.dart';
@@ -767,7 +769,7 @@ class _SettingsPageState extends State<SettingsPage>
           'kind': 'settings',
           'content_permission': 'settings',
           'title': '設定',
-          'item_count': 5,
+          'item_count': 6,
           'items': <Map<String, dynamic>>[
             <String, dynamic>{
               'title': '定位',
@@ -779,7 +781,8 @@ class _SettingsPageState extends State<SettingsPage>
               'status': _proactiveCareEnabled ? '已開啟' : '已關閉',
             },
             const <String, dynamic>{'title': '阿月語音助理'},
-            const <String, dynamic>{'title': '安全與隱私'},
+            const <String, dynamic>{'title': '封鎖名單'},
+            const <String, dynamic>{'title': '關於 App'},
           ],
         },
         child: page,
@@ -970,7 +973,7 @@ class _SettingsPageState extends State<SettingsPage>
           Positioned(
             left: kDriftContainerPaddingMobile,
             bottom: 12,
-            right: 110,
+            right: kDriftContainerPaddingMobile,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1000,45 +1003,6 @@ class _SettingsPageState extends State<SettingsPage>
                       ),
                     ),
                   ],
-                ),
-              ],
-            ),
-          ),
-          // Floating edit / camera actions.
-          Positioned(
-            right: kDriftContainerPaddingMobile,
-            bottom: 12,
-            child: Row(
-              children: [
-                DriftGlassCircleButton(
-                  onTap: () => Navigator.push(
-                    context,
-                    AppPageRoute(
-                      builder: (context) => ProfileEditPage(
-                        userData: _userData,
-                        userId: _userId,
-                        onProfileUpdated: _loadUserData,
-                      ),
-                    ),
-                  ),
-                  icon: Icons.edit_rounded,
-                  size: 38,
-                ),
-                const SizedBox(width: 8),
-                DriftGlassCircleButton(
-                  onTap: () => Navigator.push(
-                    context,
-                    AppPageRoute(
-                      builder: (context) => ProfileEditPage(
-                        userData: _userData,
-                        userId: _userId,
-                        onProfileUpdated: _loadUserData,
-                      ),
-                    ),
-                  ),
-                  icon: Icons.camera_alt_rounded,
-                  size: 44,
-                  filled: true,
                 ),
               ],
             ),
@@ -1437,8 +1401,10 @@ class _SettingsPageState extends State<SettingsPage>
             icon: Icons.auto_awesome_outlined,
             title: 'Agent額度',
             subtitle: '用量、剩餘額度與代碼',
-            onTap: () => Navigator.push<void>(context,
-              AppPageRoute<void>(builder: (_) => const AgentQuotaPage())),
+            onTap: () => Navigator.push<void>(
+              context,
+              AppPageRoute<void>(builder: (_) => const AgentQuotaPage()),
+            ),
           ),
           if (appVoicePlatformSupported())
             _settingTile(
@@ -1519,9 +1485,9 @@ class _SettingsPageState extends State<SettingsPage>
               ),
             ),
           _settingTile(
-            icon: Icons.warning_amber_outlined,
-            title: '安全與隱私',
-            subtitle: '管理帳號與互動安全',
+            icon: Icons.block_outlined,
+            title: '封鎖名單',
+            subtitle: '查看並解除封鎖的使用者',
             trailing: Icon(
               Icons.chevron_right,
               color: DreamyColors.textSubColor(context),
@@ -1548,8 +1514,15 @@ class _SettingsPageState extends State<SettingsPage>
           _settingTile(
             icon: Icons.info_outline,
             title: '關於 App',
-            subtitle: '阿月深夜配對',
-            onTap: () {},
+            subtitle: '認識阿月能陪你做什麼',
+            trailing: Icon(
+              Icons.chevron_right,
+              color: DreamyColors.textSubColor(context),
+            ),
+            onTap: () => Navigator.push<void>(
+              context,
+              AppPageRoute<void>(builder: (_) => const AboutAppPage()),
+            ),
           ),
         ],
       ),
@@ -1698,6 +1671,14 @@ class ProfileEditPage extends StatefulWidget {
 
 class _ProfileEditPageState extends State<ProfileEditPage>
     implements AppVoicePageScope {
+  final _formKey = GlobalKey<FormState>();
+  final _nameFocus = FocusNode();
+  final _phoneFocus = FocusNode();
+  final _ageFocus = FocusNode();
+  bool _allowLeave = false;
+  bool _confirmingLeave = false;
+  String _initialCity = '';
+  String _initialDistrict = '';
   final AuthService _authService = AuthService();
   final AyueV3ApiService _ayueV3Service = AyueV3ApiService();
   final DeviceLocationService _deviceLocationService =
@@ -1724,6 +1705,44 @@ class _ProfileEditPageState extends State<ProfileEditPage>
   final GlobalKey _phoneVoiceKey = GlobalKey();
   final GlobalKey _ageVoiceKey = GlobalKey();
   final GlobalKey _userinfoVoiceKey = GlobalKey();
+
+  bool get _hasUnsavedChanges =>
+      _nameController.text != (widget.userData?['name'] ?? '') ||
+      _phoneController.text != (widget.userData?['phone'] ?? '') ||
+      _ageController.text != (widget.userData?['age']?.toString() ?? '') ||
+      _userinfoController.text != (widget.userData?['userinfo'] ?? '') ||
+      _selectedRegion != widget.userData?['region'] ||
+      _locationCityController.text != _initialCity ||
+      _locationDistrictController.text != _initialDistrict ||
+      _newProfileImage != null ||
+      _newProfileImageBytes != null;
+
+  Future<void> _confirmLeave() async {
+    if (_confirmingLeave || _isLoading) return;
+    _confirmingLeave = true;
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('要放棄尚未儲存的修改嗎？'),
+        content: const Text('你修改的個人資料還沒有儲存。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('放棄修改'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('繼續編輯'),
+          ),
+        ],
+      ),
+    );
+    _confirmingLeave = false;
+    if (!mounted || discard != true) return;
+    setState(() => _allowLeave = true);
+    await WidgetsBinding.instance.endOfFrame;
+    if (mounted) Navigator.pop(context);
+  }
 
   @override
   AppVoicePageContext get voiceContext =>
@@ -1772,7 +1791,7 @@ class _ProfileEditPageState extends State<ProfileEditPage>
   void _noteProfileManualEdit() {
     if (_applyingVoicePatch) return;
     _voiceRevision++;
-    if (_voiceFields.isNotEmpty && mounted) {
+    if (mounted) {
       setState(_voiceFields.clear);
     }
     AppVoiceScopeRegistry.instance.changed(this);
@@ -1921,6 +1940,8 @@ class _ProfileEditPageState extends State<ProfileEditPage>
       final location = await _ayueV3Service.getProfileLocation(userId);
       if (!mounted) return;
       _applyingVoicePatch = true;
+      _initialCity = location.city;
+      _initialDistrict = location.district;
       _locationCityController.text = location.city;
       _locationDistrictController.text = location.district;
       _applyingVoicePatch = false;
@@ -1960,7 +1981,34 @@ class _ProfileEditPageState extends State<ProfileEditPage>
   }
 
   Future<bool> _saveProfile() async {
-    if (widget.userId == null) return false;
+    if (_isLoading || widget.userId == null) return false;
+    if (!(_formKey.currentState?.validate() ?? false)) {
+      final fields = [
+        (
+          _nameController,
+          _nameFocus,
+          ProfileFormValidation.name,
+          _nameVoiceKey,
+        ),
+        (
+          _phoneController,
+          _phoneFocus,
+          ProfileFormValidation.phone,
+          _phoneVoiceKey,
+        ),
+        (_ageController, _ageFocus, ProfileFormValidation.age, _ageVoiceKey),
+      ];
+      for (final (controller, focus, validator, key) in fields) {
+        if (validator(controller.text) == null) continue;
+        focus.requestFocus();
+        final target = key.currentContext;
+        if (target != null) {
+          await Scrollable.ensureVisible(target, alignment: .2);
+        }
+        break;
+      }
+      return false;
+    }
     if (mounted) setState(() => _isLoading = true);
 
     try {
@@ -1990,7 +2038,7 @@ class _ProfileEditPageState extends State<ProfileEditPage>
       final profileData = <String, dynamic>{
         'name': _nameController.text.trim(),
         'phone': _phoneController.text.trim(),
-        'age': int.tryParse(_ageController.text) ?? widget.userData?['age'],
+        'age': int.parse(_ageController.text.trim()),
         'region': _selectedRegion ?? widget.userData?['region'],
         'photo_id': photoId,
         'userinfo': _userinfoController.text.trim(),
@@ -2006,10 +2054,12 @@ class _ProfileEditPageState extends State<ProfileEditPage>
 
       if (mounted) {
         widget.onProfileUpdated();
+        final messenger = ScaffoldMessenger.of(context);
+        setState(() => _allowLeave = true);
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return true;
         Navigator.pop(context);
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('個人資料已更新。')));
+        messenger.showSnackBar(const SnackBar(content: Text('個人資料已更新。')));
       }
       return true;
     } catch (e) {
@@ -2026,158 +2076,181 @@ class _ProfileEditPageState extends State<ProfileEditPage>
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      extendBodyBehindAppBar: true,
-      appBar: AppBar(title: const Text('編輯個人資料')),
-      body: DreamyBackground(
-        child: SafeArea(
-          child: Stack(
-            children: [
-              ListView(
-                physics: const ClampingScrollPhysics(),
-                padding: const EdgeInsets.fromLTRB(16, 48, 16, 104),
-                children: [
-                  Center(
-                    child: Stack(
+    return PopScope(
+      canPop: _allowLeave || (!_isLoading && !_hasUnsavedChanges),
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) unawaited(_confirmLeave());
+      },
+      child: Scaffold(
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+        extendBodyBehindAppBar: true,
+        appBar: AppBar(title: const Text('編輯個人資料')),
+        body: DreamyBackground(
+          child: SafeArea(
+            child: Stack(
+              children: [
+                AbsorbPointer(
+                  absorbing: _isLoading,
+                  child: Form(
+                    key: _formKey,
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
+                    child: ListView(
+                      physics: const ClampingScrollPhysics(),
+                      padding: const EdgeInsets.fromLTRB(16, 48, 16, 104),
                       children: [
-                        PressableScale(
-                          onTap: _pickImage,
-                          child: _buildEditableAvatar(),
+                        Center(
+                          child: Stack(
+                            children: [
+                              PressableScale(
+                                onTap: _pickImage,
+                                child: _buildEditableAvatar(),
+                              ),
+                              Positioned(
+                                bottom: 0,
+                                right: 0,
+                                child: GlowButton(
+                                  onPressed: _pickImage,
+                                  height: 44,
+                                  radius: 22,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                  ),
+                                  child: const Icon(Icons.camera_alt, size: 20),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                        Positioned(
-                          bottom: 0,
-                          right: 0,
-                          child: GlowButton(
-                            onPressed: _pickImage,
-                            height: 44,
-                            radius: 22,
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            child: const Icon(Icons.camera_alt, size: 20),
+                        const SizedBox(height: 20),
+                        GlassCard(
+                          radius: 28,
+                          child: Column(
+                            children: [
+                              AppVoiceInteractionAnchor(
+                                anchorIds: const <String>['voice.profile.name'],
+                                textController: _nameController,
+                                child: AnimatedInputField(
+                                  key: _nameVoiceKey,
+                                  controller: _nameController,
+                                  focusNode: _nameFocus,
+                                  validator: ProfileFormValidation.name,
+                                  label: '暱稱',
+                                  prefixIcon: Icons.person_outline,
+                                  borderColor: _voiceFields.contains('name')
+                                      ? Theme.of(context).colorScheme.primary
+                                      : null,
+                                  fillColor: _voiceFields.contains('name')
+                                      ? Theme.of(context).colorScheme.primary
+                                            .withValues(alpha: 0.08)
+                                      : null,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              AppVoiceInteractionAnchor(
+                                anchorIds: const <String>[
+                                  'voice.profile.phone',
+                                ],
+                                textController: _phoneController,
+                                child: AnimatedInputField(
+                                  key: _phoneVoiceKey,
+                                  controller: _phoneController,
+                                  focusNode: _phoneFocus,
+                                  validator: ProfileFormValidation.phone,
+                                  label: '電話',
+                                  prefixIcon: Icons.phone_outlined,
+                                  keyboardType: TextInputType.phone,
+                                  borderColor: _voiceFields.contains('phone')
+                                      ? Theme.of(context).colorScheme.primary
+                                      : null,
+                                  fillColor: _voiceFields.contains('phone')
+                                      ? Theme.of(context).colorScheme.primary
+                                            .withValues(alpha: 0.08)
+                                      : null,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              AppVoiceInteractionAnchor(
+                                anchorIds: const <String>['voice.profile.age'],
+                                textController: _ageController,
+                                child: AnimatedInputField(
+                                  key: _ageVoiceKey,
+                                  controller: _ageController,
+                                  focusNode: _ageFocus,
+                                  validator: ProfileFormValidation.age,
+                                  label: '年齡',
+                                  prefixIcon: Icons.cake_outlined,
+                                  keyboardType: TextInputType.number,
+                                  borderColor: _voiceFields.contains('age')
+                                      ? Theme.of(context).colorScheme.primary
+                                      : null,
+                                  fillColor: _voiceFields.contains('age')
+                                      ? Theme.of(context).colorScheme.primary
+                                            .withValues(alpha: 0.08)
+                                      : null,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              AppVoiceInteractionAnchor(
+                                anchorIds: const <String>[
+                                  'voice.profile.region',
+                                ],
+                                child: _buildRegionDropdown(),
+                              ),
+                              const SizedBox(height: 16),
+                              _buildProfileLocationEditor(),
+                              const SizedBox(height: 16),
+                              AppVoiceInteractionAnchor(
+                                anchorIds: const <String>[
+                                  'voice.profile.userinfo',
+                                ],
+                                textController: _userinfoController,
+                                child: AnimatedInputField(
+                                  key: _userinfoVoiceKey,
+                                  controller: _userinfoController,
+                                  label: '自介',
+                                  hint: '寫一點只有懂你的人才會懂的事',
+                                  prefixIcon: Icons.description_outlined,
+                                  maxLines: 5,
+                                  maxLength: 500,
+                                  borderColor: _voiceFields.contains('userinfo')
+                                      ? Theme.of(context).colorScheme.primary
+                                      : null,
+                                  fillColor: _voiceFields.contains('userinfo')
+                                      ? Theme.of(context).colorScheme.primary
+                                            .withValues(alpha: 0.08)
+                                      : null,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],
                     ),
-                  ),
-                  const SizedBox(height: 20),
-                  GlassCard(
-                    radius: 28,
-                    child: Column(
-                      children: [
-                        AppVoiceInteractionAnchor(
-                          anchorIds: const <String>['voice.profile.name'],
-                          textController: _nameController,
-                          child: AnimatedInputField(
-                            key: _nameVoiceKey,
-                            controller: _nameController,
-                            label: '暱稱',
-                            prefixIcon: Icons.person_outline,
-                            borderColor: _voiceFields.contains('name')
-                                ? Theme.of(context).colorScheme.primary
-                                : null,
-                            fillColor: _voiceFields.contains('name')
-                                ? Theme.of(
-                                    context,
-                                  ).colorScheme.primary.withValues(alpha: 0.08)
-                                : null,
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        AppVoiceInteractionAnchor(
-                          anchorIds: const <String>['voice.profile.phone'],
-                          textController: _phoneController,
-                          child: AnimatedInputField(
-                            key: _phoneVoiceKey,
-                            controller: _phoneController,
-                            label: '電話',
-                            prefixIcon: Icons.phone_outlined,
-                            keyboardType: TextInputType.phone,
-                            borderColor: _voiceFields.contains('phone')
-                                ? Theme.of(context).colorScheme.primary
-                                : null,
-                            fillColor: _voiceFields.contains('phone')
-                                ? Theme.of(
-                                    context,
-                                  ).colorScheme.primary.withValues(alpha: 0.08)
-                                : null,
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        AppVoiceInteractionAnchor(
-                          anchorIds: const <String>['voice.profile.age'],
-                          textController: _ageController,
-                          child: AnimatedInputField(
-                            key: _ageVoiceKey,
-                            controller: _ageController,
-                            label: '年齡',
-                            prefixIcon: Icons.cake_outlined,
-                            keyboardType: TextInputType.number,
-                            borderColor: _voiceFields.contains('age')
-                                ? Theme.of(context).colorScheme.primary
-                                : null,
-                            fillColor: _voiceFields.contains('age')
-                                ? Theme.of(
-                                    context,
-                                  ).colorScheme.primary.withValues(alpha: 0.08)
-                                : null,
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        AppVoiceInteractionAnchor(
-                          anchorIds: const <String>['voice.profile.region'],
-                          child: _buildRegionDropdown(),
-                        ),
-                        const SizedBox(height: 16),
-                        _buildProfileLocationEditor(),
-                        const SizedBox(height: 16),
-                        AppVoiceInteractionAnchor(
-                          anchorIds: const <String>['voice.profile.userinfo'],
-                          textController: _userinfoController,
-                          child: AnimatedInputField(
-                            key: _userinfoVoiceKey,
-                            controller: _userinfoController,
-                            label: '自介',
-                            hint: '寫一點只有懂你的人才會懂的事',
-                            prefixIcon: Icons.description_outlined,
-                            maxLines: 5,
-                            maxLength: 500,
-                            borderColor: _voiceFields.contains('userinfo')
-                                ? Theme.of(context).colorScheme.primary
-                                : null,
-                            fillColor: _voiceFields.contains('userinfo')
-                                ? Theme.of(
-                                    context,
-                                  ).colorScheme.primary.withValues(alpha: 0.08)
-                                : null,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              Positioned(
-                left: 16,
-                right: 16,
-                bottom: 12,
-                child: SafeArea(
-                  top: false,
-                  child: GlowButton(
-                    onPressed: _isLoading ? null : _saveProfile,
-                    child: _isLoading
-                        ? SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: DreamyColors.brandForeground(context),
-                            ),
-                          )
-                        : const Text('儲存更新'),
                   ),
                 ),
-              ),
-            ],
+                Positioned(
+                  left: 16,
+                  right: 16,
+                  bottom: 12,
+                  child: SafeArea(
+                    top: false,
+                    child: GlowButton(
+                      onPressed: _isLoading ? null : _saveProfile,
+                      child: _isLoading
+                          ? SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: DreamyColors.brandForeground(context),
+                              ),
+                            )
+                          : const Text('儲存更新'),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -2211,22 +2284,40 @@ class _ProfileEditPageState extends State<ProfileEditPage>
   }
 
   Widget _buildRegionDropdown() {
-    return OtterDropdownField<String>(
-      value: _selectedRegion,
-      labelText: '地區',
-      prefixIcon: Icons.location_on_outlined,
-      hintText: '請選擇地區',
-      items: _taiwanCities
-          .map((v) => DropdownMenuItem(value: v, child: Text(v)))
-          .toList(),
-      onChanged: (v) {
-        setState(() {
-          _selectedRegion = v;
-          _voiceFields.clear();
-          _voiceRevision++;
-        });
-        AppVoiceScopeRegistry.instance.changed(this);
-      },
+    return FormField<String>(
+      initialValue: _selectedRegion,
+      validator: (_) => _selectedRegion == null ? '請選擇地區' : null,
+      builder: (field) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          OtterDropdownField<String>(
+            value: _selectedRegion,
+            labelText: '地區',
+            prefixIcon: Icons.location_on_outlined,
+            hintText: '請選擇地區',
+            items: _taiwanCities
+                .map((v) => DropdownMenuItem(value: v, child: Text(v)))
+                .toList(),
+            onChanged: (v) {
+              field.didChange(v);
+              setState(() {
+                _selectedRegion = v;
+                _voiceFields.clear();
+                _voiceRevision++;
+              });
+              AppVoiceScopeRegistry.instance.changed(this);
+            },
+          ),
+          if (field.errorText != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                field.errorText!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -2355,6 +2446,9 @@ class _ProfileEditPageState extends State<ProfileEditPage>
       controller.removeListener(_noteProfileManualEdit);
     }
     _nameController.dispose();
+    _nameFocus.dispose();
+    _phoneFocus.dispose();
+    _ageFocus.dispose();
     _phoneController.dispose();
     _ageController.dispose();
     _userinfoController.dispose();
@@ -2810,8 +2904,10 @@ class DriftSettingsPage extends StatelessWidget {
             title: 'Agent額度',
             subtitle: '用量、剩餘額度與代碼',
             trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => Navigator.push<void>(context,
-              AppPageRoute<void>(builder: (_) => const AgentQuotaPage())),
+            onTap: () => Navigator.push<void>(
+              context,
+              AppPageRoute<void>(builder: (_) => const AgentQuotaPage()),
+            ),
           ),
           _driftDivider(context),
           if (appVoicePlatformSupported()) ...[
@@ -2890,9 +2986,9 @@ class DriftSettingsPage extends StatelessWidget {
           _driftDivider(context),
           _driftTile(
             context,
-            icon: Icons.warning_amber_outlined,
-            title: '安全與隱私',
-            subtitle: '管理帳號與互動安全',
+            icon: Icons.block_outlined,
+            title: '封鎖名單',
+            subtitle: '查看並解除封鎖的使用者',
             trailing: Icon(
               Icons.chevron_right_rounded,
               color: DreamyColors.brand(context),
@@ -2923,12 +3019,15 @@ class DriftSettingsPage extends StatelessWidget {
             context,
             icon: Icons.info_outline_rounded,
             title: '關於 App',
-            subtitle: '阿月深夜配對',
+            subtitle: '認識阿月能陪你做什麼',
             trailing: Icon(
               Icons.chevron_right_rounded,
               color: DreamyColors.brand(context),
             ),
-            onTap: () {},
+            onTap: () => Navigator.push<void>(
+              context,
+              AppPageRoute<void>(builder: (_) => const AboutAppPage()),
+            ),
           ),
         ],
       ),

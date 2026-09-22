@@ -6,6 +6,7 @@ import 'package:dating_app/widgets/custom_widgets.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class FakeRegistrationVoiceClient implements RegistrationVoiceClient {
   final StreamController<RegistrationVoiceEvent> _events =
@@ -75,6 +76,7 @@ Future<void> startVoice(WidgetTester tester) async {
 }
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   test('voice quick fill supports mobile and macOS only', () {
     expect(
       registrationVoiceQuickFillSupported(
@@ -131,6 +133,7 @@ void main() {
         await tester.pumpWidget(
           MaterialApp(home: RegisterPage(voiceClient: voice)),
         );
+        await tester.pumpAndSettle();
 
         expect(find.text('語音快速填寫'), findsNothing);
         expect(
@@ -162,6 +165,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: RegisterPage(voiceClient: voice)),
     );
+    await tester.pumpAndSettle();
 
     expect(find.text('語音快速填寫'), findsOneWidget);
     expect(find.textContaining('可以不照欄位順序說'), findsNothing);
@@ -181,6 +185,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(home: RegisterPage(voiceClient: voice)),
       );
+      await tester.pumpAndSettle();
 
       expect(find.text('語音快速填寫'), findsOneWidget);
       expect(find.textContaining('可以不照欄位順序說'), findsNothing);
@@ -212,6 +217,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(home: RegisterPage(voiceClient: voice)),
       );
+      await tester.pumpAndSettle();
       await startVoice(tester);
 
       expect(voice.starts, hasLength(1));
@@ -255,6 +261,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(home: RegisterPage(voiceClient: voice)),
       );
+      await tester.pumpAndSettle();
       await startVoice(tester);
 
       await tester.enterText(find.byKey(const Key('name_field')), '我手動改的');
@@ -287,6 +294,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: RegisterPage(voiceClient: voice)),
     );
+    await tester.pumpAndSettle();
     await startVoice(tester);
 
     voice.emit(
@@ -323,6 +331,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: RegisterPage(voiceClient: voice)),
     );
+    await tester.pumpAndSettle();
     await startVoice(tester);
 
     voice.emit(
@@ -346,6 +355,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: RegisterPage(voiceClient: voice)),
     );
+    await tester.pumpAndSettle();
     await startVoice(tester);
 
     voice.emit(
@@ -367,6 +377,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: RegisterPage(voiceClient: voice)),
     );
+    await tester.pumpAndSettle();
     await startVoice(tester);
 
     voice.emit(
@@ -385,6 +396,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: RegisterPage(voiceClient: voice)),
     );
+    await tester.pumpAndSettle();
     await startVoice(tester);
 
     await tester.ensureVisible(find.byKey(const Key('password_field')));
@@ -402,9 +414,13 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(home: RegisterPage(voiceClient: voice)),
       );
+      await tester.pumpAndSettle();
 
       // Initially, voice is idle: no indicator pill, fields have default styling
-      expect(find.byKey(const Key('voice_active_indicator_pill')), findsNothing);
+      expect(
+        find.byKey(const Key('voice_active_indicator_pill')),
+        findsNothing,
+      );
       final initialNameField = tester.widget<AnimatedInputField>(
         find.byKey(const Key('name_field')),
       );
@@ -413,7 +429,10 @@ void main() {
       // Start voice -> active state entered
       await startVoice(tester);
       await tester.pump();
-      expect(find.byKey(const Key('voice_active_indicator_pill')), findsOneWidget);
+      expect(
+        find.byKey(const Key('voice_active_indicator_pill')),
+        findsOneWidget,
+      );
 
       // Form card has animated GlassCard
       final formCard = tester.widget<GlassCard>(
@@ -426,10 +445,7 @@ void main() {
         const RegistrationVoiceEvent('form_patch', {
           'base_revision': 0,
           'revision': 1,
-          'changes': {
-            'nickname': '小明',
-            'age': 28,
-          },
+          'changes': {'nickname': '小明', 'age': 28},
           'rejected': [],
           'warnings': [],
         }),
@@ -466,7 +482,10 @@ void main() {
       await voice.stop();
       await tester.pump();
 
-      expect(find.byKey(const Key('voice_active_indicator_pill')), findsNothing);
+      expect(
+        find.byKey(const Key('voice_active_indicator_pill')),
+        findsNothing,
+      );
       final revertedFormCard = tester.widget<GlassCard>(
         find.byKey(const Key('registration_form_card')),
       );

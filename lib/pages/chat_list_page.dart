@@ -575,7 +575,12 @@ class ChatListPageState extends State<ChatListPage> {
                                   ),
                                   const SizedBox(height: 8),
                                   SizedBox(
-                                    height: 70,
+                                    height:
+                                        54 +
+                                        MediaQuery.textScalerOf(
+                                              context,
+                                            ).scale(AppFontSize.small) *
+                                            1.6,
                                     child: ListView.separated(
                                       scrollDirection: Axis.horizontal,
                                       itemCount: _contacts.length,
@@ -856,25 +861,29 @@ class ChatListPageState extends State<ChatListPage> {
                       crossAxisAlignment: CrossAxisAlignment.baseline,
                       textBaseline: TextBaseline.alphabetic,
                       children: [
-                        Text(
-                          contact.name,
-                          style: TextStyle(
-                            color: DreamyColors.textPrimaryColor(context),
-                            fontSize: AppFontSize.medium,
-                            fontWeight: FontWeight.w700,
+                        Expanded(
+                          child: Text(
+                            contact.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: DreamyColors.textPrimaryColor(context),
+                              fontSize: AppFontSize.medium,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
-                        Text(
-                          contact.unread ? '12:05' : '昨天',
-                          style: TextStyle(
-                            color: contact.unread
-                                ? DreamyColors.brand(context)
-                                : DreamyColors.textSubColor(context),
-                            fontSize: AppFontSize.small,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.05,
+                        if (contact.unread) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            '未讀',
+                            style: TextStyle(
+                              color: DreamyColors.brand(context),
+                              fontSize: AppFontSize.small,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                     const SizedBox(height: 2),

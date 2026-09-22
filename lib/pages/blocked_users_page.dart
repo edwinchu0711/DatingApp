@@ -153,7 +153,7 @@ class _BlockedUsersPageState extends State<BlockedUsersPage> {
         ],
       },
       child: Scaffold(
-        appBar: AppBar(title: const Text('安全與隱私')),
+        appBar: AppBar(title: const Text('封鎖名單')),
         body: RefreshIndicator(onRefresh: _load, child: _buildBody(context)),
       ),
     );

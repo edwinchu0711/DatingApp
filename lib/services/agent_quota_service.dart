@@ -20,12 +20,84 @@ String formatAgentTokens(num value) {
 }
 
 class AgentQuotaService {
-  AgentQuotaService({http.Client Function()? clientFactory})
-    : _clientFactory = clientFactory ?? http.Client.new;
+  AgentQuotaService({
+    http.Client Function()? clientFactory,
+    DateTime Function()? clock,
+  }) : _clientFactory = clientFactory ?? http.Client.new,
+       _clock = clock ?? DateTime.now;
+
+  static const snapshotTtl = Duration(seconds: 20);
   final http.Client Function() _clientFactory;
+  final DateTime Function() _clock;
   static final instance = AgentQuotaService();
   final ValueNotifier<int> revision = ValueNotifier(0);
   bool _warningOpen = false;
+  Map<String, dynamic>? _snapshot;
+  String? _snapshotUserId;
+  int? _snapshotEpoch;
+  DateTime? _snapshotAt;
+  Future<Map<String, dynamic>>? _loadInFlight;
+  _QuotaSession? _loadInFlightSession;
+  int? _loadInFlightMutation;
+  int _mutationGeneration = 0;
+
+  Map<String, dynamic>? get cachedSnapshot {
+    final session = _currentSession;
+    if (session == null || !_snapshotBelongsTo(session) || _snapshot == null) {
+      if (session == null ||
+          _snapshot != null && !_snapshotBelongsTo(session)) {
+        _discardSnapshot();
+      }
+      return null;
+    }
+    return Map<String, dynamic>.from(_snapshot!);
+  }
+
+  bool get hasFreshSnapshot {
+    final session = _currentSession;
+    final fetchedAt = _snapshotAt;
+    if (session == null ||
+        (_snapshot != null && !_snapshotBelongsTo(session))) {
+      _discardSnapshot();
+      return false;
+    }
+    return _snapshotBelongsTo(session) &&
+        _snapshot != null &&
+        fetchedAt != null &&
+        _clock().difference(fetchedAt) <= snapshotTtl;
+  }
+
+  _QuotaSession? get _currentSession {
+    final session = AppSession.instance;
+    final userId = session.userId;
+    if (session.mode != SessionMode.online || userId == null) return null;
+    return _QuotaSession(userId, session.epoch);
+  }
+
+  bool _sameSession(_QuotaSession? left, _QuotaSession? right) =>
+      left?.userId == right?.userId && left?.epoch == right?.epoch;
+
+  bool _snapshotBelongsTo(_QuotaSession session) =>
+      _snapshotUserId == session.userId && _snapshotEpoch == session.epoch;
+
+  void _rememberSnapshot(Map<String, dynamic> quota, _QuotaSession session) {
+    _snapshot = Map<String, dynamic>.from(quota);
+    _snapshotUserId = session.userId;
+    _snapshotEpoch = session.epoch;
+    _snapshotAt = _clock();
+  }
+
+  void _invalidateSnapshot() {
+    _mutationGeneration++;
+    _discardSnapshot();
+  }
+
+  void _discardSnapshot() {
+    _snapshot = null;
+    _snapshotUserId = null;
+    _snapshotEpoch = null;
+    _snapshotAt = null;
+  }
 
   Future<Map<String, String>> headers() async => {
     'Authorization': 'Bearer ${await AppwriteJwtProvider.instance.getJwt()}',
@@ -33,27 +105,87 @@ class AgentQuotaService {
     'Cache-Control': 'no-cache',
   };
 
-  Future<Map<String, dynamic>> load() => _request('');
-  Future<Map<String, dynamic>> redeem(String code) =>
-      _request('/redeem', code: code);
+  Future<Map<String, dynamic>> load({bool forceFresh = false}) {
+    final session = _currentSession;
+    if (!forceFresh && hasFreshSnapshot) {
+      return Future<Map<String, dynamic>>.value(cachedSnapshot!);
+    }
+    final inFlight = _loadInFlight;
+    if (inFlight != null &&
+        _sameSession(_loadInFlightSession, session) &&
+        _loadInFlightMutation == _mutationGeneration) {
+      return inFlight.then(Map<String, dynamic>.from);
+    }
 
-  Future<Map<String, dynamic>> _request(String path, {String? code}) async {
+    final mutationAtStart = _mutationGeneration;
+    final future = _request('').then((quota) {
+      if (_sameSession(session, _currentSession) &&
+          mutationAtStart == _mutationGeneration &&
+          session != null) {
+        _rememberSnapshot(quota, session);
+      }
+      return Map<String, dynamic>.from(quota);
+    });
+    _loadInFlight = future;
+    _loadInFlightSession = session;
+    _loadInFlightMutation = mutationAtStart;
+    void clearInFlight() {
+      if (identical(_loadInFlight, future)) {
+        _loadInFlight = null;
+        _loadInFlightSession = null;
+        _loadInFlightMutation = null;
+      }
+    }
+
+    future.then<void>(
+      (_) => clearInFlight(),
+      onError: (Object _, StackTrace _) => clearInFlight(),
+    );
+    return future;
+  }
+
+  Future<Map<String, dynamic>> redeem(String code) async {
+    final session = _currentSession;
+    final result = await _request('/redeem', code: code);
+    final rawQuota = result['quota'];
+    if (session != null &&
+        _sameSession(session, _currentSession) &&
+        rawQuota is Map) {
+      _mutationGeneration++;
+      _rememberSnapshot(Map<String, dynamic>.from(rawQuota), session);
+    }
+    return result;
+  }
+
+  Future<void> syncUserName() async {
+    await _request('/sync-name', body: const <String, dynamic>{});
+  }
+
+  Future<Map<String, dynamic>> _request(
+    String path, {
+    String? code,
+    Map<String, dynamic>? body,
+  }) async {
     final epoch = AppSession.instance.epoch;
+    final ownerId = AppSession.instance.userId;
     final client = _clientFactory();
     try {
       final uri = Uri.parse(
         'https://service.misproject.us.ci/api/agent-quota$path',
       );
       final response =
-          await (code == null
+          await (code == null && body == null
                   ? client.get(uri, headers: await headers())
                   : client.post(
                       uri,
                       headers: await headers(),
-                      body: jsonEncode({'code': code}),
+                      body: jsonEncode(body ?? {'code': code}),
                     ))
               .timeout(const Duration(seconds: 20));
-      if (epoch != AppSession.instance.epoch) throw StateError('登入狀態已變更');
+      if (epoch != AppSession.instance.epoch ||
+          ownerId != AppSession.instance.userId) {
+        throw StateError('登入狀態已變更');
+      }
       if (response.statusCode != 200) throw StateError(agentQuotaUnavailable);
       return Map<String, dynamic>.from(jsonDecode(response.body) as Map);
     } finally {
@@ -73,7 +205,10 @@ class AgentQuotaService {
     }
   }
 
-  void changed() => revision.value++;
+  void changed() {
+    _invalidateSnapshot();
+    revision.value++;
+  }
 
   Future<void> warn(String message) async {
     final context =
@@ -126,4 +261,11 @@ class AgentQuotaService {
       contentLength: bytes.length,
     );
   }
+}
+
+class _QuotaSession {
+  const _QuotaSession(this.userId, this.epoch);
+
+  final String userId;
+  final int epoch;
 }

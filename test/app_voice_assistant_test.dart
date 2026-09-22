@@ -5,6 +5,8 @@ import 'dart:typed_data';
 
 import 'package:dating_app/services/app_session.dart';
 import 'package:dating_app/services/app_voice/app_voice_client.dart';
+import 'package:dating_app/services/app_voice/app_voice_action_executor.dart';
+import 'package:dating_app/services/app_voice/app_voice_draft.dart';
 import 'package:dating_app/services/app_voice/app_voice_coordinator.dart';
 import 'package:dating_app/services/app_voice/app_voice_models.dart';
 import 'package:dating_app/services/app_voice/app_voice_platform.dart';
@@ -153,9 +155,21 @@ class _FakeClient implements AppVoiceClient {
   void updateContext(AppVoicePageContext context) => lastContext = context;
 }
 
+class _DelayedVoiceExecutor extends AppVoiceActionExecutor {
+  _DelayedVoiceExecutor() : super(GlobalKey<NavigatorState>());
+  final result = Completer<AppVoiceActionResult>();
+  int calls = 0;
+  @override
+  Future<AppVoiceActionResult> execute(AppVoiceAction action) {
+    calls++;
+    return result.future;
+  }
+}
+
 class _BlockingConnectClient extends _FakeClient {
   final Completer<void> connectEntered = Completer<void>();
   final Completer<void> allowConnect = Completer<void>();
+  final Completer<void> lateCloseCompleted = Completer<void>();
 
   @override
   Future<void> connect({
@@ -171,6 +185,14 @@ class _BlockingConnectClient extends _FakeClient {
     if (!connectEntered.isCompleted) connectEntered.complete();
     await allowConnect.future;
     _connected = true;
+  }
+
+  @override
+  Future<void> close() async {
+    await super.close();
+    if (allowConnect.isCompleted && !lateCloseCompleted.isCompleted) {
+      lateCloseCompleted.complete();
+    }
   }
 }
 
@@ -1588,6 +1610,84 @@ void main() {
     );
   }
 
+  for (final receiveReply in [false, true]) {
+    test(
+      'tool completion restarts reply watchdog, reply=$receiveReply, without replay',
+      () async {
+        SharedPreferences.setMockInitialValues({
+          'app_voice_consent_demo-free-gemini-live-v2': true,
+        });
+        final previousUser = AppSession.instance.user;
+        final previousReady = AppSession.instance.profileReady;
+        final previousMode = AppSession.instance.mode;
+        AppSession.instance.user = {r'$id': 'tool-wait-owner'};
+        AppSession.instance.profileReady = true;
+        AppSession.instance.mode = SessionMode.online;
+        addTearDown(() {
+          AppSession.instance.user = previousUser;
+          AppSession.instance.profileReady = previousReady;
+          AppSession.instance.mode = previousMode;
+        });
+        final client = _FakeClient()
+          ..liveAudio = true
+          ..fullDuplex = true;
+        final speech = _FakeSpeech()
+          ..livePcm = true
+          ..duplexInput = true;
+        final executor = _DelayedVoiceExecutor();
+        final prefs = AppVoicePreferences();
+        await prefs.load();
+        final coordinator = AppVoiceCoordinator(
+          navigatorKey: GlobalKey<NavigatorState>(),
+          client: client,
+          speech: speech,
+          executor: executor,
+          preferences: prefs,
+          profileNameLoader: (_) async => 'Sunny',
+          audioResponseInactivityTimeout: const Duration(milliseconds: 80),
+        );
+        addTearDown(coordinator.dispose);
+        await coordinator.toggle();
+        client.controller.add(
+          const AppVoiceEvent('action_proposal', {
+            'action_id': 'stable-send',
+            'intent': 'chat.request_send',
+            'arguments': {},
+          }),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        expect(client.connectCount, 1);
+        expect(coordinator.waitLabel, contains('傳送'));
+        executor.result.complete(
+          const AppVoiceActionResult.success('這則訊息已送出。'),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 15));
+        expect(coordinator.waitLabel, contains('資料已取得'));
+        expect(client.actionResults, hasLength(1));
+        if (receiveReply) {
+          client.controller.add(
+            const AppVoiceEvent('assistant_reply', {
+              'response_id': 'delivery-reply',
+              'text': '這則已送出。',
+            }),
+          );
+          client.controller.add(
+            const AppVoiceEvent('audio_complete', {
+              'response_id': 'delivery-reply',
+            }),
+          );
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+        expect(client.connectCount, receiveReply ? 1 : 2);
+        expect(executor.calls, 1);
+        expect(client.actionResults, hasLength(1));
+        expect(client.utterances, isEmpty);
+        await coordinator.stopAndCollapse();
+        expect(coordinator.waitLabel, isEmpty);
+      },
+    );
+  }
+
   test(
     'full duplex keeps the real microphone open across reply and reconnect',
     () async {
@@ -1959,7 +2059,7 @@ void main() {
       expect(coordinator.message, contains('稍等一下'));
       expect(
         coordinator.conversation.map((entry) => entry.text),
-        contains('我找一下，稍等一下。'),
+        contains('正在查詢行事曆，稍等一下。'),
       );
     },
   );
@@ -2388,6 +2488,8 @@ void main() {
     await tester.tap(find.byKey(const Key('app_voice_mascot')));
     await tester.pump();
     expect(find.byKey(const Key('app_voice_bubble')), findsOneWidget);
+    expect(find.byTooltip('回報語音體驗'), findsNothing);
+    expect(find.byType(PopupMenuButton<String>), findsNothing);
     expect(find.text('Gemini 自然聲音'), findsNothing);
     expect(find.text('本機聲音'), findsNothing);
   });
@@ -2596,11 +2698,14 @@ void main() {
       final navigatorKey = GlobalKey<NavigatorState>();
       final client = _BlockingConnectClient();
       final speech = _FakeSpeech();
+      final preferences = AppVoicePreferences();
+      await preferences.load();
       final coordinator = AppVoiceCoordinator(
         profileNameLoader: (_) async => 'Sunny',
         navigatorKey: navigatorKey,
         client: client,
         speech: speech,
+        preferences: preferences,
       );
       addTearDown(coordinator.dispose);
       await tester.pumpWidget(
@@ -2624,7 +2729,12 @@ void main() {
       await tester.pump();
       expect(find.byKey(const Key('app_voice_bubble')), findsNothing);
       client.allowConnect.complete();
-      await tester.pumpAndSettle();
+      await client.lateCloseCompleted.future.timeout(
+        const Duration(seconds: 5),
+      );
+      await tester.pump();
+      // Advance the widget-test clock instead of awaiting an unpumped Timer.
+      await tester.pump();
       debugDefaultTargetPlatformOverride = previousPlatform;
 
       expect(client.connected, isFalse);
@@ -3112,4 +3222,148 @@ void main() {
     expect(find.text('must-not-be-applied@example.com'), findsNothing);
     expect(AppVoiceScopeRegistry.instance.context.scope, 'profile');
   });
+  draftExperienceTests();
+}
+
+void draftExperienceTests() {
+  test('recovery options are specific and never offer an automatic resend', () {
+    expect(voiceNextSteps('risk_cooldown').map((s) => s.action), [
+      'cooldown',
+      'delivery',
+    ]);
+    expect(voiceNextSteps('delivery_unknown').map((s) => s.action), [
+      'delivery',
+    ]);
+    expect(voiceNextSteps('agent_quota_exhausted').map((s) => s.action), [
+      'quota',
+      'calendar',
+    ]);
+    expect(voiceNextSteps('unrelated_error'), isEmpty);
+  });
+
+  testWidgets(
+    'draft card shows corrections and sends only changed fields on a narrow phone',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final key = GlobalKey<NavigatorState>();
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      final client = _FakeClient()
+        ..taskSupport = true
+        ..structuredConfirmation = true;
+      final coordinator = AppVoiceCoordinator(
+        navigatorKey: key,
+        client: client,
+        speech: _FakeSpeech(),
+        preferences: preferences,
+      )..expanded = true;
+      addTearDown(coordinator.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: key,
+          home: AppVoiceAssistantOverlay(
+            navigatorKey: key,
+            coordinator: coordinator,
+            preferences: preferences,
+            debugForceVisible: true,
+            child: const Scaffold(body: SizedBox.expand()),
+          ),
+        ),
+      );
+      client.controller.add(
+        const AppVoiceEvent('task_update', {
+          'task': {
+            'task_ref': 'task_draft',
+            'batch_ref': 'batch_draft',
+            'title': '傳送聊天訊息',
+            'capability_id': 'chat.request_send',
+            'status': 'waiting_confirmation',
+            'stage': 'waiting_confirmation',
+            'revision': 4,
+            'cancellable': true,
+            'draft': {
+              'summary': '傳給小美：週六喝咖啡？',
+              'editable': true,
+              'values': {'contact_name': '小美', 'message': '週六喝咖啡？'},
+              'changed_fields': ['contact_name'],
+            },
+            'interaction': {
+              'kind': 'form',
+              'prompt': '可以直接改口',
+              'fields': [
+                {
+                  'key': 'contact_name',
+                  'label': '對象',
+                  'type': 'string',
+                  'value': '小美',
+                },
+                {
+                  'key': 'message',
+                  'label': '訊息內容',
+                  'type': 'string',
+                  'value': '週六喝咖啡？',
+                },
+              ],
+            },
+          },
+        }),
+      );
+      client.controller.add(
+        const AppVoiceEvent('confirmation_required', {
+          'confirmation_id': 'confirmation-new',
+          'task_id': 'draft',
+          'phrase': '確認傳送',
+          'spoken_prompt': '傳給小美，請確認最新內容。',
+        }),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      final summary = find.byKey(
+        const ValueKey('voice_draft_summary_task_draft'),
+      );
+      await tester.tap(find.byKey(const Key('app_voice_expand')));
+      await tester.pump();
+      if (summary.evaluate().isEmpty) {
+        await tester.tap(find.byKey(const Key('app_voice_task_header')));
+        await tester.pump();
+      }
+      expect(summary, findsOneWidget);
+      expect(find.text('剛修改：對象'), findsOneWidget);
+      final task = coordinator.tasks.single;
+      coordinator.pauseDraft(task);
+      expect(client.taskInteractions.last.$1, 'pause');
+      expect(client.taskInteractions.last.$3, 4);
+      coordinator.confirmDraft(task);
+      expect(
+        client.confirmationResponses.single['confirmation_id'],
+        'confirmation-new',
+      );
+      // The dialog must submit a patch, not echo and overwrite unchanged fields.
+      final edit = find.byKey(const ValueKey('app_voice_edit_task_draft'));
+      await tester.ensureVisible(edit);
+      await tester.tap(edit);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('app_voice_task_field_message')),
+        '星期日喝咖啡？',
+      );
+      await tester.tap(find.byKey(const Key('app_voice_task_edit_submit')));
+      await tester.pumpAndSettle();
+      expect(client.taskInteractions.last.$1, 'input');
+      expect(client.taskInteractions.last.$4, {'message': '星期日喝咖啡？'});
+      expect(tester.takeException(), isNull);
+      client.controller.add(
+        const AppVoiceEvent('confirmation_expired', {
+          'confirmation_id': 'confirmation-new',
+        }),
+      );
+      await tester.pump();
+      coordinator.confirmDraft(task);
+      expect(client.confirmationResponses, hasLength(1));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }

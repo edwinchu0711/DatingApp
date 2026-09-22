@@ -17,6 +17,8 @@ import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_surface.dart';
 import '../services/matchmaking_api_service.dart';
 import '../services/main_tab_snapshot_cache.dart';
+import '../services/matching_home_cache.dart';
+import '../services/cache/app_cache.dart';
 import '../services/visible_refresh_controller.dart';
 import '../theme/ethereal_drift_tokens.dart';
 import '../widgets/custom_widgets.dart';
@@ -36,6 +38,8 @@ class _MatchingPageSnapshot {
     required this.hubSupported,
     required this.pendingDates,
     required this.pendingDatesLoaded,
+    this.pendingDatesError,
+    this.invitationsVerified = false,
   });
 
   final MatchingAnalysis analysis;
@@ -47,6 +51,103 @@ class _MatchingPageSnapshot {
   final bool hubSupported;
   final List<AyuePendingDate> pendingDates;
   final bool pendingDatesLoaded;
+  final String? pendingDatesError;
+  final bool invitationsVerified;
+
+  Map<String, dynamic> toJson() => {
+    'analysis': {
+      'my_context': analysis.currentContext,
+      'my_bf_summary': analysis.personalitySummary,
+      'my_deep_summary': analysis.deepProfileSummary,
+      'optimization_items': [
+        for (final item in analysis.optimizationItems)
+          {'trait': item.trait, 'reason': item.reason},
+      ],
+      'profile_memories': [
+        for (final memory in analysis.profileMemories)
+          {
+            'label': memory.label,
+            'stance': memory.stance,
+            'category': memory.category,
+          },
+      ],
+      'is_complete': analysis.isBigFiveComplete,
+      'proactive_frequency': analysis.proactiveFrequency,
+      'proactive_care_enabled': analysis.proactiveCareEnabled,
+      'onboarding_completed': analysis.onboardingCompleted,
+    },
+    'invitations': [
+      for (final item in invitations)
+        {
+          'match_id': item.matchId,
+          'from_user': item.fromUserId,
+          'from_user_name': item.fromUserName,
+          'reason': item.reason,
+          'receiver_reason': item.receiverReason,
+          'from_user_context': item.context,
+          'from_user_big_five': {'summary': item.bigFiveSummary},
+          'from_user_distinctive_tags': item.distinctiveTags,
+        },
+    ],
+    'invitation_names': invitationDisplayNames,
+    'ayue_unread': ayueUnreadCount,
+    'hub_pending': hubPendingCount,
+    'hub_unread': hubUnreadCount,
+    'hub_supported': hubSupported,
+    'pending_dates_loaded': pendingDatesLoaded,
+    'pending_dates_error': pendingDatesError,
+    'pending_dates': [
+      for (final date in pendingDates)
+        {
+          'coordination_id': date.coordinationId,
+          'other_id': date.otherId,
+          'other_name': date.otherName,
+          'status': date.status,
+          'revision': date.revision,
+          'initiator_id': date.initiatorId,
+          'invitee_id': date.inviteeId,
+          'form': date.form,
+          'confirmations': date.confirmations,
+        },
+    ],
+  };
+
+  static _MatchingPageSnapshot? fromJson(Map<String, dynamic> data) {
+    if (data['analysis'] is! Map) return null;
+    final names = data['invitation_names'];
+    int number(String key) => (data[key] as num?)?.toInt() ?? 0;
+    return _MatchingPageSnapshot(
+      analysis: MatchingAnalysis.fromJson(
+        Map<String, dynamic>.from(data['analysis'] as Map),
+      ),
+      invitations: (data['invitations'] as List? ?? const [])
+          .whereType<Map>()
+          .map(
+            (item) => MatchInvitation.fromJson(Map<String, dynamic>.from(item)),
+          )
+          .toList(),
+      invitationDisplayNames: names is Map
+          ? {
+              for (final entry in names.entries)
+                '${entry.key}': '${entry.value}',
+            }
+          : {},
+      ayueUnreadCount: number('ayue_unread'),
+      hubPendingCount: number('hub_pending'),
+      hubUnreadCount: number('hub_unread'),
+      hubSupported: data['hub_supported'] != false,
+      pendingDates: (data['pending_dates'] as List? ?? const [])
+          .whereType<Map>()
+          .map(
+            (item) => AyuePendingDate.fromJson(Map<String, dynamic>.from(item)),
+          )
+          .toList(),
+      pendingDatesLoaded: data['pending_dates_loaded'] == true,
+      pendingDatesError: data['pending_dates_error']?.toString(),
+      // Disk data only paints the page; live validation is always required.
+      invitationsVerified: false,
+    );
+  }
 }
 
 class MatchingPage extends StatefulWidget {
@@ -88,6 +189,19 @@ class _MatchingPageState extends State<MatchingPage>
   bool _hubSupported = true;
   bool _hubSummaryInFlight = false;
   final int _sessionEpoch = AppSession.instance.epoch;
+  final MatchingHomeCache _homeCache = MatchingHomeCache();
+  int? _homeCacheTicket;
+  Timer? _homeSaveTimer;
+  Map<String, dynamic>? _pendingHomeSnapshot;
+  bool _homeCacheReady = false;
+  bool _homeSnapshotRestored = false;
+  bool _invitationsVerified = false;
+  int _invitationRequest = 0;
+  bool get _currentHomeSession =>
+      mounted &&
+      AppSession.instance.epoch == _sessionEpoch &&
+      _userId != null &&
+      AppSession.instance.userId == _userId;
   final AppDataCoordinator _dataCoordinator = AppDataCoordinator.instance;
   StreamSubscription<AppDataUpdate>? _dataSubscription;
 
@@ -95,6 +209,7 @@ class _MatchingPageState extends State<MatchingPage>
   List<AyuePendingDate> _pendingDates = const [];
   bool _isLoadingPendingDates = true;
   bool _pendingDatesRequestInFlight = false;
+  String? _pendingDatesError;
   late final VisibleRefreshController _pendingDatesRefresh;
 
   // 雷達常速/加速持續時間；長按圓盤時切到加速檔。
@@ -208,12 +323,13 @@ class _MatchingPageState extends State<MatchingPage>
     );
     _dataSubscription = _dataCoordinator.updates.listen(_onDataUpdate);
     _restoreSnapshot();
-    unawaited(_loadAnalysis());
+    unawaited(_restorePersistentHome());
   }
 
   void _onDataUpdate(AppDataUpdate update) {
     final userId = _userId;
     if (!mounted ||
+        !_homeCacheReady ||
         userId == null ||
         update.ownerId != userId ||
         update.sessionEpoch != _sessionEpoch) {
@@ -273,6 +389,11 @@ class _MatchingPageState extends State<MatchingPage>
       slot: 'matching',
     );
     if (snapshot == null) return;
+    _applyHomeSnapshot(snapshot, userId);
+  }
+
+  void _applyHomeSnapshot(_MatchingPageSnapshot snapshot, String userId) {
+    _homeSnapshotRestored = true;
     _userId = userId;
     _analysis = snapshot.analysis;
     _invitations = List<MatchInvitation>.of(snapshot.invitations);
@@ -286,31 +407,79 @@ class _MatchingPageState extends State<MatchingPage>
     _pendingDates = List<AyuePendingDate>.of(snapshot.pendingDates);
     _isLoadingAnalysis = false;
     _isLoadingPendingDates = !snapshot.pendingDatesLoaded;
+    _pendingDatesError = snapshot.pendingDatesError;
+    _invitationsVerified = snapshot.invitationsVerified;
+  }
+
+  Future<void> _restorePersistentHome() async {
+    final owner = AppSession.instance.userId;
+    if (owner != null) {
+      _userId = owner;
+      _homeCacheTicket = AppCache.instance.generation(owner);
+      if (!_homeSnapshotRestored) {
+        try {
+          final data = await _homeCache.load(owner);
+          if (!_currentHomeSession) return;
+          final snapshot = data == null
+              ? null
+              : _MatchingPageSnapshot.fromJson(data);
+          if (snapshot != null) {
+            setState(() => _applyHomeSnapshot(snapshot, owner));
+          }
+        } catch (_) {
+          // A damaged display cache never prevents independent live refreshes.
+        }
+      }
+    }
+    if (!mounted || AppSession.instance.epoch != _sessionEpoch) return;
+    _homeCacheReady = true;
+    await _loadAnalysis();
   }
 
   void _rememberSnapshot() {
     final userId = _userId;
-    if (userId == null ||
-        _isLoadingAnalysis ||
-        AppSession.instance.epoch != _sessionEpoch) {
+    if (userId == null || !_homeCacheReady || !_currentHomeSession) {
       return;
     }
+    final snapshot = _MatchingPageSnapshot(
+      analysis: _analysis,
+      invitations: List<MatchInvitation>.of(_invitations),
+      invitationDisplayNames: Map<String, String>.from(_invitationDisplayNames),
+      ayueUnreadCount: _ayueUnreadCount,
+      hubPendingCount: _hubPendingCount,
+      hubUnreadCount: _hubUnreadCount,
+      hubSupported: _hubSupported,
+      pendingDates: List<AyuePendingDate>.of(_pendingDates),
+      pendingDatesLoaded: !_isLoadingPendingDates,
+      pendingDatesError: _pendingDatesError,
+      invitationsVerified: _invitationsVerified,
+    );
     MainTabSnapshotCache.instance.write<_MatchingPageSnapshot>(
       userId: userId,
       sessionEpoch: _sessionEpoch,
       slot: 'matching',
-      value: _MatchingPageSnapshot(
-        analysis: _analysis,
-        invitations: List<MatchInvitation>.of(_invitations),
-        invitationDisplayNames: Map<String, String>.from(
-          _invitationDisplayNames,
-        ),
-        ayueUnreadCount: _ayueUnreadCount,
-        hubPendingCount: _hubPendingCount,
-        hubUnreadCount: _hubUnreadCount,
-        hubSupported: _hubSupported,
-        pendingDates: List<AyuePendingDate>.of(_pendingDates),
-        pendingDatesLoaded: !_isLoadingPendingDates,
+      value: snapshot,
+    );
+    _pendingHomeSnapshot = snapshot.toJson();
+    _homeSaveTimer?.cancel();
+    _homeSaveTimer = Timer(
+      const Duration(milliseconds: 200),
+      _flushHomeSnapshot,
+    );
+  }
+
+  void _flushHomeSnapshot() {
+    _homeSaveTimer?.cancel();
+    final owner = _userId, snapshot = _pendingHomeSnapshot;
+    final ticket = _homeCacheTicket;
+    _pendingHomeSnapshot = null;
+    if (owner == null || snapshot == null || ticket == null) return;
+    unawaited(
+      _homeCache.save(
+        owner,
+        snapshot,
+        sessionEpoch: _sessionEpoch,
+        ticket: ticket,
       ),
     );
   }
@@ -360,7 +529,7 @@ class _MatchingPageState extends State<MatchingPage>
 
   Future<void> _loadAnalysis({bool forceRefresh = false}) async {
     final user = await _authService.getCurrentUser();
-    if (!mounted) return;
+    if (!mounted || AppSession.instance.epoch != _sessionEpoch) return;
     if (user == null) {
       setState(() {
         _isLoadingAnalysis = false;
@@ -369,23 +538,115 @@ class _MatchingPageState extends State<MatchingPage>
       return;
     }
     _userId = user.$id;
-    unawaited(_refreshHubSummary());
+    if (!_currentHomeSession) return;
+    _homeCacheTicket ??= AppCache.instance.generation(user.$id);
+    if (AppSession.instance.readOnly) {
+      setState(() {
+        _isLoadingAnalysis = false;
+        _isLoadingPendingDates = false;
+        if (!_homeSnapshotRestored) _pendingDatesError = '目前離線，尚無已儲存的約會消息。';
+      });
+      return;
+    }
+    // Each section can paint as soon as its own read finishes. A slow analysis
+    // or optional avatar/name lookup must not hold the rest of the home screen.
+    await Future.wait<void>([
+      _refreshHomeAnalysis(user.$id, forceRefresh: forceRefresh),
+      _refreshHomeInvitations(
+        user.$id,
+        forceRefresh: forceRefresh || !_invitationsVerified,
+      ),
+      _refreshHomeRooms(user.$id, forceRefresh: forceRefresh),
+      _refreshPendingDates(markLoadingComplete: true),
+      _refreshHubSummary(),
+    ]);
+  }
+
+  Future<void> _refreshHomeAnalysis(
+    String userId, {
+    required bool forceRefresh,
+  }) async {
     try {
       final analysis = await AppDataCoordinator.instance.loadAnalysis(
-        user.$id,
-        fetch: () => _matchmakingService.getMatchingAnalysis(user.$id),
+        userId,
+        fetch: () => _matchmakingService.getMatchingAnalysis(userId),
         forceRefresh: forceRefresh,
       );
+      if (!_currentHomeSession) return;
+      setState(() {
+        _analysis = analysis;
+        _isLoadingAnalysis = false;
+      });
+      _rememberSnapshot();
+    } catch (_) {
+      if (!_currentHomeSession) return;
+      setState(() => _isLoadingAnalysis = false);
+    }
+  }
+
+  Future<void> _refreshHomeInvitations(
+    String userId, {
+    required bool forceRefresh,
+  }) async {
+    final request = ++_invitationRequest;
+    try {
       final invitations = await AppDataCoordinator.instance.loadNotifications(
-        user.$id,
-        fetch: () => _matchmakingService.getNotifications(user.$id),
+        userId,
+        fetch: () => _matchmakingService.getNotifications(userId),
+        forceRefresh: forceRefresh,
       );
-      final aiRooms = await AppDataCoordinator.instance
-          .loadAiRooms(
-            user.$id,
-            fetch: () => _ayueV3Service.listAiRooms(user.$id),
-          )
-          .catchError((_) => <Map<String, dynamic>>[]);
+      if (!_currentHomeSession || request != _invitationRequest) return;
+      setState(() {
+        _invitations = invitations;
+        _invitationsVerified = true;
+        _isLoadingAnalysis = false;
+      });
+      _rememberSnapshot();
+      unawaited(_enrichInvitationNames(invitations, request));
+    } catch (_) {
+      if (!_currentHomeSession || request != _invitationRequest) return;
+      setState(() {
+        _invitationsVerified = false;
+        _isLoadingAnalysis = false;
+      });
+    }
+  }
+
+  Future<void> _enrichInvitationNames(
+    List<MatchInvitation> invitations,
+    int request,
+  ) async {
+    var next = 0;
+    Future<void> worker() async {
+      while (_currentHomeSession &&
+          request == _invitationRequest &&
+          next < invitations.length) {
+        final invitation = invitations[next++];
+        final name = await _resolveDisplayName(
+          invitation.fromUserId,
+          invitation.fromUserName,
+        );
+        if (!_currentHomeSession || request != _invitationRequest) return;
+        setState(() => _invitationDisplayNames[invitation.fromUserId] = name);
+        _rememberSnapshot();
+      }
+    }
+
+    await Future.wait(
+      List.generate(invitations.length.clamp(0, 4), (_) => worker()),
+    );
+  }
+
+  Future<void> _refreshHomeRooms(
+    String userId, {
+    required bool forceRefresh,
+  }) async {
+    try {
+      final aiRooms = await AppDataCoordinator.instance.loadAiRooms(
+        userId,
+        fetch: () => _ayueV3Service.listAiRooms(userId),
+        forceRefresh: forceRefresh,
+      );
       final ayueUnreadCount = aiRooms.fold<int>(0, (total, room) {
         final roomKind = room['room_kind']?.toString();
         if (roomKind == 'match_hub' ||
@@ -408,33 +669,24 @@ class _MatchingPageState extends State<MatchingPage>
                 : int.tryParse(raw?.toString() ?? '') ?? 0;
             return total + count;
           });
-      final displayNames = <String, String>{};
-      for (final invitation in invitations) {
-        displayNames[invitation.fromUserId] = await _resolveDisplayName(
-          invitation.fromUserId,
-          invitation.fromUserName,
-        );
-      }
-      if (!mounted) return;
+      if (!_currentHomeSession) return;
       setState(() {
-        _analysis = analysis;
-        _invitations = invitations;
-        _invitationDisplayNames = displayNames;
         _ayueUnreadCount = ayueUnreadCount;
         _hubUnreadCount = hubUnreadCount;
-        _isLoadingAnalysis = false;
       });
       _rememberSnapshot();
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _isLoadingAnalysis = false);
-      _showError(e.toString());
+    } catch (_) {
+      // Preserve known unread counts when this independent section is offline.
     }
-    await _refreshPendingDates(markLoadingComplete: true);
   }
 
   Future<void> _refreshVisibleSections() async {
-    if (ModalRoute.of(context)?.isCurrent == false) return;
+    if (!_homeCacheReady ||
+        !_currentHomeSession ||
+        AppSession.instance.readOnly ||
+        ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
     await Future.wait([_refreshPendingDates(), _refreshHubSummary()]);
   }
 
@@ -444,7 +696,7 @@ class _MatchingPageState extends State<MatchingPage>
     _hubSummaryInFlight = true;
     try {
       final status = await _ayueV3Service.getMatchStatus(userId);
-      if (!mounted || AppSession.instance.epoch != _sessionEpoch) return;
+      if (!_currentHomeSession) return;
       setState(() {
         _hubPendingCount = status.pendingActionCount;
         _hubSupported =
@@ -469,19 +721,26 @@ class _MatchingPageState extends State<MatchingPage>
     _pendingDatesRequestInFlight = true;
     try {
       final dates = await _ayueV3Service.getPendingDates(userId: userId);
-      if (!mounted) return;
+      if (!_currentHomeSession) return;
       final changed = !pendingDateListsEqual(_pendingDates, dates);
-      if (changed || _isLoadingPendingDates) {
+      if (changed || _isLoadingPendingDates || _pendingDatesError != null) {
         setState(() {
           _pendingDates = dates;
           _isLoadingPendingDates = false;
+          _pendingDatesError = null;
         });
         _rememberSnapshot();
       }
     } catch (e) {
       debugPrint('Failed to refresh pending dates: $e');
-      if (mounted && markLoadingComplete && _isLoadingPendingDates) {
-        setState(() => _isLoadingPendingDates = false);
+      if (_currentHomeSession) {
+        setState(() {
+          _isLoadingPendingDates = false;
+          _pendingDatesError = _pendingDates.isEmpty
+              ? '目前無法讀取約會消息，請再試一次。'
+              : '更新失敗，暫時顯示上次的約會消息。';
+        });
+        _rememberSnapshot();
       }
     } finally {
       _pendingDatesRequestInFlight = false;
@@ -1000,25 +1259,43 @@ class _MatchingPageState extends State<MatchingPage>
         DriftCard(
           radius: kDriftRadiusLg,
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          child: _isLoadingPendingDates
-              ? const Padding(
+          child: Column(
+            children: [
+              if (_pendingDatesError != null)
+                Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _pendingDatesError!,
+                          key: const ValueKey('pending-dates-error'),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _pendingDatesRequestInFlight
+                            ? null
+                            : _refreshPendingDates,
+                        child: const Text('重試'),
+                      ),
+                    ],
+                  ),
+                ),
+              if (_isLoadingPendingDates)
+                const Padding(
                   padding: EdgeInsets.all(16),
                   child: TypingIndicator(label: '正在讀取最近消息'),
                 )
-              : _pendingDates.isEmpty
-              ? _buildRecentEmpty()
-              : Column(
-                  children: [
-                    for (
-                      var index = 0;
-                      index < _pendingDates.length;
-                      index++
-                    ) ...[
-                      if (index > 0) const Divider(height: 1),
-                      _buildPendingDateCard(_pendingDates[index]),
-                    ],
-                  ],
-                ),
+              else if (_pendingDates.isEmpty && _pendingDatesError == null)
+                _buildRecentEmpty()
+              else ...[
+                for (var index = 0; index < _pendingDates.length; index++) ...[
+                  if (index > 0) const Divider(height: 1),
+                  _buildPendingDateCard(_pendingDates[index]),
+                ],
+              ],
+            ],
+          ),
         ),
       ],
     );
@@ -1697,9 +1974,23 @@ class _MatchingPageState extends State<MatchingPage>
     List<String> explicitReasons = const [],
   }) async {
     final userId = _userId;
-    if (userId == null) return null;
+    if (userId == null ||
+        !_currentHomeSession ||
+        AppSession.instance.readOnly ||
+        _pendingInvitationActions.contains(invitation.matchId)) {
+      return null;
+    }
     setState(() => _pendingInvitationActions.add(invitation.matchId));
     try {
+      if (!_invitationsVerified) {
+        await _refreshHomeInvitations(userId, forceRefresh: true);
+        if (!_currentHomeSession ||
+            !_invitationsVerified ||
+            !_invitations.any((item) => item.matchId == invitation.matchId)) {
+          if (mounted) _showError('目前無法確認這張邀請的最新狀態，請更新後再試。');
+          return null;
+        }
+      }
       final decision = await _ayueV3Service.decideMatch(
         userId: userId,
         matchId: invitation.matchId,
@@ -1836,6 +2127,7 @@ class _MatchingPageState extends State<MatchingPage>
 
   @override
   void dispose() {
+    _flushHomeSnapshot();
     _dataSubscription?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _pendingDatesRefresh.dispose();

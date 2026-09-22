@@ -1,4 +1,6 @@
 import 'app_session.dart';
+import 'voice_operational_status.dart';
+import 'voice_message_attempts.dart';
 import 'dart:convert';
 
 import 'package:appwrite/appwrite.dart';
@@ -475,11 +477,24 @@ InterventionDirective? _receiverDirectiveFrom(
   return null;
 }
 
+class VoiceChatSend {
+  final ChatMessage? message;
+  final ChatSendOutcome outcome;
+  const VoiceChatSend(this.message, this.outcome);
+}
+
 class ChatServiceException implements Exception {
   final int statusCode;
   final String message;
+  final String? code;
+  final Map<String, dynamic> data;
 
-  const ChatServiceException(this.statusCode, this.message);
+  const ChatServiceException(
+    this.statusCode,
+    this.message, {
+    this.code,
+    this.data = const {},
+  });
 
   @override
   String toString() => message;
@@ -488,10 +503,14 @@ class ChatServiceException implements Exception {
 class RiskStateSnapshot {
   final String riskLevel;
   final int remainingCooldown;
+  final bool known;
+  final VoiceCooldown? cooldown;
 
   const RiskStateSnapshot({
     required this.riskLevel,
     required this.remainingCooldown,
+    this.known = true,
+    this.cooldown,
   });
 }
 
@@ -578,8 +597,11 @@ class ChatService {
   late final Databases _databases = Databases(AppwriteConfig.getClient());
   late final Realtime _realtime = Realtime(AppwriteConfig.getClient());
   final http.Client _client;
+  final VoiceStatusApi _voiceStatus;
 
-  ChatService({http.Client? client}) : _client = client ?? SessionHttpClient();
+  ChatService({http.Client? client, VoiceStatusApi? statusApi})
+    : _client = client ?? SessionHttpClient(),
+      _voiceStatus = statusApi ?? VoiceStatusApi.instance;
 
   static String get _baseUrl {
     if (configuredBaseUrl.isNotEmpty) {
@@ -605,10 +627,13 @@ class ChatService {
     String fallbackMessage,
   ) {
     final body = _decodeResponseMap(response);
-    final detail = body['detail']?.toString().trim();
+    final structured = statusMap(body['detail']);
+    final detail = (structured['message'] ?? body['detail'])?.toString().trim();
     throw ChatServiceException(
       response.statusCode,
       detail == null || detail.isEmpty ? fallbackMessage : detail,
+      code: structured['code']?.toString(),
+      data: structured,
     );
   }
 
@@ -773,6 +798,219 @@ class ChatService {
     }
   }
 
+  Future<VoiceChatSend> sendVoiceMessage({
+    required String senderId,
+    required String receiverId,
+    required String content,
+    VoiceStatusApi? statusApi,
+  }) async {
+    final api = statusApi ?? _voiceStatus;
+    final epoch = AppSession.instance.epoch;
+    final store = VoiceMessageAttempts.instance;
+    final attempt = await store.prepare(senderId, receiverId, content);
+    final attemptId = attempt['id'] as String;
+    ChatSendOutcome result(
+      String state,
+      String text,
+      VoiceCooldown cooldown, {
+      String? code,
+      String senderMessage = '',
+      bool riskAvailable = false,
+    }) => ChatSendOutcome(
+      delivery: state,
+      message:
+          '$text${senderMessage.isEmpty ? '' : ' $senderMessage'} ${cooldown.summary}',
+      errorCode: code,
+      cooldown: cooldown,
+      contactId: receiverId,
+      senderMessage: senderMessage,
+      riskAvailable: riskAvailable,
+    );
+    if (epoch != AppSession.instance.epoch) {
+      await store.clearOwner(senderId);
+      return VoiceChatSend(
+        null,
+        result(
+          'not_sent',
+          '登入狀態已變更，沒有傳送。',
+          VoiceCooldown(const {'state': 'unknown'}),
+          code: 'unauthenticated',
+        ),
+      );
+    }
+    final snapshot = await api.chat(
+      receiverId,
+      attemptId: attempt['state'] == 'unknown' ? attemptId : '',
+    );
+    final data = statusMap(snapshot['data']);
+    final cooldown = VoiceCooldown(statusMap(data['cooldown']));
+    final previousDelivery = statusMap(data['delivery']);
+    if (epoch != AppSession.instance.epoch) {
+      await store.clearOwner(senderId);
+      return VoiceChatSend(
+        null,
+        result('not_sent', '登入狀態已變更，沒有傳送。', cooldown, code: 'unauthenticated'),
+      );
+    }
+    if (attempt['state'] == 'unknown') {
+      final state = previousDelivery['state']?.toString() ?? 'unknown';
+      if (state == 'delivered' || state == 'blocked') {
+        await store.save(senderId, receiverId, {
+          ...attempt,
+          'state': state,
+          if (state == 'delivered') 'text': '',
+        });
+      }
+      return VoiceChatSend(
+        null,
+        result(
+          state,
+          state == 'delivered'
+              ? '已確認先前訊息已送出，沒有重複傳送。'
+              : state == 'blocked'
+              ? '已確認先前訊息內容被攔截，沒有重送。'
+              : '尚無法確認先前訊息是否送出，沒有重新傳送。',
+          cooldown,
+          code: state == 'delivered'
+              ? null
+              : state == 'blocked'
+              ? 'risk_blocked'
+              : 'delivery_unknown',
+        ),
+      );
+    }
+    if (!cooldown.known || cooldown.active) {
+      return VoiceChatSend(
+        null,
+        result(
+          'not_sent',
+          '訊息尚未送出，草稿已保留。',
+          cooldown,
+          code: cooldown.active
+              ? 'risk_cooldown'
+              : snapshot['error_code']?.toString() ?? 'risk_unavailable',
+        ),
+      );
+    }
+    // Persist uncertainty before issuing HTTP, including app termination mid-request.
+    await store.save(senderId, receiverId, {...attempt, 'state': 'unknown'});
+    if (epoch != AppSession.instance.epoch) {
+      await store.clearOwner(senderId);
+      return VoiceChatSend(
+        null,
+        result('not_sent', '登入狀態已變更，沒有傳送。', cooldown, code: 'unauthenticated'),
+      );
+    }
+    try {
+      final sent = await sendMessage(
+        senderId: senderId,
+        receiverId: receiverId,
+        content: content,
+        clientMessageId: attemptId,
+      );
+      final state = sent.riskDelivery == 'blocked' || sent.isFailed
+          ? 'blocked'
+          : 'delivered';
+      if (epoch != AppSession.instance.epoch) {
+        return VoiceChatSend(sent, result(state, '傳送結果已收到；登入狀態已變更。', cooldown));
+      }
+      await store.save(senderId, receiverId, {
+        ...attempt,
+        'state': state,
+        if (state == 'delivered') 'text': '',
+      });
+      final latest = await api.chat(receiverId, attemptId: attemptId);
+      final current = VoiceCooldown(
+        statusMap(statusMap(latest['data'])['cooldown']),
+      );
+      final senderDirective = sent.senderReceipt?.senderDirective;
+      final senderText = senderDirective?.suppressed == true
+          ? ''
+          : senderDirective?.body ?? '';
+      return VoiceChatSend(
+        sent,
+        result(
+          state,
+          state == 'delivered' ? '訊息已送出。' : '這則訊息內容被攔截，沒有送出。',
+          current,
+          code: state == 'blocked' ? 'risk_blocked' : null,
+          senderMessage: senderText,
+          riskAvailable: sent.riskLevel != 'unavailable',
+        ),
+      );
+    } on ChatServiceException catch (error) {
+      final definite =
+          const {
+            'risk_cooldown',
+            'risk_unavailable',
+            'contact_unavailable',
+            'agent_quota_exhausted',
+            'agent_quota_unavailable',
+          }.contains(error.code) ||
+          error.statusCode == 403;
+      if (definite) {
+        if (epoch == AppSession.instance.epoch) {
+          await store.save(senderId, receiverId, {
+            ...attempt,
+            'state': 'not_sent',
+          });
+        }
+        return VoiceChatSend(
+          null,
+          result(
+            'not_sent',
+            error.message,
+            VoiceCooldown(statusMap(error.data['cooldown'])),
+            code: error.code ?? 'contact_unavailable',
+          ),
+        );
+      }
+    } catch (_) {
+      /* Reconcile ambiguous transport failures below. */
+    }
+    if (epoch != AppSession.instance.epoch) {
+      await store.clearOwner(senderId);
+      return VoiceChatSend(
+        null,
+        result(
+          'unknown',
+          '登入狀態已變更，請回到原帳號查詢傳送結果。',
+          VoiceCooldown(const {'state': 'unknown'}),
+          code: 'unauthenticated',
+        ),
+      );
+    }
+    final latest = await api.chat(receiverId, attemptId: attemptId);
+    final latestData = statusMap(latest['data']);
+    final state =
+        statusMap(latestData['delivery'])['state']?.toString() ?? 'unknown';
+    if (epoch == AppSession.instance.epoch &&
+        (state == 'delivered' || state == 'blocked')) {
+      await store.save(senderId, receiverId, {
+        ...attempt,
+        'state': state,
+        if (state == 'delivered') 'text': '',
+      });
+    }
+    return VoiceChatSend(
+      null,
+      result(
+        state,
+        state == 'delivered'
+            ? '已確認訊息已送出，沒有重複傳送。'
+            : state == 'blocked'
+            ? '訊息內容被攔截，沒有送出。'
+            : '暫時無法確認是否送出，已保留草稿，請先查詢傳送結果。',
+        VoiceCooldown(statusMap(latestData['cooldown'])),
+        code: state == 'delivered'
+            ? null
+            : state == 'blocked'
+            ? 'risk_blocked'
+            : 'delivery_unknown',
+      ),
+    );
+  }
+
   RealtimeSubscription? subscribeToMessages() {
     try {
       return _realtime.subscribe([
@@ -901,6 +1139,12 @@ class ChatService {
     return RiskStateSnapshot(
       riskLevel: body['risk_level']?.toString() ?? 'safe',
       remainingCooldown: remaining < 0 ? 0 : remaining,
+      known: body['cooldown'] == null
+          ? rawRemaining != null
+          : VoiceCooldown(statusMap(body['cooldown'])).known,
+      cooldown: body['cooldown'] == null
+          ? null
+          : VoiceCooldown(statusMap(body['cooldown'])),
     );
   }
 

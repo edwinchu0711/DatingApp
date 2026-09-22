@@ -16,11 +16,15 @@ import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:appwrite/appwrite.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../services/chat_image_cache.dart';
 import '../services/chat_list_cache.dart';
 import '../services/chat_service.dart';
+import '../services/chat_draft_repository.dart';
+import '../services/voice_operational_status.dart';
+import '../services/voice_message_attempts.dart';
 import '../services/image_optimization_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../services/notification_api_service.dart';
@@ -120,6 +124,7 @@ class ChatRoomPage extends StatefulWidget {
   final int mediatorUnreadCount;
   final ChatService? chatService;
   final MatchmakingApiService? matchmakingService;
+  final VoiceStatusApi? statusApi;
   final DateTime Function()? now;
 
   const ChatRoomPage({
@@ -131,6 +136,7 @@ class ChatRoomPage extends StatefulWidget {
     this.mediatorUnreadCount = 0,
     this.chatService,
     this.matchmakingService,
+    this.statusApi,
     this.now,
   });
 
@@ -172,6 +178,15 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       AppSession.instance.userId == widget.currentUserId;
 
   final TextEditingController _messageController = TextEditingController();
+  late final ChatDraftRepository _drafts = ChatDraftRepository();
+  late final int _draftTicket = _drafts.cache.generation(widget.currentUserId);
+  final Map<String, ManualChatAttempt> _manualAttempts = {};
+  final Set<String> _checkingDelivery = {};
+  bool _draftReady = false;
+  bool _manualPreparing = false;
+  String? _editingAttemptId;
+  Timer? _draftTimer;
+  String? _historyError;
   final ScrollController _scrollController = ScrollController();
   final FocusNode _messageFocusNode = FocusNode();
   List<ChatMessage> _messages = [];
@@ -198,6 +213,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   final SenderCooldownController _senderCooldown = SenderCooldownController();
   final SenderCooldownCache _senderCooldownCache = SenderCooldownCache();
   bool _cooldownCacheReady = false;
+  ChatSendOutcome? _lastVoiceOutcome;
 
   // 收件方介入狀態（指令驅動）
   // 初次載入只建立歷史基線；停留期間才顯示新收到的 receiver directive。
@@ -234,6 +250,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     unawaited(_loadNotificationPreference());
     _hasMediatorUnread = widget.mediatorUnreadCount > 0;
     _scrollController.addListener(_onScrollChanged);
+    _messageController.addListener(_queueDraftSave);
     _openCachedConversation();
     final cachedCooldown = _senderCooldownCache.peekRemaining(
       widget.currentUserId,
@@ -244,6 +261,67 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       _cooldownCacheReady = true;
     }
     unawaited(_restoreCachedCooldownThenSync());
+    unawaited(_restoreManualDraft());
+  }
+
+  Future<void> _restoreManualDraft() async {
+    final snapshot = await _drafts.load(
+      widget.currentUserId,
+      widget.otherUserId,
+    );
+    if (!_currentSession) return;
+    setState(() {
+      _manualAttempts.addEntries(
+        snapshot.attempts.map((a) => MapEntry(a.id, a)),
+      );
+      _draftReady = true;
+      if (_messageController.text.isEmpty) {
+        _messageController.text = snapshot.text.isNotEmpty
+            ? snapshot.text
+            : snapshot.attempts.isEmpty
+            ? ''
+            : snapshot.attempts.last.text;
+        _editingAttemptId = snapshot.attempts.lastOrNull?.id;
+      }
+    });
+    if (snapshot.attempts.isEmpty) await _restoreVoiceDraft();
+  }
+
+  void _queueDraftSave() {
+    if (!_draftReady || !_currentSession) return;
+    _draftTimer?.cancel();
+    _draftTimer = Timer(const Duration(milliseconds: 200), _saveDraft);
+  }
+
+  Future<void> _saveDraft() {
+    _draftTimer?.cancel();
+    if (!_draftReady || AppSession.instance.epoch != _sessionEpoch) {
+      return Future.value();
+    }
+    return _drafts.save(
+      widget.currentUserId,
+      widget.otherUserId,
+      ChatDraftSnapshot(
+        text: _messageController.text,
+        attempts: _manualAttempts.values.toList(),
+      ),
+      ticket: _draftTicket,
+    );
+  }
+
+  Future<void> _restoreVoiceDraft() async {
+    final draft = await VoiceMessageAttempts.instance.last(
+      widget.currentUserId,
+      widget.otherUserId,
+    );
+    if (!mounted ||
+        !_currentSession ||
+        _messageController.text.isNotEmpty ||
+        draft['state'] == 'delivered') {
+      return;
+    }
+    final text = draft['text']?.toString() ?? '';
+    if (text.isNotEmpty) _messageController.text = text;
   }
 
   @override
@@ -516,6 +594,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         userId: widget.currentUserId,
       );
       if (!mounted) return;
+      if (!snapshot.known) return;
       final skippedForTesting = await RiskTestControls.isCooldownSkipped(
         userId: widget.currentUserId,
         conversationId: conversationId,
@@ -525,6 +604,22 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       if (skippedForTesting) {
         await _senderCooldownCache.clear(widget.currentUserId, conversationId);
         _senderCooldown.stop();
+        return;
+      }
+      if (snapshot.cooldown != null) {
+        // Versioned authority replaces old device-clock estimates, including
+        // an explicit clear. Unknown snapshots returned above never unlock.
+        final seconds = snapshot.cooldown!.remainingSeconds;
+        await _senderCooldownCache.remember(
+          widget.currentUserId,
+          conversationId,
+          seconds,
+        );
+        if (!mounted) return;
+        if (_showImagePicker && seconds > 0) {
+          setState(() => _showImagePicker = false);
+        }
+        _senderCooldown.start(seconds);
         return;
       }
       final effective = await _senderCooldownCache.mergeServerRemaining(
@@ -701,7 +796,10 @@ class _ChatRoomPageState extends State<ChatRoomPage>
           otherUserId: widget.otherUserId,
         );
       }
-      final changed = _isLoading || !_sameMessages(_messages, reconciled);
+      final changed =
+          _isLoading ||
+          _historyError != null ||
+          !_sameMessages(_messages, reconciled);
       if (!changed) return;
       final previousById = {
         for (final message in _messages) message.id: message,
@@ -720,6 +818,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       setState(() {
         _messages = reconciled;
         _isLoading = false;
+        _historyError = null;
       });
       await _syncReceiverFeedbackState(reconciled);
       if (!mounted) return;
@@ -757,7 +856,14 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       }
     } catch (e) {
       debugPrint('Error loading messages: $e');
-      if (mounted) setState(() => _isLoading = false);
+      if (_currentSession) {
+        setState(() {
+          _isLoading = false;
+          _historyError = _messages.isEmpty
+              ? '目前無法讀取對話，請再試一次。'
+              : '更新失敗，暫時顯示上次的對話。';
+        });
+      }
     } finally {
       _historyInFlight = false;
     }
@@ -874,6 +980,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     AppVoiceAction action,
     AppVoiceTarget? target,
   ) async {
+    final recipientName = widget.otherUserName;
     if (action.intent != 'chat.request_send') {
       return const AppVoiceActionResult.failure(
         '目前聊天室不支援這個語音操作。',
@@ -927,8 +1034,20 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     if (!mounted) {
       return const AppVoiceActionResult.failure('聊天室已關閉，訊息沒有送出。');
     }
-    final sent = await _sendMessage();
-    interaction.clearRegisteredText(const <String>['voice.chat.composer']);
+    _lastVoiceOutcome = null;
+    final sent = await _sendMessage(voice: true);
+    if (sent && mounted && ModalRoute.of(context)?.isCurrent != false) {
+      interaction.clearRegisteredText(const <String>['voice.chat.composer']);
+    }
+    final outcome = _lastVoiceOutcome;
+    if (outcome != null) {
+      return AppVoiceActionResult(
+        outcome.sent,
+        '$recipientName：${outcome.message}',
+        errorCode: outcome.errorCode,
+        data: outcome.data,
+      );
+    }
     return sent
         ? AppVoiceActionResult.success('訊息已傳送給${widget.otherUserName}。')
         : const AppVoiceActionResult.failure(
@@ -937,10 +1056,344 @@ class _ChatRoomPageState extends State<ChatRoomPage>
           );
   }
 
-  Future<bool> _sendMessage() async {
-    if (!roomActionsEnabled || _senderCooldown.isCooling) return false;
+  Future<bool> _sendManualMessage({ManualChatAttempt? retry}) async {
+    if (!roomActionsEnabled ||
+        _senderCooldown.isCooling ||
+        !_draftReady ||
+        _manualPreparing) {
+      return false;
+    }
+    final text = retry?.text ?? _messageController.text.trim();
+    if (text.isEmpty) return false;
+    final previous = _manualAttempts.values
+        .where((a) => a.text == text)
+        .lastOrNull;
+    if (previous?.delivery == ManualChatDelivery.unknown) {
+      await _confirmManualDelivery(previous!);
+      return false;
+    }
+    if (previous?.delivery == ManualChatDelivery.sending) return false;
+    if (previous?.delivery == ManualChatDelivery.blocked) {
+      _showInlineNotice('這段內容未通過安全檢查，請調整文字後再送出。', isError: true);
+      return false;
+    }
+    setState(() => _manualPreparing = true);
+    try {
+      // Preserve the existing receipt reconciliation for a voice draft that the
+      // user chooses to send with the keyboard.
+      final voiceDraft = await VoiceMessageAttempts.instance.last(
+        widget.currentUserId,
+        widget.otherUserId,
+      );
+      if (!_currentSession) return false;
+      if (voiceDraft['state'] == 'unknown' && voiceDraft['text'] == text) {
+        if (_messageController.text.trim() != text) return false;
+        return _sendMessage(voice: true);
+      }
+      final local = ChatMessage.local(
+        senderId: widget.currentUserId,
+        receiverId: widget.otherUserId,
+        roomId: _conversationId,
+        content: text,
+        id: previous?.id,
+      ).copyWith(isPending: true);
+      final attempt = ManualChatAttempt(
+        id: local.id,
+        text: text,
+        createdAt: previous?.createdAt ?? local.timestamp,
+        delivery: ManualChatDelivery.sending,
+      );
+      setState(() {
+        final edited = _manualAttempts[_editingAttemptId];
+        if (edited != null &&
+            edited.text != text &&
+            edited.delivery != ManualChatDelivery.unknown &&
+            edited.delivery != ManualChatDelivery.sending) {
+          _manualAttempts.remove(edited.id);
+          _messages.removeWhere((m) => m.id == edited.id);
+        }
+        _editingAttemptId = null;
+        _manualAttempts[attempt.id] = attempt;
+        _messages.removeWhere((m) => m.id == attempt.id);
+        _messages.insert(0, local);
+        _userScrolledAway = false;
+      });
+      if (_messageController.text.trim() == text) _messageController.clear();
+      await _saveDraft();
+      if (!_currentSession) return false;
+      _scrollToBottomIfNear();
+      try {
+        final result = await _chatService.sendMessage(
+          senderId: widget.currentUserId,
+          receiverId: widget.otherUserId,
+          content: text,
+          clientMessageId: attempt.id,
+        );
+        if (!_currentSession) return !result.isFailed;
+        final directive = result.senderReceipt?.senderDirective;
+        if (result.isFailed) {
+          final blocked =
+              result.riskLevel != 'unavailable' ||
+              result.riskDelivery == 'blocked';
+          _retainManualAttempt(
+            attempt,
+            blocked ? ManualChatDelivery.blocked : ManualChatDelivery.notSent,
+          );
+          if (blocked) unawaited(_loadMessages());
+          if (directive != null && !directive.suppressed) {
+            await _presentSenderDirective(directive, result.triggeredByMsgId);
+          }
+          return false;
+        }
+        setState(() {
+          _manualAttempts.remove(attempt.id);
+          final index = _messages.indexWhere((m) => m.id == attempt.id);
+          if (index >= 0) {
+            _messages[index] = result.copyWith(
+              isPending: false,
+              isFailed: false,
+            );
+          }
+        });
+        await _saveDraft();
+        if (directive != null && !directive.suppressed && mounted) {
+          await _presentSenderDirective(directive, result.triggeredByMsgId);
+        }
+        return true;
+      } catch (error) {
+        if (!_currentSession) return false;
+        final definite =
+            error is ChatServiceException &&
+            (error.statusCode == 403 ||
+                const {
+                  'risk_cooldown',
+                  'risk_unavailable',
+                  'contact_unavailable',
+                  'agent_quota_exhausted',
+                  'agent_quota_unavailable',
+                }.contains(error.code));
+        final blocked =
+            error is ChatServiceException && error.code == 'risk_blocked';
+        _retainManualAttempt(
+          attempt,
+          blocked
+              ? ManualChatDelivery.blocked
+              : definite
+              ? ManualChatDelivery.notSent
+              : ManualChatDelivery.unknown,
+        );
+        return false;
+      }
+    } finally {
+      _manualPreparing = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  void _retainManualAttempt(
+    ManualChatAttempt attempt,
+    ManualChatDelivery delivery,
+  ) {
+    setState(() {
+      _manualAttempts[attempt.id] = attempt.withDelivery(delivery);
+      final index = _messages.indexWhere((m) => m.id == attempt.id);
+      if (index >= 0) {
+        if (delivery == ManualChatDelivery.blocked) {
+          _messages.removeAt(index);
+        } else {
+          _messages[index] = _messages[index].copyWith(
+            isPending: false,
+            isFailed: true,
+          );
+        }
+      }
+    });
+    if (_messageController.text.isEmpty) {
+      _messageController.text = attempt.text;
+      _editingAttemptId = attempt.id;
+    }
+    unawaited(_saveDraft());
+  }
+
+  Future<void> _confirmManualDelivery(ManualChatAttempt attempt) async {
+    if (!_currentSession || !_checkingDelivery.add(attempt.id)) return;
+    setState(() {});
+    try {
+      final response = await (widget.statusApi ?? VoiceStatusApi.instance).chat(
+        widget.otherUserId,
+        attemptId: attempt.id,
+      );
+      if (!_currentSession) return;
+      final delivery = statusMap(
+        statusMap(response['data'])['delivery'],
+      )['state'];
+      if (delivery == 'delivered') {
+        setState(() {
+          _manualAttempts.remove(attempt.id);
+          final index = _messages.indexWhere((m) => m.id == attempt.id);
+          if (index >= 0) {
+            _messages[index] = _messages[index].copyWith(
+              isFailed: false,
+              isPending: false,
+            );
+          }
+        });
+        if (_messageController.text.trim() == attempt.text) {
+          _messageController.clear();
+        }
+        await _saveDraft();
+        if (!_currentSession) return;
+        _showInlineNotice('已確認訊息送出，沒有重複傳送。');
+        unawaited(_loadMessages());
+      } else if (delivery == 'blocked' || delivery == 'not_sent') {
+        _retainManualAttempt(
+          attempt,
+          delivery == 'blocked'
+              ? ManualChatDelivery.blocked
+              : ManualChatDelivery.notSent,
+        );
+        if (delivery == 'blocked') unawaited(_loadMessages());
+      } else {
+        _showInlineNotice('尚無法確認是否送出，文字已保留，沒有重新傳送。', isError: true);
+      }
+    } finally {
+      _checkingDelivery.remove(attempt.id);
+      if (mounted) setState(() {});
+    }
+  }
+
+  Widget _buildAttemptActions(ManualChatAttempt attempt) {
+    final sending = attempt.delivery == ManualChatDelivery.sending;
+    final checking = _checkingDelivery.contains(attempt.id);
+    final label = switch (attempt.delivery) {
+      ManualChatDelivery.sending => '傳送中…',
+      ManualChatDelivery.unknown => '尚未確認是否送出，文字已保留',
+      ManualChatDelivery.notSent => '尚未送出，文字已保留',
+      ManualChatDelivery.blocked => '內容未通過安全檢查，請編輯後再送',
+    };
+    return Column(
+      key: ValueKey('manual-attempt-${attempt.id}'),
+      crossAxisAlignment: CrossAxisAlignment.end,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: AppFontSize.small,
+              color: DreamyColors.textSubColor(context),
+            ),
+          ),
+        ),
+        if (!sending)
+          Wrap(
+            alignment: WrapAlignment.end,
+            children: [
+              TextButton(
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: attempt.text));
+                  if (mounted) _showInlineNotice('已複製文字。');
+                },
+                child: const Text('複製'),
+              ),
+              TextButton(
+                onPressed: () {
+                  if (_messageController.text.isNotEmpty &&
+                      _messageController.text.trim() != attempt.text) {
+                    _showInlineNotice('輸入框已有草稿，請先保留目前的文字，再編輯這則訊息。');
+                    return;
+                  }
+                  _messageController.value = TextEditingValue(
+                    text: attempt.text,
+                    selection: TextSelection.collapsed(
+                      offset: attempt.text.length,
+                    ),
+                  );
+                  _editingAttemptId = attempt.id;
+                  _messageFocusNode.requestFocus();
+                },
+                child: const Text('編輯'),
+              ),
+              if (attempt.delivery == ManualChatDelivery.notSent)
+                TextButton(
+                  onPressed: !roomActionsEnabled || _senderCooldown.isCooling
+                      ? null
+                      : () => _sendManualMessage(retry: attempt),
+                  child: const Text('重新傳送'),
+                ),
+              if (attempt.delivery == ManualChatDelivery.unknown)
+                TextButton(
+                  onPressed: checking
+                      ? null
+                      : () => _confirmManualDelivery(attempt),
+                  child: Text(checking ? '確認中…' : '確認傳送狀態'),
+                ),
+            ],
+          ),
+      ],
+    );
+  }
+
+  Widget _buildRestoredAttempts() {
+    final attempts = _manualAttempts.values.where(
+      (a) =>
+          a.delivery != ManualChatDelivery.sending &&
+          !_messages.any((m) => m.id == a.id),
+    );
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 180),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final attempt in attempts)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    attempt.text,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  _buildAttemptActions(attempt),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHistoryError() => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            _historyError!,
+            key: const ValueKey('chat-history-error'),
+          ),
+        ),
+        TextButton(
+          onPressed: _historyInFlight ? null : _loadMessages,
+          child: const Text('重試'),
+        ),
+      ],
+    ),
+  );
+
+  Future<bool> _sendMessage({bool voice = false}) async {
+    if (!voice) return _sendManualMessage();
+    if (!roomActionsEnabled || (!voice && _senderCooldown.isCooling)) {
+      return false;
+    }
     final text = _messageController.text.trim();
     if (text.isEmpty) return false;
+    final sender = widget.currentUserId;
+    final recipient = widget.otherUserId;
+    // Clear before the first await, preserving the original double-tap guard.
     _messageController.clear();
 
     final localMsg = ChatMessage.local(
@@ -963,18 +1416,67 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     }
 
     try {
-      final result = await _chatService.sendMessage(
-        senderId: widget.currentUserId,
-        receiverId: widget.otherUserId,
-        content: text,
-        clientMessageId: localMsg.id,
-      );
+      final prior = await VoiceMessageAttempts.instance.last(sender, recipient);
+      if (!mounted ||
+          !_currentSession ||
+          widget.currentUserId != sender ||
+          widget.otherUserId != recipient) {
+        return false;
+      }
+      // A manual retry of an uncertain voice draft also reconciles its receipt.
+      voice = voice || (prior['state'] == 'unknown' && prior['text'] == text);
+      final voiceResult = voice
+          ? await _chatService.sendVoiceMessage(
+              senderId: widget.currentUserId,
+              receiverId: widget.otherUserId,
+              content: text,
+            )
+          : null;
+      if (voiceResult != null) {
+        _lastVoiceOutcome = voiceResult.outcome;
+        if (!mounted ||
+            !_currentSession ||
+            widget.otherUserId != recipient ||
+            ModalRoute.of(context)?.isCurrent == false) {
+          return voiceResult.outcome.sent;
+        }
+        if (voiceResult.message == null) {
+          if (mounted) {
+            setState(() => _messages.removeWhere((m) => m.id == localMsg.id));
+            if (!voiceResult.outcome.sent && _messageController.text.isEmpty) {
+              _messageController.text = text;
+            }
+            _showInlineNotice(
+              voiceResult.outcome.message,
+              isError: !voiceResult.outcome.sent,
+            );
+            if (voiceResult.outcome.cooldown.active) {
+              _senderCooldown.start(
+                voiceResult.outcome.cooldown.remainingSeconds,
+              );
+            }
+            if (voiceResult.outcome.sent) unawaited(_loadMessages());
+          }
+          return voiceResult.outcome.sent;
+        }
+      }
+      final result =
+          voiceResult?.message ??
+          await _chatService.sendMessage(
+            senderId: widget.currentUserId,
+            receiverId: widget.otherUserId,
+            content: text,
+            clientMessageId: localMsg.id,
+          );
 
       if (!mounted) return !result.isFailed;
       final receipt = result.senderReceipt;
       final senderDirective = receipt?.senderDirective;
 
       if (result.isFailed) {
+        if (voice && _messageController.text.isEmpty) {
+          _messageController.text = text;
+        }
         final idx = _messages.indexWhere((m) => m.id == localMsg.id);
         final wasBlocked =
             result.riskLevel == 'blocked' || result.riskDelivery == 'blocked';
@@ -992,10 +1494,15 @@ class _ChatRoomPageState extends State<ChatRoomPage>
           });
         }
         if (senderDirective != null && !senderDirective.suppressed) {
-          await _presentSenderDirective(
+          final presentation = _presentSenderDirective(
             senderDirective,
             result.triggeredByMsgId,
           );
+          if (voice) {
+            unawaited(presentation);
+          } else {
+            await presentation;
+          }
           return false;
         }
         _showInlineNotice(
@@ -1016,12 +1523,23 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         });
       }
       if (senderDirective != null && !senderDirective.suppressed) {
-        await _presentSenderDirective(senderDirective, result.triggeredByMsgId);
+        final presentation = _presentSenderDirective(
+          senderDirective,
+          result.triggeredByMsgId,
+        );
+        if (voice) {
+          unawaited(presentation);
+        } else {
+          await presentation;
+        }
       }
       return true;
     } catch (e) {
       debugPrint('Failed to send: $e');
       if (!mounted) return false;
+      if (voice && _messageController.text.isEmpty) {
+        _messageController.text = text;
+      }
       final idx = _messages.indexWhere((m) => m.id == localMsg.id);
       if (idx >= 0) {
         setState(() {
@@ -1296,6 +1814,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       autoSelectSingle: true,
       actions: const [
         'chat.open',
+        'chat.status.query',
         'chat.request_send',
         'ayue.private_query',
         'date.query',
@@ -1312,6 +1831,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
           localId: widget.otherUserId,
           actions: const [
             'chat.open',
+            'chat.status.query',
             'chat.request_send',
             'ayue.private_query',
             'date.query',
@@ -1359,9 +1879,12 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                   onAction: _handleReceiverAction,
                 ),
               if (_receiverCardTarget == null) _buildAmbientSlot(),
+              if (_historyError != null) _buildHistoryError(),
               Expanded(
                 child: _isLoading
                     ? const Center(child: TypingIndicator(label: '正在打開聊天室'))
+                    : _messages.isEmpty && _historyError != null
+                    ? const SizedBox.expand()
                     : _messages.isEmpty && !_history.hasMore
                     ? const Center(
                         child: Padding(
@@ -1418,6 +1941,12 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                       ),
               ),
               if (_noticeMessage != null) _buildInlineNotice(),
+              if (_manualAttempts.values.any(
+                (a) =>
+                    a.delivery != ManualChatDelivery.sending &&
+                    !_messages.any((m) => m.id == a.id),
+              ))
+                _buildRestoredAttempts(),
               _buildBottomInputArea(),
               AnimatedSize(
                 duration: const Duration(milliseconds: 250),
@@ -1797,7 +2326,19 @@ class _ChatRoomPageState extends State<ChatRoomPage>
             ],
           ],
           if (isMe) timeWidget,
-          Flexible(child: messageBody),
+          Flexible(
+            child: Column(
+              crossAxisAlignment: isMe
+                  ? CrossAxisAlignment.end
+                  : CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                messageBody,
+                if (_manualAttempts[message.id] case final attempt?)
+                  _buildAttemptActions(attempt),
+              ],
+            ),
+          ),
           if (!isMe) timeWidget,
         ],
       ),
@@ -2189,7 +2730,11 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                             AppVoiceInteractionAnchor(
                               anchorIds: const <String>['voice.chat.send'],
                               child: GlowButton(
-                                onPressed: !roomActionsEnabled || controlsLocked
+                                onPressed:
+                                    !roomActionsEnabled ||
+                                        controlsLocked ||
+                                        _manualPreparing ||
+                                        !_draftReady
                                     ? null
                                     : _sendMessage,
                                 height: isDrift ? 38 : 48,
@@ -2220,6 +2765,9 @@ class _ChatRoomPageState extends State<ChatRoomPage>
 
   @override
   void dispose() {
+    unawaited(_saveDraft());
+    _draftTimer?.cancel();
+    _messageController.removeListener(_queueDraftSave);
     unawaited(
       PushNotificationService.instance.clearActiveChat(
         surface: NotificationSurface.pair,

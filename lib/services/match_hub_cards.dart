@@ -1,4 +1,64 @@
 /// Invitation-only projections. Chat messages are never inbox entries.
+Map<String, dynamic> publicHubCard(Map<String, dynamic> card) {
+  if (hubStatus(card) == 'accepted') return Map<String, dynamic>.from(card);
+  const identityFields = {
+    'counterparty_nickname',
+    'counterparty_name',
+    'matched_user_name',
+    'other_name',
+    'nickname',
+    'display_name',
+  };
+  final names = <String>{};
+  void collect(Object? value) {
+    if (value is Map) {
+      for (final entry in value.entries) {
+        if (identityFields.contains(entry.key) &&
+            entry.value is String &&
+            (entry.value as String).trim().isNotEmpty) {
+          names.add((entry.value as String).trim());
+        } else if (entry.value is Map || entry.value is List) {
+          collect(entry.value);
+        }
+      }
+    } else if (value is List) {
+      for (final item in value) {
+        collect(item);
+      }
+    }
+  }
+
+  collect(card);
+  final ordered = names.toList()..sort((a, b) => b.length.compareTo(a.length));
+  Object? clean(Object? value, [String key = '']) {
+    if (identityFields.contains(key)) return '';
+    if (value is Map) {
+      return {
+        for (final entry in value.entries)
+          '${entry.key}': clean(entry.value, '${entry.key}'),
+      };
+    }
+    if (value is List) return [for (final item in value) clean(item, key)];
+    if (value is String &&
+        !key.endsWith('_id') &&
+        !key.endsWith('_ids') &&
+        key != 'id' &&
+        key != 'ref') {
+      var text = value;
+      for (final name in ordered) {
+        final pattern = RegExp(r'^[A-Za-z0-9]+$').hasMatch(name)
+            ? '(?<![A-Za-z0-9])${RegExp.escape(name)}(?![A-Za-z0-9])'
+            : RegExp.escape(name);
+        text = text.replaceAll(RegExp(pattern), '對方');
+      }
+      return text;
+    }
+    return value;
+  }
+
+  return Map<String, dynamic>.from(clean(card) as Map);
+}
+
 String hubMatchId(Map<String, dynamic> card) =>
     '${card['match_id'] ?? ''}'.trim();
 
@@ -122,7 +182,7 @@ List<Map<String, dynamic>> mergeHubCards(
     if (id.isEmpty) continue;
     final previous = result[id];
     if (previous == null || _newerHubCard(card, previous)) {
-      result[id] = Map<String, dynamic>.from(card);
+      result[id] = publicHubCard(card);
     }
   }
   final cards = result.values.toList();

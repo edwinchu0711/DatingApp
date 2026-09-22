@@ -19,6 +19,7 @@ String _firstNonEmptyInvitationText(Iterable<Object?> values) {
 /// ``opening`` remain read-time fallbacks for older or partially projected
 /// cards; empty values never mask a later usable value.
 String matchHubInvitationReason(Map<String, dynamic> card) {
+  card = publicHubCard(card);
   final reasons = card['reasons'];
   return _firstNonEmptyInvitationText([
     card['viewer_reason'],
@@ -64,7 +65,9 @@ class MatchHubInvitationCard extends StatelessWidget {
         card['stage'] == 'incoming_decision';
     final color = DreamyColors.textPrimaryColor(context);
     final reason = matchHubInvitationReason(card);
-    final name = '${card['counterparty_nickname'] ?? ''}'.trim();
+    final name = hubStatus(card) == 'accepted'
+        ? '${card['counterparty_nickname'] ?? ''}'.trim()
+        : '';
     final disabled = busy || readOnly || refreshing;
     final accept = event
         ? (receiver ? '有興趣，認識看看' : '有興趣，幫我問問')
@@ -77,7 +80,7 @@ class MatchHubInvitationCard extends StatelessWidget {
     return Semantics(
       container: true,
       child: GlassCard(
-        radius: 20,
+        radius: 22,
         padding: EdgeInsets.zero,
         border: Border.all(
           color: focused
@@ -88,32 +91,64 @@ class MatchHubInvitationCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+            Container(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+              decoration: BoxDecoration(
+                color: DreamyColors.brand(context).withValues(alpha: .055),
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(22),
+                ),
+              ),
+              child: Row(
                 children: [
-                  Text(
-                    refreshing ? '正在更新這張邀請…' : hubStatusLabel(card),
-                    style: TextStyle(color: color, fontWeight: FontWeight.w600),
-                  ),
-                  if (focused) ...[
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.bookmark_rounded,
-                          size: 18,
-                          color: DreamyColors.brand(context),
-                        ),
-                        const SizedBox(width: 6),
-                        const Expanded(child: Text('剛剛對話提到的邀請')),
-                      ],
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
                     ),
-                  ],
+                    decoration: BoxDecoration(
+                      color: DreamyColors.brand(context).withValues(alpha: .10),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      refreshing ? '更新中' : hubStatusLabel(card),
+                      style: TextStyle(
+                        color: DreamyColors.textPrimaryColor(context),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  if (focused)
+                    Icon(
+                      Icons.bookmark_rounded,
+                      size: 17,
+                      color: DreamyColors.brand(context),
+                    ),
+                  const SizedBox(width: 5),
+                  Text(
+                    event
+                        ? '活動同行'
+                        : kind == HubInvitationKind.topic
+                        ? '話題牽線'
+                        : '為你推薦',
+                    style: TextStyle(
+                      color: DreamyColors.textSubColor(context),
+                      fontSize: 11,
+                    ),
+                  ),
                 ],
               ),
             ),
+            if (focused)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                child: Text(
+                  '剛剛對話提到的邀請',
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              ),
             switch (kind) {
               HubInvitationKind.person => _personHeader(context, name),
               HubInvitationKind.topic => _topicHeader(context, topic),
@@ -125,7 +160,47 @@ class MatchHubInvitationCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (reason.isNotEmpty)
-                    Text(reason, style: TextStyle(color: color, height: 1.6)),
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: DreamyColors.surface2(
+                          context,
+                        ).withValues(alpha: .65),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.auto_awesome_outlined,
+                                size: 15,
+                                color: DreamyColors.brand(context),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '阿月的小觀察',
+                                style: TextStyle(
+                                  color: DreamyColors.textSubColor(context),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            reason,
+                            style: TextStyle(
+                              color: color,
+                              height: 1.65,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   if (event && isCurrentHubInvitation(card)) ...[
                     const SizedBox(height: 12),
                     Text(
@@ -166,7 +241,19 @@ class MatchHubInvitationCard extends StatelessWidget {
                     OutlinedButton(
                       onPressed: disabled ? null : () => onDecision('cancel'),
                       style: OutlinedButton.styleFrom(
-                        minimumSize: const Size.fromHeight(48),
+                        minimumSize: const Size(0, 40),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        textStyle: Theme.of(context).textTheme.labelLarge
+                            ?.copyWith(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
                       ),
                       child: const Text('撤回邀請'),
                     ),
@@ -176,7 +263,27 @@ class MatchHubInvitationCard extends StatelessWidget {
                     FilledButton.icon(
                       onPressed: disabled ? null : onOpenChat,
                       style: FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(48),
+                        backgroundColor: DreamyColors.brand(context),
+                        foregroundColor:
+                            ThemeData.estimateBrightnessForColor(
+                                  DreamyColors.brand(context),
+                                ) ==
+                                Brightness.dark
+                            ? Colors.white
+                            : const Color(0xff1b2420),
+                        minimumSize: const Size(0, 40),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        textStyle: Theme.of(context).textTheme.labelLarge
+                            ?.copyWith(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
                       ),
                       icon: const Icon(Icons.forum_outlined, size: 18),
                       label: Text(
@@ -209,20 +316,20 @@ class MatchHubInvitationCard extends StatelessWidget {
 
   Widget _personHeader(BuildContext context, String name) => Padding(
     key: const ValueKey('hub-person-header'),
-    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+    padding: const EdgeInsets.fromLTRB(16, 18, 16, 2),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Container(
-          width: 64,
-          height: 64,
+          width: 48,
+          height: 48,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             color: DreamyColors.surface2(context),
           ),
           child: Icon(
-            Icons.person_outline_rounded,
-            size: 34,
+            name.isEmpty ? Icons.spa_outlined : Icons.person_outline_rounded,
+            size: 27,
             color: DreamyColors.brand(context),
           ),
         ),
@@ -234,7 +341,7 @@ class MatchHubInvitationCard extends StatelessWidget {
               Text('認識新朋友', style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: 2),
               Text(
-                '近期情境配對',
+                name.isEmpty ? '雙方同意後，再揭曉彼此' : '已建立連結',
                 style: TextStyle(color: DreamyColors.textSubColor(context)),
               ),
               if (name.isNotEmpty) ...[
@@ -318,7 +425,7 @@ class MatchHubInvitationCard extends StatelessWidget {
           Row(
             children: [
               Container(
-                width: 64,
+                width: 48,
                 padding: const EdgeInsets.symmetric(vertical: 10),
                 decoration: BoxDecoration(
                   color: DreamyColors.surface(context),
@@ -377,16 +484,44 @@ class MatchHubInvitationCard extends StatelessWidget {
     builder: (context, constraints) {
       final primary = FilledButton(
         onPressed: disabled ? null : () => onDecision('accept'),
-        style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+        style: FilledButton.styleFrom(
+          backgroundColor: DreamyColors.brand(context),
+          foregroundColor:
+              ThemeData.estimateBrightnessForColor(
+                    DreamyColors.brand(context),
+                  ) ==
+                  Brightness.dark
+              ? Colors.white
+              : const Color(0xff1b2420),
+          minimumSize: const Size(0, 40),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
         child: Text(accept, textAlign: TextAlign.center),
       );
       final secondary = OutlinedButton(
         onPressed: disabled ? null : () => onDecision('decline'),
-        style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(0, 40),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
         child: Text(decline, textAlign: TextAlign.center),
       );
       final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
-      if (constraints.maxWidth < 380 * scale) {
+      if (constraints.maxWidth < 260 * scale) {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [primary, const SizedBox(height: 8), secondary],
@@ -414,7 +549,7 @@ class MatchHubInvitationCard extends StatelessWidget {
         ? topic
         : '認識新朋友';
     return GlassCard(
-      radius: 20,
+      radius: 22,
       padding: const EdgeInsets.all(16),
       onTap: onExpand,
       child: Row(

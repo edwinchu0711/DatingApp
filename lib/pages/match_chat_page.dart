@@ -18,7 +18,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../services/ai_room_cache.dart';
+import '../services/ai_room_repository.dart';
+import '../services/ai_room_title.dart';
 import '../services/agent_activity_feed.dart';
 import '../services/auth_service.dart';
 import '../services/ayue_v3_api_service.dart';
@@ -124,7 +125,7 @@ class MatchChatPage extends StatefulWidget {
 }
 
 class _MatchChatPageState extends State<MatchChatPage>
-    with RoomCacheMixin<MatchChatPage>
+    with RoomCacheMixin<MatchChatPage>, WidgetsBindingObserver
     implements AppVoiceSessionRoomScope {
   late final AuthService _authService = widget.authService ?? AuthService();
   late final MatchmakingApiService _matchmakingService =
@@ -176,13 +177,23 @@ class _MatchChatPageState extends State<MatchChatPage>
   // Multi-room surface: the title of the current room and the cached room list
   // shown in the header dropdown. Only used when widget.aiRoomId is set.
   String _currentRoomTitle = '新對話';
+  Map<String, dynamic> _currentRoomMetadata = const {};
   List<Map<String, dynamic>> _aiRooms = const [];
+  final ValueNotifier<int> _roomMenuRevision = ValueNotifier(0);
+  final int _titleSessionEpoch = AppSession.instance.epoch;
+  Timer? _titleRefreshTimer;
+  int _titleRefreshRemaining = 30;
+  int _aiRoomListVersion = 0;
+  bool _appResumed = true;
+  final Map<String, DateTime> _lastTitleRecovery = {};
+  final Set<String> _titleRecoveryInFlight = {};
   bool _isRoomMenuOpen = false;
   bool _isOpeningRoomMenu = false;
   int _aiRoomListEpoch = 0;
   int _aiRoomListRequest = 0;
   final Set<String> _handledProposalRooms = {};
-  final AiRoomCacheService _roomCache = AiRoomCacheService();
+  final AiRoomRepository _roomRepository = AiRoomRepository.instance;
+  late final StreamSubscription<AiRoomsUpdate> _roomUpdates;
   Future<AyuePublicOnboardingResult?>? _publicAyueOnboardingEnsure;
 
   // History pagination: only the most recent page is loaded up front so the
@@ -258,6 +269,11 @@ class _MatchChatPageState extends State<MatchChatPage>
   @override
   void initState() {
     super.initState();
+    _roomUpdates = _roomRepository.updates.listen(_handleRoomListUpdate);
+    WidgetsBinding.instance.addObserver(this);
+    _appResumed =
+        WidgetsBinding.instance.lifecycleState == null ||
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     _streamingTextPacer = StreamingTextPacer(onText: _renderStreamingText);
     _voiceUpdateSubscription = AppVoiceConversationUpdates.instance.stream
         .listen(_handleVoiceConversationUpdate);
@@ -305,6 +321,7 @@ class _MatchChatPageState extends State<MatchChatPage>
       ? null
       : {
           'title': _currentRoomTitle,
+          'title_metadata': _currentRoomMetadata,
           'has_more': _hasMoreHistory,
           'assessment_state': _assessmentState,
           'assessment_kind': _assessmentKind,
@@ -326,7 +343,13 @@ class _MatchChatPageState extends State<MatchChatPage>
         };
   @override
   void applyRoomSnapshot(Map<String, dynamic> snapshot) {
-    _currentRoomTitle = snapshot['title']?.toString() ?? '新對話';
+    final cachedMetadata = snapshot['title_metadata'];
+    _currentRoomMetadata = cachedMetadata is Map
+        ? Map<String, dynamic>.from(cachedMetadata)
+        : <String, dynamic>{
+            'title': snapshot['title'],
+            'needs_title': snapshot['title'] == '新對話',
+          };
     _hasMoreHistory = snapshot['has_more'] == true;
     _assessmentState = snapshot['assessment_state']?.toString() ?? '';
     _assessmentKind = snapshot['assessment_kind']?.toString() ?? '';
@@ -361,6 +384,7 @@ class _MatchChatPageState extends State<MatchChatPage>
         ? null
         : _messages.first.timestamp;
     _isInitializing = false;
+    _updateCurrentRoomTitle(_currentRoomMetadata);
     AppVoiceScopeRegistry.instance.changed(this);
   }
 
@@ -1076,12 +1100,14 @@ class _MatchChatPageState extends State<MatchChatPage>
   }
 
   Future<void> _initializeAiRoom(String userId) async {
+    final titleRevision = _roomRepository.revisionFor(userId);
     final jumpAfterLoad =
         _messages.isEmpty ||
         !_scrollController.hasClients ||
         _scrollController.offset < 120;
     final restoreScroll = preserveChatScroll(_scrollController, reverse: true);
     final roomId = widget.aiRoomId?.trim() ?? '';
+    _lastTitleRecovery[roomId] = DateTime.now();
     final onboarding = isPublicAyueOnboardingRoom(roomId)
         ? _requestPublicAyueOnboarding(userId, aiRoomId: roomId)
         : null;
@@ -1110,9 +1136,6 @@ class _MatchChatPageState extends State<MatchChatPage>
     }
     setState(() {
       markRoomSynced();
-      _currentRoomTitle = (room['title']?.toString().trim().isNotEmpty == true)
-          ? room['title']!.toString()
-          : '新對話';
       _replaceRecentHistory(
         (rawMessages is List ? rawMessages : const [])
             .whereType<Map<String, dynamic>>()
@@ -1129,6 +1152,11 @@ class _MatchChatPageState extends State<MatchChatPage>
           ? json['assessment_revision'] as int
           : int.tryParse(json['assessment_revision']?.toString() ?? '');
       _isInitializing = false;
+      _updateCurrentRoomTitle(
+        _roomRepository.revisionFor(userId) == titleRevision
+            ? room
+            : _currentRoomMetadata,
+      );
     });
     AppVoiceScopeRegistry.instance.changed(this);
     if (onboarding != null) {
@@ -1146,22 +1174,38 @@ class _MatchChatPageState extends State<MatchChatPage>
     unawaited(_refreshMatchStatus());
   }
 
-  Future<void> _loadAiRooms() async {
+  Future<void> _loadAiRooms({bool forceRefresh = false}) async {
     final userId = _userId;
-    if (userId == null) return;
+    if (userId == null ||
+        !_titleSessionCurrent ||
+        AppSession.instance.readOnly) {
+      return;
+    }
     final epoch = _aiRoomListEpoch;
     final request = ++_aiRoomListRequest;
     try {
-      final rooms = await _ayueV3Service.listAiRooms(userId);
+      final force = forceRefresh || _currentTitleUnresolved;
+      final rooms = await _roomRepository.load(
+        userId,
+        fetch: () => _ayueV3Service.listAiRooms(userId),
+        forceRefresh: force,
+      );
       if (!mounted ||
+          !_titleSessionCurrent ||
           epoch != _aiRoomListEpoch ||
           request != _aiRoomListRequest) {
         return;
       }
-      setState(() => _aiRooms = rooms);
-      unawaited(_roomCache.save(userId, rooms));
+      setState(() {
+        _aiRoomListVersion++;
+        _mergeRoomList(rooms, fromCache: !force);
+      });
+      _roomMenuRevision.value++;
+      _rememberCurrentTitlePreview();
     } catch (_) {
       // The room list is best-effort; never block the chat on it.
+    } finally {
+      if (mounted) _scheduleTitleRefresh();
     }
   }
 
@@ -1272,7 +1316,10 @@ class _MatchChatPageState extends State<MatchChatPage>
           _assessmentState = assessmentState;
           _assessmentKind = assessmentKind;
           _assessmentRevision = assessmentRevision;
-          if (roomTitle?.isNotEmpty == true) _currentRoomTitle = roomTitle!;
+          _updateCurrentRoomTitle({
+            ..._currentRoomMetadata,
+            'title': ?roomTitle,
+          });
           _streamingVisibleText = '';
         });
         AppVoiceScopeRegistry.instance.changed(this);
@@ -1750,32 +1797,188 @@ class _MatchChatPageState extends State<MatchChatPage>
     }
   }
 
-  Future<void> _refreshCurrentRoomTitle() async {
-    final userId = _userId;
-    final roomId = widget.aiRoomId;
-    if (userId == null || roomId == null) return;
-    try {
-      await _loadAiRooms();
-      final room = _aiRooms.firstWhere(
-        (r) => r['room_id']?.toString() == roomId,
-        orElse: () => const <String, dynamic>{},
-      );
-      final title = (room['title']?.toString().trim().isNotEmpty == true)
-          ? room['title']!.toString()
-          : '新對話';
-      if (mounted && title != _currentRoomTitle) {
-        setState(() => _currentRoomTitle = title);
-      }
-      // Title generation runs in a background thread with retries; keep
-      // polling until it lands (a few seconds max).
-      if (room['title'] == null && room['needs_title'] == true && mounted) {
-        await Future<void>.delayed(const Duration(seconds: 3));
-        if (!mounted) return;
-        await _refreshCurrentRoomTitle();
-      }
-    } catch (_) {
-      // Title refresh is best-effort.
+  bool get _titleSessionCurrent =>
+      mounted &&
+      AppSession.instance.epoch == _titleSessionEpoch &&
+      _userId != null &&
+      AppSession.instance.userId == _userId;
+
+  void _handleRoomListUpdate(AiRoomsUpdate update) {
+    if (!_titleSessionCurrent ||
+        update.ownerId != _userId ||
+        update.sessionEpoch != _titleSessionEpoch) {
+      return;
     }
+    setState(() {
+      _aiRoomListVersion++;
+      _mergeRoomList(update.snapshot.rooms, fromCache: !update.authoritative);
+    });
+    _roomMenuRevision.value++;
+    _scheduleTitleRefresh();
+  }
+
+  void _rememberCurrentTitlePreview() {
+    final roomId = widget.aiRoomId;
+    if (!_titleSessionCurrent || roomId == null) return;
+    final preview =
+        _currentRoomMetadata['local_title_preview']?.toString() ?? '';
+    unawaited(_roomRepository.rememberPreview(_userId!, roomId, preview));
+  }
+
+  bool get _currentTitleUnresolved =>
+      widget.aiRoomId?.isNotEmpty == true &&
+      aiRoomCanonicalTitle(_currentRoomMetadata) == null &&
+      (aiRoomTitlePending(_currentRoomMetadata) ||
+          _messages.any((message) => message.isMe));
+
+  bool get _titleSurfaceVisible =>
+      _titleSessionCurrent &&
+      _appResumed &&
+      !AppSession.instance.readOnly &&
+      (_isRoomMenuOpen || ModalRoute.of(context)?.isCurrent != false);
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _scheduleTitleRefresh();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appResumed = state == AppLifecycleState.resumed;
+    _titleRefreshTimer?.cancel();
+    if (!_appResumed || !_titleSessionCurrent) return;
+    unawaited(_refreshCurrentRoomTitle());
+    final roomId = widget.aiRoomId;
+    if (roomId != null &&
+        aiRoomCanonicalTitle(_currentRoomMetadata) == null &&
+        _messages.any((message) => message.isMe)) {
+      unawaited(_recoverRoomTitle(roomId));
+    }
+  }
+
+  void _updateCurrentRoomTitle(Map<String, dynamic> room) {
+    _currentRoomMetadata = mergeAiRoomTitle(
+      {..._currentRoomMetadata, ...room},
+      previous: _currentRoomMetadata,
+      preview: aiRoomTitlePreview(
+        _messages.where((m) => m.isMe).map((m) => m.text),
+      ),
+    );
+    _currentRoomTitle = aiRoomDisplayTitle(_currentRoomMetadata);
+  }
+
+  void _mergeRoomList(
+    List<Map<String, dynamic>> rooms, {
+    bool fromCache = false,
+  }) {
+    final previous = {
+      for (final room in _aiRooms) room['room_id']?.toString() ?? '': room,
+      if (widget.aiRoomId != null) widget.aiRoomId!: _currentRoomMetadata,
+    };
+    _aiRooms = rooms
+        .map(
+          (room) => mergeAiRoomTitle(
+            room,
+            previous: previous[room['room_id']?.toString()] ?? const {},
+            fromCache: fromCache,
+          ),
+        )
+        .toList(growable: false);
+    final current = _aiRooms
+        .where((room) => room['room_id'] == widget.aiRoomId)
+        .firstOrNull;
+    // A missing or stale list row must never erase a known header title.
+    if (current != null) _updateCurrentRoomTitle(current);
+  }
+
+  void _scheduleTitleRefresh() {
+    _titleRefreshTimer?.cancel();
+    // The first post-send list read can fail before needs_title reaches this
+    // device. Known user content still warrants bounded metadata recovery.
+    if (!_titleSurfaceVisible ||
+        _titleRefreshRemaining <= 0 ||
+        !(_currentTitleUnresolved ||
+            (_isRoomMenuOpen && _aiRooms.any(aiRoomTitlePending)))) {
+      return;
+    }
+    // Only metadata reads repeat. History may schedule server-side backfill,
+    // so it is never used as the title polling endpoint.
+    _titleRefreshTimer = Timer(const Duration(seconds: 3), () {
+      if (!_titleSurfaceVisible) return;
+      _titleRefreshRemaining--;
+      unawaited(_loadAiRooms(forceRefresh: true));
+      if (_titleRefreshRemaining == 0) _roomMenuRevision.value++;
+    });
+  }
+
+  Future<void> _recoverRoomTitle(String roomId, {bool force = false}) async {
+    if (!_titleSessionCurrent ||
+        AppSession.instance.readOnly ||
+        _titleRecoveryInFlight.contains(roomId)) {
+      return;
+    }
+    final last = _lastTitleRecovery[roomId];
+    if (!force &&
+        last != null &&
+        DateTime.now().difference(last) < const Duration(minutes: 2)) {
+      return;
+    }
+    _lastTitleRecovery[roomId] = DateTime.now();
+    _titleRecoveryInFlight.add(roomId);
+    final epoch = _aiRoomListEpoch;
+    final titleRevision = _roomRepository.revisionFor(_userId!);
+    try {
+      final response = await _ayueV3Service.getAiRoomMessages(
+        userId: _userId!,
+        aiRoomId: roomId,
+        limit: 1,
+      );
+      if (!_titleSessionCurrent ||
+          epoch != _aiRoomListEpoch ||
+          titleRevision != _roomRepository.revisionFor(_userId!)) {
+        return;
+      }
+      final raw = response['ai_room'];
+      if (raw is! Map) return;
+      final room = Map<String, dynamic>.from(raw);
+      final messages = (response['messages'] as List? ?? const [])
+          .whereType<Map>();
+      final preview = aiRoomTitlePreview(
+        messages
+            .where((message) => message['sender_id'] == _userId)
+            .map((message) => message['content']?.toString() ?? ''),
+      );
+      setState(() {
+        if (roomId == widget.aiRoomId) _updateCurrentRoomTitle(room);
+        _mergeRoomList([
+          for (final previous in _aiRooms)
+            if (previous['room_id']?.toString() == roomId)
+              mergeAiRoomTitle(
+                {...previous, ...room},
+                previous: previous,
+                preview: preview,
+              )
+            else
+              previous,
+        ]);
+      });
+      _roomMenuRevision.value++;
+      _rememberCurrentTitlePreview();
+    } catch (_) {
+      if (force && _titleSessionCurrent) _showError('暫時無法更新標題，會保留目前的名稱。');
+    } finally {
+      _titleRecoveryInFlight.remove(roomId);
+      if (_titleSessionCurrent) unawaited(_refreshCurrentRoomTitle());
+    }
+  }
+
+  Future<void> _refreshCurrentRoomTitle({bool forceRefresh = true}) async {
+    _titleRefreshTimer?.cancel();
+    _titleRefreshRemaining = 30;
+    if (!_titleSessionCurrent) return;
+    setState(() => _updateCurrentRoomTitle(_currentRoomMetadata));
+    await _loadAiRooms(forceRefresh: forceRefresh);
   }
 
   void _applyFinalState(AyueV3FinalResponse response) {
@@ -2588,18 +2791,38 @@ class _MatchChatPageState extends State<MatchChatPage>
     if (userId == null || _isOpeningRoomMenu) return;
     _isOpeningRoomMenu = true;
     final epoch = _aiRoomListEpoch;
+    final version = _aiRoomListVersion;
     // Render instantly from the cached room list, then refresh in the
     // background so the sheet never waits on the network.
-    _roomCache.load(userId).then((cached) {
+    final memory = _roomRepository.peek(userId);
+    if (memory != null) {
+      setState(() => _mergeRoomList(memory, fromCache: true));
+      _showRoomSheet();
+      unawaited(
+        _refreshCurrentRoomTitle(
+          forceRefresh:
+              _currentTitleUnresolved || _aiRooms.any(aiRoomTitlePending),
+        ),
+      );
+      return;
+    }
+    _roomRepository.readCached(userId).then((cached) {
       if (!mounted || epoch != _aiRoomListEpoch) return;
-      if (cached != null) {
+      if (cached != null &&
+          version == _aiRoomListVersion &&
+          _titleSessionCurrent) {
         setState(() {
-          _aiRooms = cached.map((room) => room.toApiJson()).toList();
+          _mergeRoomList(cached.rooms, fromCache: true);
         });
       }
       _showRoomSheet();
     });
-    unawaited(_loadAiRooms());
+    unawaited(
+      _refreshCurrentRoomTitle(
+        forceRefresh:
+            _currentTitleUnresolved || _aiRooms.any(aiRoomTitlePending),
+      ),
+    );
   }
 
   void _showRoomSheet() {
@@ -2623,7 +2846,10 @@ class _MatchChatPageState extends State<MatchChatPage>
                   right: Radius.circular(24),
                 ),
                 color: DreamyColors.chatHeaderBackground(context),
-                child: _buildRoomPanel(context),
+                child: ValueListenableBuilder<int>(
+                  valueListenable: _roomMenuRevision,
+                  builder: (context, _, child) => _buildRoomPanel(context),
+                ),
               ),
             ),
           ),
@@ -2642,6 +2868,7 @@ class _MatchChatPageState extends State<MatchChatPage>
           _isRoomMenuOpen = false;
           _isOpeningRoomMenu = false;
         });
+        _scheduleTitleRefresh();
       }
     });
   }
@@ -2746,9 +2973,7 @@ class _MatchChatPageState extends State<MatchChatPage>
     final unreadCount = room['unread_count'] is num
         ? (room['unread_count'] as num).toInt()
         : int.tryParse(room['unread_count']?.toString() ?? '') ?? 0;
-    final baseTitle = (room['title']?.toString().trim().isNotEmpty == true)
-        ? room['title']!.toString()
-        : (isHub ? '阿月牽線' : (isLegacy ? '和阿月聊聊' : '新對話'));
+    final baseTitle = aiRoomDisplayTitle(room);
     final title = isLegacyProposal ? '$baseTitle（舊提案）' : baseTitle;
     final isActive = isLegacy
         ? widget.aiRoomId == null
@@ -2840,18 +3065,20 @@ class _MatchChatPageState extends State<MatchChatPage>
             )
           : isLegacy
           ? const Text('預設聊天室', style: TextStyle(fontSize: AppFontSize.small))
-          : (room['needs_title'] == true
-                ? const Text(
-                    '標題產生中…',
-                    style: TextStyle(fontSize: AppFontSize.small),
-                  )
-                : null),
+          : null,
       trailing: isLegacy || isHub || isLegacyProposal
           ? null
           : OtterActionMenu(
               tooltip: '更多選項',
               iconColor: DreamyColors.textSubColor(context),
               actions: [
+                if (aiRoomTitlePending(room))
+                  OtterActionMenuAction(
+                    value: 'refresh_title',
+                    label: '重新取得標題',
+                    icon: Icons.refresh_rounded,
+                    onTap: () => _recoverRoomTitle(roomId, force: true),
+                  ),
                 OtterActionMenuAction(
                   value: 'rename',
                   label: '重新命名',
@@ -2935,10 +3162,19 @@ class _MatchChatPageState extends State<MatchChatPage>
         userId: userId,
         title: title.trim(),
       );
-      await _loadAiRooms();
-      if (roomId == widget.aiRoomId) {
-        setState(() => _currentRoomTitle = title.trim());
-      }
+      if (!mounted || !_titleSessionCurrent) return;
+      _aiRoomListRequest++;
+      setState(
+        () => _mergeRoomList([
+          for (final item in _aiRooms)
+            if (item['room_id']?.toString() == roomId)
+              {...item, 'title': title.trim(), 'needs_title': false}
+            else
+              item,
+        ]),
+      );
+      _roomMenuRevision.value++;
+      await _loadAiRooms(forceRefresh: true);
     } catch (e) {
       _showError('無法重新命名：$e');
     }
@@ -2960,10 +3196,12 @@ class _MatchChatPageState extends State<MatchChatPage>
       final remainingRooms = _aiRooms
           .where((item) => item['room_id']?.toString() != roomId)
           .toList(growable: false);
-      if (mounted) setState(() => _aiRooms = remainingRooms);
+      if (mounted) {
+        setState(() => _aiRooms = remainingRooms);
+        _roomMenuRevision.value++;
+      }
       // Invalidate the local source before any refresh can return an older
       // server response. This also makes the next menu open immediate.
-      await _roomCache.save(userId, remainingRooms);
       if (roomId == widget.aiRoomId) {
         await forgetRoomCache();
       } else {
@@ -2973,7 +3211,7 @@ class _MatchChatPageState extends State<MatchChatPage>
       if (prefs.getString('last_ai_room_$userId') == roomId) {
         await prefs.remove('last_ai_room_$userId');
       }
-      await _loadAiRooms();
+      await _loadAiRooms(forceRefresh: true);
       // If the deleted room was the active one, fall back to the legacy room.
       if (mounted) {
         if (_isRoomMenuOpen) Navigator.of(context).pop();
@@ -3811,6 +4049,10 @@ class _MatchChatPageState extends State<MatchChatPage>
 
   @override
   void dispose() {
+    unawaited(_roomUpdates.cancel());
+    WidgetsBinding.instance.removeObserver(this);
+    _titleRefreshTimer?.cancel();
+    _roomMenuRevision.dispose();
     _completeVoiceChoice(null, '聊天室已關閉。');
     AppVoiceScopeRegistry.instance.unregister(this);
     final conversationId = _notificationConversationId;

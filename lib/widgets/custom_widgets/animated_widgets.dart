@@ -77,6 +77,7 @@ class TypingIndicator extends StatefulWidget {
 class _TypingIndicatorState extends State<TypingIndicator>
     with SingleTickerProviderStateMixin {
   late AnimationController _controller;
+  bool? _reduceMotion;
 
   @override
   void initState() {
@@ -84,7 +85,20 @@ class _TypingIndicatorState extends State<TypingIndicator>
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1200),
-    )..repeat();
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (_reduceMotion == reduceMotion) return;
+    _reduceMotion = reduceMotion;
+    if (reduceMotion) {
+      _controller.stop();
+    } else {
+      _controller.repeat();
+    }
   }
 
   @override
@@ -196,6 +210,7 @@ class _SpeedAnimatedImageState extends State<SpeedAnimatedImage> {
   int _currentFrameIndex = 0;
   Timer? _timer;
   bool _disposed = false;
+  bool? _reduceMotion;
 
   @override
   void initState() {
@@ -210,6 +225,19 @@ class _SpeedAnimatedImageState extends State<SpeedAnimatedImage> {
         oldWidget.speed != widget.speed) {
       _timer?.cancel();
       _loadFrames();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (_reduceMotion == reduceMotion) return;
+    _reduceMotion = reduceMotion;
+    if (reduceMotion) {
+      _timer?.cancel();
+    } else {
+      _scheduleNextFrame();
     }
   }
 
@@ -256,7 +284,14 @@ class _SpeedAnimatedImageState extends State<SpeedAnimatedImage> {
   }
 
   void _scheduleNextFrame() {
-    if (_frames == null || _frames!.isEmpty || _disposed || !mounted) return;
+    if (_frames == null ||
+        _frames!.isEmpty ||
+        _disposed ||
+        !mounted ||
+        _reduceMotion == true) {
+      return;
+    }
+    _timer?.cancel();
     final currentFrame = _frames![_currentFrameIndex];
 
     _timer = Timer(currentFrame.duration, () {
@@ -328,16 +363,43 @@ class AppLoadingIndicator extends StatefulWidget {
 class _AppLoadingIndicatorState extends State<AppLoadingIndicator> {
   Timer? _labelTimer;
   int _labelIndex = 0;
+  bool? _reduceMotion;
 
   @override
   void initState() {
     super.initState();
-    if (widget.showQuotes && widget.customText == null) {
-      _labelTimer = Timer.periodic(const Duration(seconds: 4), (_) {
-        if (!mounted) return;
-        setState(() => _labelIndex = (_labelIndex + 1) % loadingLabels.length);
-      });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (_reduceMotion == reduceMotion) return;
+    _reduceMotion = reduceMotion;
+    _syncLabelTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant AppLoadingIndicator oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.showQuotes != widget.showQuotes ||
+        oldWidget.customText != widget.customText) {
+      _syncLabelTimer();
     }
+  }
+
+  void _syncLabelTimer() {
+    _labelTimer?.cancel();
+    _labelTimer = null;
+    if (_reduceMotion == true ||
+        !widget.showQuotes ||
+        widget.customText != null) {
+      return;
+    }
+    _labelTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (!mounted) return;
+      setState(() => _labelIndex = (_labelIndex + 1) % loadingLabels.length);
+    });
   }
 
   @override
@@ -366,7 +428,9 @@ class _AppLoadingIndicatorState extends State<AppLoadingIndicator> {
         if (displayText != null) ...[
           const SizedBox(height: 14),
           AnimatedSwitcher(
-            duration: const Duration(milliseconds: 420),
+            duration: _reduceMotion == true
+                ? Duration.zero
+                : const Duration(milliseconds: 420),
             child: Text(
               displayText,
               key: ValueKey(displayText),
@@ -400,6 +464,7 @@ class _FlowerBloomLoadingState extends State<FlowerBloomLoading>
   late final AnimationController _idleController;
   Timer? _labelTimer;
   int _labelIndex = 0;
+  bool? _reduceMotion;
 
   @override
   void initState() {
@@ -407,11 +472,30 @@ class _FlowerBloomLoadingState extends State<FlowerBloomLoading>
     _bloomController = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 12),
-    )..forward();
+    );
     _idleController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 9666),
-    )..repeat();
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (_reduceMotion == reduceMotion) return;
+    _reduceMotion = reduceMotion;
+    _labelTimer?.cancel();
+    _labelTimer = null;
+    if (reduceMotion) {
+      _bloomController.stop();
+      _idleController.stop();
+      _bloomController.value = 1;
+      _idleController.value = 0;
+      return;
+    }
+    _bloomController.forward(from: 0);
+    _idleController.repeat();
     _labelTimer = Timer.periodic(const Duration(seconds: 4), (_) {
       if (!mounted) return;
       setState(() => _labelIndex = (_labelIndex + 1) % loadingLabels.length);
@@ -444,7 +528,9 @@ class _FlowerBloomLoadingState extends State<FlowerBloomLoading>
         ),
         const SizedBox(height: 18),
         AnimatedSwitcher(
-          duration: const Duration(milliseconds: 420),
+          duration: _reduceMotion == true
+              ? Duration.zero
+              : const Duration(milliseconds: 420),
           child: Text(
             loadingLabels[_labelIndex],
             key: ValueKey(_labelIndex),

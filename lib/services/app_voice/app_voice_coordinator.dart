@@ -7,12 +7,19 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_session.dart';
+import '../agent_quota_service.dart';
+import '../voice_operational_status.dart';
+import '../voice_message_attempts.dart';
+import 'app_voice_status_speech.dart';
 import '../auth_service.dart';
 import '../ayue_v3_api_service.dart';
 import 'app_voice_action_executor.dart';
 import 'app_voice_capabilities.dart';
 import 'app_voice_client.dart';
 import 'app_voice_draft_store.dart';
+import 'app_voice_draft.dart';
+import 'voice_date_planner.dart';
+import 'voice_latency.dart';
 import 'app_voice_interaction.dart';
 import 'app_voice_models.dart';
 import 'app_voice_platform.dart';
@@ -287,6 +294,404 @@ bool isAppVoiceWakePhrase(String value) {
 }
 
 class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
+  String waitLabel = '';
+  int waitSeconds = 0;
+  Timer? _waitTicker;
+  final Map<String, String> _activeOperations = {};
+  bool _waitingForResultSpeech = false;
+
+  void _showWait(String label) {
+    if (!_voiceModeActive || _disposed) return;
+    if (waitLabel == label && _waitTicker != null) return;
+    _waitTicker?.cancel();
+    waitLabel = label;
+    waitSeconds = 0;
+    final clock = Stopwatch()..start();
+    _waitTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_disposed || !_voiceModeActive) {
+        _clearWait();
+        return;
+      }
+      waitSeconds = clock.elapsed.inSeconds;
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  void _clearWait() {
+    _waitTicker?.cancel();
+    _waitTicker = null;
+    waitLabel = '';
+    waitSeconds = 0;
+  }
+
+  String _operationLabel(String intent) => switch (intent) {
+    'match.query' => '正在讀取配對與牽線資料',
+    'ayue.public_query' || 'date.plan' => '正在等待阿月查詢與整理資料',
+    'match.ayue_query' => '正在等待配對阿月處理',
+    'calendar.query' => '正在讀取行事曆',
+    'chat.request_send' => '正在確認訊息傳送結果',
+    'ayue.private_query' => '正在等待悄悄話回覆',
+    _ => '正在等待 App 完成操作',
+  };
+  final VoiceLatency latency = VoiceLatency();
+  List<Map<String, dynamic>> datePlanOptions = const [];
+  void _recordLatency(String metric, int? milliseconds) {
+    if (milliseconds == null || client is! AppVoiceExperienceTransport) return;
+    (client as AppVoiceExperienceTransport).sendExperienceEvent({
+      'type': 'voice_metric',
+      'metric': metric,
+      'latency_ms': milliseconds,
+    });
+  }
+
+  void reportFeedback(String feedback) {
+    if (!const {'misheard', 'slow', 'wrong_action'}.contains(feedback) ||
+        client is! AppVoiceExperienceTransport ||
+        !client.connected) {
+      return;
+    }
+    (client as AppVoiceExperienceTransport).sendExperienceEvent({
+      'type': 'voice_metric',
+      'metric': 'feedback_$feedback',
+    });
+    message = '已記錄這次回饋。你可以直接告訴我想怎麼調整。';
+    notifyListeners();
+  }
+
+  void selectDatePlan(String reference) {
+    if (statusOnlyMode ||
+        client is! AppVoiceExperienceTransport ||
+        !client.connected ||
+        !datePlanOptions.any((option) => option['plan_ref'] == reference)) {
+      return;
+    }
+    (client as AppVoiceExperienceTransport).sendExperienceEvent({
+      'type': 'plan_selection',
+      'plan_ref': reference,
+    });
+    message = '正在選擇方案，尚未傳送邀請或建立行程。';
+    notifyListeners();
+  }
+
+  List<AppVoiceNextStep> nextSteps = const [];
+  String? _pendingConfirmationTaskRef;
+
+  void confirmDraft(AppVoiceTask task) {
+    if (statusOnlyMode ||
+        !task.waitingConfirmation ||
+        task.taskRef != _pendingConfirmationTaskRef) {
+      return;
+    }
+    _sendStructuredConfirmation(_pendingConfirmationPhrase ?? '');
+  }
+
+  void pauseDraft(AppVoiceTask task) {
+    if (statusOnlyMode ||
+        task.draft?.editable != true ||
+        !client.supportsTasks) {
+      return;
+    }
+    client.sendTaskInteraction(
+      'pause',
+      task.taskRef,
+      expectedRevision: task.revision,
+    );
+  }
+
+  Future<void> takeNextStep(AppVoiceNextStep step) async {
+    switch (step.action) {
+      case 'quota':
+        await queryOperationalStatus('我還剩多少額度');
+      case 'cooldown':
+        await queryOperationalStatus('還要等多久');
+      case 'delivery':
+        await queryOperationalStatus('剛剛那則有送出嗎');
+      case 'permissions':
+        await openPermissionSettings();
+      case 'calendar':
+        await openGuideDestination('calendar');
+    }
+  }
+
+  final VoiceStatusApi statusApi;
+  final AppVoiceStatusSpeech statusSpeech;
+  final VoiceQuotaWarningStore _quotaWarnings = VoiceQuotaWarningStore();
+  AgentQuotaSnapshot? quotaSnapshot;
+  VoiceCooldown? cooldownSnapshot;
+  bool statusOnlyMode = false;
+  bool statusQueryBusy = false;
+  Timer? _statusTimer;
+  Timer? _cooldownTimer;
+  Timer? _noticeTimer;
+  bool _quotaInFlight = false;
+  bool _cooldownInFlight = false;
+  bool _cooldownNeedsVerify = false;
+  String? _cooldownContact;
+  String? _cooldownDeadline;
+  String? _announcedDeadline;
+  DateTime? _nextCooldownCheck;
+  bool get supportsOperationalStatus =>
+      client is AppVoiceStatusCapability &&
+      (client as AppVoiceStatusCapability).supportsOperationalStatus;
+
+  void _startStatusMonitoring() {
+    _statusTimer ??= Timer.periodic(const Duration(seconds: 30), (_) {
+      if (_voiceModeActive && _appForeground) {
+        unawaited(refreshOperationalQuota());
+      }
+    });
+    _cooldownTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!_voiceModeActive || !_appForeground || _disposed) return;
+      if (cooldownSnapshot?.active == true) notifyListeners();
+      if (_cooldownNeedsVerify &&
+          (cooldownSnapshot?.remainingSeconds ?? 0) == 0 &&
+          (_nextCooldownCheck == null ||
+              DateTime.now().isAfter(_nextCooldownCheck!))) {
+        unawaited(_verifyCooldownEnd());
+      }
+    });
+  }
+
+  Future<void> refreshOperationalQuota() async {
+    final owner = AppSession.instance.userId;
+    if (owner == null ||
+        _quotaInFlight ||
+        !_voiceModeActive ||
+        !_appForeground) {
+      return;
+    }
+    _quotaInFlight = true;
+    final epoch = AppSession.instance.epoch;
+    try {
+      final snapshot = await statusApi.quota(owner);
+      if (_disposed ||
+          !_voiceModeActive ||
+          epoch != AppSession.instance.epoch) {
+        return;
+      }
+      await _acceptQuota(snapshot);
+    } finally {
+      _quotaInFlight = false;
+    }
+  }
+
+  Future<void> _acceptQuota(AgentQuotaSnapshot snapshot) async {
+    quotaSnapshot = snapshot;
+    final owner = AppSession.instance.userId;
+    if (snapshot.exhausted || !snapshot.known) {
+      await _enterStatusMode(snapshot.message);
+    } else if (owner != null &&
+        preferences.allows('status_read') &&
+        await _quotaWarnings.claim(owner, snapshot)) {
+      if (!_disposed &&
+          _voiceModeActive &&
+          owner == AppSession.instance.userId) {
+        _announceStatus(snapshot.message, 'quota-low');
+      }
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  void _announceStatus(String text, String id) {
+    if (_disposed || !_voiceModeActive || !_appForeground) return;
+    message = text;
+    _recordLocalAssistantPrompt('status-$id', text);
+    notifyListeners();
+    final epoch = AppSession.instance.epoch;
+    _noticeTimer?.cancel();
+    _noticeTimer = Timer.periodic(const Duration(milliseconds: 300), (timer) {
+      if (_disposed ||
+          !_voiceModeActive ||
+          !_appForeground ||
+          epoch != AppSession.instance.epoch) {
+        timer.cancel();
+        return;
+      }
+      if (phase == AppVoicePhase.speaking ||
+          phase == AppVoicePhase.processing) {
+        return;
+      }
+      timer.cancel();
+      unawaited(statusSpeech.speak(text, preferences.responseLanguage));
+    });
+  }
+
+  Future<void> _enterStatusMode(String reason) async {
+    _clearWait();
+    _activeOperations.clear();
+    _waitingForResultSpeech = false;
+    if (_disposed || !_voiceModeActive) return;
+    final wasStatus = statusOnlyMode;
+    statusOnlyMode = true;
+    _duplexMode = false;
+    _pendingResponseId = null;
+    _pendingConfirmationId = null;
+    _pendingConfirmationPhrase = null;
+    _reconnectTimer?.cancel();
+    _resumeListeningTimer?.cancel();
+    _microphoneWatchdog?.cancel();
+    _audioResponseTimeoutTimer?.cancel();
+    _firstResponseTimeoutTimer?.cancel();
+    await speech.stopAll();
+    if (_screenActionsInFlight == 0) await client.close();
+    if (_disposed || !_voiceModeActive) return;
+    phase = AppVoicePhase.idle;
+    _startStatusMonitoring();
+    if (!wasStatus) {
+      _announceStatus(
+        '$reason 已切換為狀態模式，可查額度、冷卻與傳送結果；尚未開始的 AI 工作暫停，已完成結果保留。',
+        'mode',
+      );
+    }
+    notifyListeners();
+  }
+
+  Future<void> resumeCloudVoice() async {
+    await refreshOperationalQuota();
+    if (quotaSnapshot?.known != true || quotaSnapshot?.exhausted == true) {
+      return;
+    }
+    statusOnlyMode = false;
+    await statusSpeech.stop();
+    await _beginListening();
+  }
+
+  void _observeStatusData(Map<String, dynamic> data) {
+    if (data['cooldown'] is! Map) return;
+    final contact = data['local_contact_id']?.toString();
+    if (contact == null || contact.isEmpty) return;
+    if (_cooldownContact != contact) {
+      _cooldownNeedsVerify = false;
+      _announcedDeadline = null;
+    }
+    _cooldownContact = contact;
+    cooldownSnapshot = VoiceCooldown(statusMap(data['cooldown']));
+    if (cooldownSnapshot!.active) {
+      _cooldownDeadline = cooldownSnapshot!.until!.toIso8601String();
+      _cooldownNeedsVerify = true;
+    }
+    notifyListeners();
+  }
+
+  Future<void> _verifyCooldownEnd() async {
+    final contact = _cooldownContact;
+    final owner = AppSession.instance.userId;
+    final epoch = AppSession.instance.epoch;
+    if (contact == null ||
+        owner == null ||
+        _cooldownInFlight ||
+        !preferences.allows('chat_list')) {
+      return;
+    }
+    _cooldownInFlight = true;
+    _nextCooldownCheck = DateTime.now().add(const Duration(seconds: 30));
+    try {
+      final result = await statusApi.chat(contact);
+      if (_disposed ||
+          !_voiceModeActive ||
+          !_appForeground ||
+          epoch != AppSession.instance.epoch ||
+          contact != _cooldownContact) {
+        return;
+      }
+      final cooldown = VoiceCooldown(
+        statusMap(statusMap(result['data'])['cooldown']),
+      );
+      cooldownSnapshot = cooldown;
+      if (cooldown.known && !cooldown.active) {
+        _cooldownNeedsVerify = false;
+        if (_announcedDeadline != _cooldownDeadline) {
+          _announcedDeadline = _cooldownDeadline;
+          _announceStatus(
+            '後端已確認冷卻結束。草稿仍保留，需要你再次確認才會傳送，訊息也會重新通過安全檢查。',
+            'cooldown-ended',
+          );
+        }
+      } else if (cooldown.active) {
+        _cooldownDeadline = cooldown.until!.toIso8601String();
+        _nextCooldownCheck = null;
+      }
+      notifyListeners();
+    } finally {
+      _cooldownInFlight = false;
+    }
+  }
+
+  Future<void> queryOperationalStatus(String input) async {
+    if (statusQueryBusy || !_voiceModeActive || _disposed) return;
+    final text = input.trim();
+    if (isAppVoiceCloseCommand(text)) {
+      await stopAndCollapse();
+      return;
+    }
+    if (statusOnlyMode &&
+        const {
+          '恢復語音',
+          '繼續語音',
+          '返回語音對話',
+        }.contains(text.replaceAll(RegExp(r'[\s，。！？!?]'), ''))) {
+      await resumeCloudVoice(); // Rechecks authoritative quota before reconnecting.
+      return;
+    }
+    statusQueryBusy = true;
+    final epoch = AppSession.instance.epoch;
+    final executor = _executor ??= AppVoiceActionExecutor(
+      navigatorKey,
+      interaction: interaction,
+      statusApi: statusApi,
+    );
+    try {
+      final query = operationalStatusQuery(text);
+      final isQuota = query == 'quota';
+      final isChat = query == 'chat';
+      final result = isQuota
+          ? await executor.readOperationalQuota()
+          : isChat
+          ? await executor.readOperationalChatStatus()
+          : const AppVoiceActionResult.failure(
+              '狀態模式可查「剩餘額度」「冷卻還有多久」「剛剛有送出嗎」，不會傳送訊息。',
+            );
+      if (_disposed ||
+          !_voiceModeActive ||
+          epoch != AppSession.instance.epoch) {
+        return;
+      }
+      _recordConversation(
+        'status-user-${DateTime.now().microsecondsSinceEpoch}',
+        true,
+        text,
+      );
+      _observeStatusData(result.data);
+      if (result.data['quota'] is Map) {
+        quotaSnapshot = AgentQuotaSnapshot(statusMap(result.data['quota']));
+      }
+      _announceStatus(
+        result.message,
+        'query-${DateTime.now().microsecondsSinceEpoch}',
+      );
+    } finally {
+      statusQueryBusy = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  Future<void> listenForStatus() async {
+    if (!statusOnlyMode || statusQueryBusy) return;
+    final epoch = AppSession.instance.epoch;
+    final text = await statusSpeech.listen(
+      preferences.inputLanguage == 'en-US' ? 'en-US' : 'zh-TW',
+    );
+    if (_disposed || !_voiceModeActive || epoch != AppSession.instance.epoch) {
+      return;
+    }
+    if (text == null || text.isEmpty) {
+      _announceStatus('此裝置目前無法使用離線辨識；額度恢復後，可重新開啟語音詢問。', 'offline-unavailable');
+    } else {
+      await queryOperationalStatus(text);
+    }
+  }
+
   static const String _matchTaskRef = 'voice-match-search';
 
   static Future<String> _loadProfileName(String userId) async =>
@@ -597,6 +1002,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     final executor = _executor ??= AppVoiceActionExecutor(
       navigatorKey,
       interaction: interaction,
+      statusApi: statusApi,
       onMatchStatusChanged: _upsertLocalMatchTask,
     );
     final result = await executor.openVoicePermissionSettingsFromUserGesture();
@@ -625,6 +1031,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     final executor = _executor ??= AppVoiceActionExecutor(
       navigatorKey,
       interaction: interaction,
+      statusApi: statusApi,
       onMatchStatusChanged: _upsertLocalMatchTask,
     );
     final result = await executor.execute(
@@ -689,7 +1096,11 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     AppVoiceInteractionController? interaction,
     Future<String> Function(String userId)? profileNameLoader,
     this.audioResponseInactivityTimeout = const Duration(seconds: 20),
-  }) : _profileNameLoader = profileNameLoader ?? _loadProfileName,
+    VoiceStatusApi? statusApi,
+    AppVoiceStatusSpeech? statusSpeech,
+  }) : statusApi = statusApi ?? VoiceStatusApi.instance,
+       statusSpeech = statusSpeech ?? AppVoiceStatusSpeech(),
+       _profileNameLoader = profileNameLoader ?? _loadProfileName,
        client = client ?? AppVoiceSocketClient(),
        speech = speech ?? AppVoiceSpeech(),
        preferences = preferences ?? AppVoicePreferences.instance,
@@ -762,6 +1173,9 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         'self_name': sessionName,
     };
     final featureStatus = <String, dynamic>{
+      'voice_experience': client is AppVoiceExperienceTransport,
+      'conversation_drafts': client.supportsTasks,
+      'operational_status': supportsOperationalStatus,
       ...page.featureStatus,
       ...preferences.runtimeFeatureStatus,
       'assistant_enabled': preferences.assistantEnabled,
@@ -799,6 +1213,19 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
 
   void _voicePreferencesChanged() {
     if (_disposed) return;
+    if ((!preferences.allows('memory_read') &&
+            datePlanOptions.any(
+              (option) =>
+                  option['preferences'] is List &&
+                  (option['preferences'] as List).isNotEmpty,
+            )) ||
+        !const [
+          'places',
+          'public_ayue',
+          'calendar_read',
+        ].every(preferences.allows)) {
+      datePlanOptions = const [];
+    }
     final repair = permissionRepair;
     if (repair != null && repair.permissions.every(preferences.allows)) {
       permissionRepair = null;
@@ -821,10 +1248,15 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _sessionChanged() {
+    final oldOwner = _profileOwnerId;
+    if (oldOwner != null && oldOwner != AppSession.instance.userId) {
+      unawaited(VoiceDatePlanner.clear(oldOwner));
+    }
     final next = AppSession.instance.userId;
     final previous = _lastUserId;
     _lastUserId = next;
-    if (previous != null && next == null) {
+    if (previous != null && next != previous) {
+      unawaited(VoiceMessageAttempts.instance.clearOwner(previous));
       unawaited(AppVoicePostDraftStore.clear(previous));
       unawaited(stopAndCollapse());
     }
@@ -846,6 +1278,10 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> toggle() async {
     if (!appVoicePlatformSupported()) return;
+    if (statusOnlyMode) {
+      await listenForStatus();
+      return;
+    }
     expanded = true;
     if (!_voiceModeActive) {
       _voiceModeActive = true;
@@ -921,6 +1357,14 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
       // loader and send the safe zh-TW default.
       await preferences.load();
       if (!await _continueVoiceStart(generation, sessionEpoch, userId)) return;
+      if (supportsOperationalStatus) {
+        _startStatusMonitoring();
+        await refreshOperationalQuota();
+        if (statusOnlyMode ||
+            !await _continueVoiceStart(generation, sessionEpoch, userId)) {
+          return;
+        }
+      }
       if (!client.connected) {
         _profileDisplayName = '';
         _profileOwnerId = userId;
@@ -1017,6 +1461,22 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
       }
       _duplexMode = false;
       final value = error.toString();
+      if (value.contains('agent_quota_exhausted') ||
+          value.contains('agent_quota_unavailable')) {
+        await _enterStatusMode(
+          value.contains('exhausted')
+              ? agentQuotaExhausted
+              : agentQuotaUnavailable,
+        );
+        return;
+      }
+      if (value.contains('app_voice_rate_limit') ||
+          value.contains('app_voice_concurrency_limit')) {
+        await _enterStatusMode(
+          '目前語音連線次數或同時使用人數達到限制，這不代表你的 Agent 共用額度已用完。請稍後再試。',
+        );
+        return;
+      }
       final errorMessage = value.contains('demo_account_required')
           ? '目前帳號不在語音助理允許名單'
           : value.contains('web_speech_unavailable')
@@ -1225,6 +1685,8 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _submitTranscript(String value) async {
+    latency.speechStarted();
+    latency.speechEnded();
     if (_submittedForTurn || value.trim().isEmpty) return;
     _recordConversation('user-${++_userTranscriptSequence}', true, value);
     final visibleAction = appVoiceVisibleChoiceAction(value);
@@ -1397,6 +1859,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _scheduleReconnect() {
+    if (statusOnlyMode) return;
     if (_manualStop || !_voiceModeActive || !expanded || _disposed) return;
     if (_reconnecting || _reconnectAttempts >= 5) {
       if (_reconnectAttempts >= 5) {
@@ -1475,6 +1938,22 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _handleEvent(AppVoiceEvent event) {
+    if (statusOnlyMode &&
+        !const {
+          'quota_status',
+          'task_update',
+          'task_snapshot',
+        }.contains(event.type)) {
+      return;
+    }
+    if (event.type == 'quota_status') {
+      if (_voiceModeActive) {
+        unawaited(
+          _acceptQuota(AgentQuotaSnapshot(statusMap(event.data['quota']))),
+        );
+      }
+      return;
+    }
     if (_disposed ||
         (_manualStop && !_voiceModeActive && event.type != 'closed')) {
       return;
@@ -1492,6 +1971,8 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     }
     switch (event.type) {
       case 'assistant_reply':
+        _clearWait();
+        _waitingForResultSpeech = false;
         _resumeListeningTimer?.cancel();
         final suppliedId = event.data['response_id']?.toString() ?? '';
         final responseId = suppliedId.isEmpty
@@ -1553,6 +2034,9 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
                 if (_disposed || responseId != _pendingResponseId) return;
                 if (first) await speech.startLivePcm();
                 await speech.addLivePcm(bytes);
+                if (first) {
+                  _recordLatency('speech_to_audio', latency.firstAudio());
+                }
                 if (first && !_duplexMode) await _startBargeIn(responseId);
               })
               .catchError((Object _) {
@@ -1636,13 +2120,27 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         _pendingConfirmationId = null;
         _confirmationResponseSentId = null;
         unawaited(_execute(action));
+      case 'operation_status':
+        final label = event.data['message']?.toString() ?? '';
+        if (label.isNotEmpty) _showWait(label);
+      case 'draft_prompt':
+        final prompt = event.data['message']?.toString() ?? '';
+        if (prompt.isNotEmpty) {
+          message = prompt;
+          expanded = true;
+          notifyListeners();
+        }
       case 'confirmation_required':
+        _clearWait();
         final nextConfirmationId = event.data['confirmation_id']?.toString();
         if (nextConfirmationId != _pendingConfirmationId) {
           _confirmationResponseSentId = null;
         }
         _pendingConfirmationPhrase = event.data['phrase']?.toString();
         _pendingConfirmationId = nextConfirmationId;
+        _pendingConfirmationTaskRef = event.data['task_id'] == null
+            ? null
+            : 'task_${event.data['task_id']}';
         final spokenPrompt = event.data['spoken_prompt']?.toString().trim();
         final phrase = _pendingConfirmationPhrase?.trim() ?? '';
         final prompt = spokenPrompt != null && spokenPrompt.isNotEmpty
@@ -1688,6 +2186,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         }
       case 'user_transcript':
         transcript = event.text.trim();
+        if (event.data['final'] == true) latency.speechEnded();
         if (transcript.isNotEmpty) {
           _userTranscriptId ??= 'user-${++_userTranscriptSequence}';
           _recordConversation(_userTranscriptId!, true, transcript);
@@ -1724,6 +2223,10 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
           notifyListeners();
         }
       case 'microphone_state':
+        if (event.data['state'] == 'speech_ended') _showWait('正在等待語音阿月回覆');
+        if (event.data['state'] == 'speech_started') _clearWait();
+        if (event.data['state'] == 'speech_started') latency.speechStarted();
+        if (event.data['state'] == 'speech_ended') latency.speechEnded();
         final state = event.data['state']?.toString() ?? '';
         _serverHearing = state == 'speech_started';
         if (_serverHearing) {
@@ -1755,12 +2258,29 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         }
         notifyListeners();
       case 'error':
+        _clearWait();
+        _waitingForResultSpeech = false;
         _pendingConfirmationPhrase = null;
         _pendingConfirmationId = null;
         _confirmationResponseSentId = null;
         _resumeListeningTimer?.cancel();
         _audioResponseTimeoutTimer?.cancel();
         final code = event.data['code']?.toString() ?? '';
+        if (code == 'agent_quota_exhausted' ||
+            code == 'agent_quota_unavailable') {
+          unawaited(
+            _enterStatusMode(
+              code == 'agent_quota_exhausted'
+                  ? agentQuotaExhausted
+                  : agentQuotaUnavailable,
+            ),
+          );
+          return;
+        }
+        if (code == 'provider_rate_limited') {
+          unawaited(_enterStatusMode('語音供應商目前忙碌或限流，這不代表你的 Agent 額度已用完。請稍後再試。'));
+          return;
+        }
         if (_duplexMode &&
             <String>{
               'gemini_live_disconnected',
@@ -1776,6 +2296,8 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         }
         notifyListeners();
       case 'closed':
+        _clearWait();
+        _waitingForResultSpeech = false;
         _pendingConfirmationPhrase = null;
         _pendingConfirmationId = null;
         _confirmationResponseSentId = null;
@@ -1793,14 +2315,43 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _execute(AppVoiceAction action) async {
+    if (statusOnlyMode) return;
+    final executionEpoch = AppSession.instance.epoch;
     if (action.actionId.isEmpty || !_executedActionIds.add(action.actionId)) {
       return;
     }
     phase = AppVoicePhase.processing;
+    assistantReply = '';
+    _activeOperations[action.actionId] = _operationLabel(action.intent);
+    _showWait(_operationLabel(action.intent));
+    latency.actionStarted(action.actionId);
+    nextSteps = const [];
+    message = switch (action.intent) {
+      'calendar.query' => '正在查詢行事曆…',
+      'calendar.create' || 'calendar.update' => '正在更新行事曆…',
+      'chat.request_send' => '正在確認訊息傳送結果…',
+      'contacts.query' => '正在查詢可選擇的聯絡人…',
+      'quota.query' => '正在查詢共用額度…',
+      'chat.status.query' => '正在查詢冷卻與傳送結果…',
+      _ => '正在處理你的操作…',
+    };
     final executionKind = appVoiceActionExecutionKinds[action.intent] ?? '';
     if (executionKind.startsWith('background') ||
         _latencySensitiveVoiceIntents.contains(action.intent)) {
-      message = _waitingAcknowledgement();
+      if (preferences.responseLanguage == 'zh-TW' &&
+          const {
+            'calendar.query',
+            'calendar.create',
+            'calendar.update',
+            'chat.request_send',
+            'contacts.query',
+            'quota.query',
+            'chat.status.query',
+          }.contains(action.intent)) {
+        message = '${message.replaceAll('…', '')}，稍等一下。';
+      } else {
+        message = _waitingAcknowledgement();
+      }
       assistantReply = '';
       _recordLocalAssistantPrompt('working-${action.actionId}', message);
     }
@@ -1808,6 +2359,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     final executor = _executor ??= AppVoiceActionExecutor(
       navigatorKey,
       interaction: interaction,
+      statusApi: statusApi,
       onMatchStatusChanged: _upsertLocalMatchTask,
     );
     late final AppVoiceActionResult result;
@@ -1822,8 +2374,52 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
       );
     }
     _screenActionsInFlight--;
+    _activeOperations.remove(action.actionId);
+    if (_disposed || executionEpoch != AppSession.instance.epoch) return;
     client.updateContext(_serverContext());
     client.sendActionResult(action.actionId, result);
+    if (_voiceModeActive && _screenActionsInFlight == 0 && !statusOnlyMode) {
+      _waitingForResultSpeech = true;
+      _showWait('資料已取得，正在等待語音整理');
+      if (_pendingResponseId == null) {
+        message = result.message;
+        assistantReply = '';
+        phase = AppVoicePhase.processing;
+        _armFirstResponseTimeout();
+      }
+    }
+    if (action.intent == 'memory.disable' && result.success) {
+      datePlanOptions = const [];
+    }
+    _recordLatency('action_duration', latency.actionFinished(action.actionId));
+    _recordLatency('speech_to_result', latency.firstResult());
+    final plan = result.data['date_plan'];
+    if (plan is Map && plan['options'] is List) {
+      datePlanOptions = [
+        for (final value in plan['options'] as List)
+          if (value is Map) Map<String, dynamic>.from(value),
+      ];
+      expanded = true;
+    }
+    nextSteps = result.success ? const [] : voiceNextSteps(result.errorCode);
+    if (nextSteps.isNotEmpty) expanded = true;
+    notifyListeners();
+    _observeStatusData(result.data);
+    if (statusOnlyMode) {
+      _announceStatus(result.message, 'completed-${action.actionId}');
+      if (_screenActionsInFlight == 0) await client.close();
+      return;
+    }
+    if (result.errorCode == 'agent_quota_exhausted' ||
+        result.errorCode == 'agent_quota_unavailable') {
+      await _enterStatusMode(
+        result.errorCode == 'agent_quota_exhausted'
+            ? agentQuotaExhausted
+            : agentQuotaUnavailable,
+      );
+    } else if (supportsOperationalStatus) {
+      unawaited(refreshOperationalQuota());
+    }
   }
 
   Future<void> _playGemini(AppVoiceAudio audio, String responseId) async {
@@ -1965,11 +2561,13 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _handleAudioInterrupted(String responseId) async {
     if (responseId != _pendingResponseId) return;
+    final stopping = Stopwatch()..start();
     interaction.cancelVisuals();
     _audioResponseTimeoutTimer?.cancel();
     _pendingResponseId = null;
     _bargeInEchoGate.endPlayback();
     await speech.stopPlayback();
+    _recordLatency('interrupt_stop', stopping.elapsedMilliseconds);
     if (_duplexMode) {
       _serverHearing = true;
       phase = AppVoicePhase.listening;
@@ -2012,6 +2610,15 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     }
     phase = _duplexMode ? AppVoicePhase.listening : AppVoicePhase.idle;
     if (_duplexMode) message = '麥克風已開啟，請直接說話';
+    if (_activeOperations.isNotEmpty) {
+      _showWait(_activeOperations.values.last);
+    } else if (_waitingForResultSpeech) {
+      _showWait('資料已取得，正在等待語音整理');
+      phase = AppVoicePhase.processing;
+      _armFirstResponseTimeout();
+    } else {
+      _clearWait();
+    }
     notifyListeners();
     if (!_duplexMode) _scheduleListeningResume();
   }
@@ -2023,6 +2630,24 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   };
 
   Future<void> stopAndCollapse() async {
+    _clearWait();
+    _activeOperations.clear();
+    _waitingForResultSpeech = false;
+    datePlanOptions = const [];
+    latency.reset();
+    nextSteps = const [];
+    _pendingConfirmationTaskRef = null;
+    statusOnlyMode = false;
+    quotaSnapshot = null;
+    cooldownSnapshot = null;
+    _cooldownContact = null;
+    _cooldownNeedsVerify = false;
+    _statusTimer?.cancel();
+    _statusTimer = null;
+    _cooldownTimer?.cancel();
+    _cooldownTimer = null;
+    _noticeTimer?.cancel();
+    unawaited(statusSpeech.stop());
     interaction.cancelVisuals();
     _identityLoadGeneration++;
     _profileDisplayName = '';
@@ -2076,7 +2701,12 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _clearWait();
     _disposed = true;
+    _statusTimer?.cancel();
+    _cooldownTimer?.cancel();
+    _noticeTimer?.cancel();
+    unawaited(statusSpeech.stop());
     interaction.cancelVisuals();
     WidgetsBinding.instance.removeObserver(this);
     AppSession.instance.removeListener(_sessionChanged);

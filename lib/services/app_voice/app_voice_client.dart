@@ -52,7 +52,23 @@ abstract interface class AppVoiceClient {
   Future<void> dispose();
 }
 
-class AppVoiceSocketClient implements AppVoiceClient {
+abstract interface class AppVoiceStatusCapability {
+  bool get supportsOperationalStatus;
+}
+
+abstract interface class AppVoiceExperienceTransport {
+  void sendExperienceEvent(Map<String, dynamic> event);
+}
+
+class AppVoiceSocketClient
+    implements
+        AppVoiceClient,
+        AppVoiceStatusCapability,
+        AppVoiceExperienceTransport {
+  @override
+  void sendExperienceEvent(Map<String, dynamic> event) => _send(event);
+  @override
+  bool supportsOperationalStatus = false;
   static const String _baseUrl = 'https://service.misproject.us.ci';
   static const String _defaultConsentVersion =
       'demo-free-gemini-live-ollama-memory-v1';
@@ -118,6 +134,7 @@ class AppVoiceSocketClient implements AppVoiceClient {
         .get(Uri.parse('$_baseUrl/api/app-voice/capability'))
         .timeout(const Duration(seconds: 10));
     final payload = _decode(response.body);
+    supportsOperationalStatus = payload['operational_status_version'] == 1;
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw StateError('app_voice_capability_failed');
     }
@@ -196,10 +213,18 @@ class AppVoiceSocketClient implements AppVoiceClient {
     final payload = _decode(response.body);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final detail = payload['detail'];
-      final code = detail is Map ? detail['code']?.toString() : detail?.toString();
-      if (code == 'agent_quota_exhausted' || code == 'agent_quota_unavailable') {
-        unawaited(AgentQuotaService.instance.warn(code == 'agent_quota_exhausted'
-            ? agentQuotaExhausted : agentQuotaUnavailable));
+      final code = detail is Map
+          ? detail['code']?.toString()
+          : detail?.toString();
+      if (code == 'agent_quota_exhausted' ||
+          code == 'agent_quota_unavailable') {
+        unawaited(
+          AgentQuotaService.instance.warn(
+            code == 'agent_quota_exhausted'
+                ? agentQuotaExhausted
+                : agentQuotaUnavailable,
+          ),
+        );
       }
       throw StateError(code ?? 'app_voice_session_failed');
     }
@@ -273,7 +298,11 @@ class AppVoiceSocketClient implements AppVoiceClient {
   void _handleMessage(dynamic message) {
     if (message is! String) return;
     final event = AppVoiceEvent.fromJson(_decode(message));
-    if ({'audio_complete', 'audio_unavailable', 'closed'}.contains(event.type)) {
+    if ({
+      'audio_complete',
+      'audio_unavailable',
+      'closed',
+    }.contains(event.type)) {
       AgentQuotaService.instance.changed();
     }
     if (event.type == 'ready' && !(_ready?.isCompleted ?? true)) {
@@ -362,7 +391,13 @@ class AppVoiceSocketClient implements AppVoiceClient {
     int? expectedRevision,
     Map<String, dynamic>? values,
   }) {
-    if (!const <String>{'retry', 'input', 'dismiss', 'undo'}.contains(action)) {
+    if (!const <String>{
+      'retry',
+      'input',
+      'dismiss',
+      'undo',
+      'pause',
+    }.contains(action)) {
       return;
     }
     _send(<String, dynamic>{
