@@ -3502,10 +3502,21 @@ class AppVoiceActionExecutor {
     if (userId == null) {
       return const AppVoiceActionResult.failure('需要先登入才能新增阿月記憶。');
     }
-    final label = arguments['label']?.toString().trim() ?? '';
+    final label = arguments['label'];
     final stance = arguments['stance']?.toString() ?? 'like';
-    if (label.isEmpty || label.length > 40) {
-      return const AppVoiceActionResult.failure('記憶內容需要是一句四十字以內的明確偏好。');
+    final properties =
+        appVoiceActionArgumentSchemas['memory.add']!['properties']
+            as Map<String, dynamic>;
+    final semanticLimit =
+        (properties['label'] as Map<String, dynamic>)['maxLength'] as int;
+    // Match the backend raw Unicode code-point ceiling before trimming. This
+    // gate never truncates, normalizes, or replaces the semantic input; the
+    // server separately validates NFKC/S2T expansion after conversion.
+    if (label is! String ||
+        label.runes.any((point) => point >= 0xD800 && point <= 0xDFFF) ||
+        label.runes.length > semanticLimit ||
+        label.trim().isEmpty) {
+      return AppVoiceActionResult.failure('記憶內容需要是 $semanticLimit 字以內的完整明確偏好。');
     }
     if (!const <String>{
       'like',
