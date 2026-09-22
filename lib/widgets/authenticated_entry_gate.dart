@@ -14,6 +14,7 @@ import '../services/auth_service.dart';
 import '../services/matchmaking_api_service.dart';
 import '../services/onboarding_access_controller.dart';
 import '../services/push_notification_service.dart';
+import '../services/registration_flow.dart';
 import 'custom_widgets.dart';
 
 /// The only cold-start entry into authenticated app content.
@@ -23,6 +24,7 @@ import 'custom_widgets.dart';
 class AuthenticatedEntryGate extends StatefulWidget {
   final AuthService? authService;
   final MatchmakingApiService? matchmakingService;
+  final RegistrationProgressStore? registrationProgressStore;
   @visibleForTesting
   final Widget Function(
     BuildContext context,
@@ -37,6 +39,7 @@ class AuthenticatedEntryGate extends StatefulWidget {
     super.key,
     this.authService,
     this.matchmakingService,
+    this.registrationProgressStore,
     this.authenticatedBuilder,
     this.enableNotificationSideEffects = true,
   });
@@ -49,6 +52,7 @@ class _AuthenticatedEntryGateState extends State<AuthenticatedEntryGate> {
   late final AuthService _authService;
   late final MatchmakingApiService _matchmakingService;
   late final bool _ownsMatchmakingService;
+  late final RegistrationFlow _registrationFlow;
 
   Future<void>? _checkInFlight;
   bool _recheckRequested = false;
@@ -56,6 +60,7 @@ class _AuthenticatedEntryGateState extends State<AuthenticatedEntryGate> {
   bool? _hasProfile;
   String? _errorMessage;
   String? _observedSessionUserId;
+  bool _showRegistrationPhotoNotice = false;
 
   OnboardingAccessController get _access => OnboardingAccessController.instance;
 
@@ -65,6 +70,12 @@ class _AuthenticatedEntryGateState extends State<AuthenticatedEntryGate> {
     _authService = widget.authService ?? AuthService();
     _ownsMatchmakingService = widget.matchmakingService == null;
     _matchmakingService = widget.matchmakingService ?? MatchmakingApiService();
+    _registrationFlow = RegistrationFlow(
+      auth: _authService,
+      store: widget.registrationProgressStore,
+      initializeAnalysis: (userId, interest) => _matchmakingService
+          .initializeBigFiveProfile(userId: userId, initialInterest: interest),
+    );
     _observedSessionUserId = AppSession.instance.userId;
     _access.startVerification();
     AppSession.instance.addListener(_handleSessionChange);
@@ -160,6 +171,11 @@ class _AuthenticatedEntryGateState extends State<AuthenticatedEntryGate> {
     }
 
     _hasProfile = true;
+    if (!await _resumePendingRegistration(user.$id) ||
+        !mounted ||
+        AppSession.instance.userId != user.$id) {
+      return;
+    }
     final state = await _access.verify(
       userId: user.$id,
       api: _matchmakingService,
@@ -177,6 +193,18 @@ class _AuthenticatedEntryGateState extends State<AuthenticatedEntryGate> {
     }
 
     setState(() {});
+    if (_showRegistrationPhotoNotice) {
+      _showRegistrationPhotoNotice = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('帳號與基本資料已完成，照片尚未上傳成功。完成初次對話後，可到個人資料重新選擇照片。'),
+            duration: Duration(seconds: 6),
+          ),
+        );
+      });
+    }
     if (widget.enableNotificationSideEffects) {
       unawaited(PushNotificationService.instance.registerCurrentUser());
     }
@@ -189,6 +217,37 @@ class _AuthenticatedEntryGateState extends State<AuthenticatedEntryGate> {
           await _maybeOfferNotificationPrompt();
         }());
       });
+    }
+  }
+
+  Future<bool> _resumePendingRegistration(String userId) async {
+    RegistrationCheckpoint? checkpoint;
+    try {
+      checkpoint = await _registrationFlow.restore();
+    } catch (_) {
+      // Local optional recovery data must not block an established account.
+      return true;
+    }
+    if (checkpoint == null || checkpoint.userId != userId) return true;
+    if (!mounted || AppSession.instance.userId != userId) return false;
+    try {
+      final outcome = await _registrationFlow.completeProfile(
+        userId: userId,
+        details: checkpoint.details,
+        isCurrentUser: () => mounted && AppSession.instance.userId == userId,
+      );
+      if (!mounted || AppSession.instance.userId != userId) return false;
+      _showRegistrationPhotoNotice = outcome.photoUploadFailed;
+      return true;
+    } catch (error) {
+      if (!mounted || AppSession.instance.userId != userId) return false;
+      _access.failFor(userId, error);
+      if (mounted) {
+        setState(() {
+          _errorMessage = '你的帳號與基本資料已建立。阿月的初次對話還沒準備完成，請檢查網路後重新確認；不用重新註冊。';
+        });
+      }
+      return false;
     }
   }
 

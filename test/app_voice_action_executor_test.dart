@@ -10,6 +10,7 @@ import 'package:dating_app/services/app_voice/app_voice_navigation_observer.dart
 import 'package:dating_app/services/app_voice/app_voice_preferences.dart';
 import 'package:dating_app/services/app_voice/app_voice_scope.dart';
 import 'package:dating_app/services/app_session.dart';
+import 'package:dating_app/services/cache/app_cache.dart';
 import 'package:dating_app/services/auth_service.dart';
 import 'package:dating_app/services/ayue_v3_api_service.dart';
 import 'package:dating_app/services/chat_service.dart';
@@ -31,6 +32,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fake_google_calendar_gateway.dart';
+import 'support/memory_cache_store.dart';
 
 class _ClearVoiceStatus extends VoiceStatusApi {
   @override
@@ -223,12 +225,18 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
+    // Successful room mutations now publish into the shared room cache.
+    // Keep this widget suite off real disk I/O and give each fixture its own
+    // login generation, including tests that intentionally use offline mode.
+    AppCache.instanceForTesting = AppCache(store: MemoryCacheStore());
+    AppSession.instance.epoch++;
     GoogleCalendarConnectionController.instanceForTesting =
         GoogleCalendarConnectionController(
           gateway: FakeGoogleCalendarGateway(),
         );
   });
   tearDown(() {
+    AppCache.instanceForTesting = null;
     GoogleCalendarConnectionController.instanceForTesting = null;
   });
 
@@ -267,6 +275,9 @@ void main() {
   testWidgets(
     'matching Ayue voice route can open again after returning to main',
     (tester) async {
+      // Create the write queue inside this widget's fake-async zone so frame
+      // pumping can finish the API hook's awaited cache publication.
+      AppCache.instanceForTesting = AppCache(store: MemoryCacheStore());
       final previousUser = AppSession.instance.user;
       final previousMode = AppSession.instance.mode;
       AppSession.instance.user = _ExecutorAuth().owner.toMap();

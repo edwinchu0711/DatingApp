@@ -1,17 +1,20 @@
 import 'package:dating_app/theme/app_typography.dart';
 import '../widgets/avatar_image_picker.dart';
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:appwrite/appwrite.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
-import '../services/matchmaking_api_service.dart';
 import '../services/onboarding_access_controller.dart';
+import '../services/profile_form_validation.dart';
+import '../services/registration_flow.dart';
 import '../services/registration_voice_service.dart';
+import '../widgets/authenticated_entry_gate.dart';
 import '../widgets/custom_widgets.dart';
-import 'personality_chat_page.dart';
 
 const List<String> _taiwanCities = [
   '台北市',
@@ -52,8 +55,9 @@ bool registrationVoiceQuickFillSupported({
 
 class RegisterPage extends StatefulWidget {
   final RegistrationVoiceClient? voiceClient;
+  final RegistrationFlow? registrationFlow;
 
-  const RegisterPage({super.key, this.voiceClient});
+  const RegisterPage({super.key, this.voiceClient, this.registrationFlow});
 
   @override
   State<RegisterPage> createState() => _RegisterPageState();
@@ -70,8 +74,8 @@ class _RegisterPageState extends State<RegisterPage>
   final _interestController = TextEditingController();
   final _passwordFocusNode = FocusNode();
 
-  final AuthService _authService = AuthService();
-  final MatchmakingApiService _matchmakingService = MatchmakingApiService();
+  late final RegistrationFlow _registrationFlow;
+  AuthService get _authService => _registrationFlow.auth;
   late final RegistrationVoiceClient _voiceClient;
   StreamSubscription<RegistrationVoiceEvent>? _voiceSubscription;
   Timer? _voiceFormSyncDebounce;
@@ -92,6 +96,22 @@ class _RegisterPageState extends State<RegisterPage>
   final Set<String> _voiceFilledFields = {};
   final Set<String> _sessionVoiceModifiedFields = {};
   final Map<String, dynamic> _pendingVoiceChanges = {};
+  bool _isRestoring = true;
+  bool _allowPop = false;
+  bool _leaveDialogOpen = false;
+  String? _registrationError;
+  bool _needsLogin = false;
+  RegistrationStage _stage = RegistrationStage.account;
+  String _savedForm = '';
+  bool get _profileSaved => _registrationFlow.checkpoint?.profileSaved == true;
+
+  String get _formSnapshot => jsonEncode({
+    ..._safeVoiceForm(),
+    'password': _passwordController.text,
+    'photo': _profileImage?.path,
+    'hasPhotoBytes': _profileImageBytes != null,
+  });
+  bool get _hasUnsavedChanges => _formSnapshot != _savedForm;
 
   bool get _voiceActive => switch (_voicePhase) {
     RegistrationVoicePhase.connecting ||
@@ -103,6 +123,10 @@ class _RegisterPageState extends State<RegisterPage>
   @override
   void initState() {
     super.initState();
+    _registrationFlow = widget.registrationFlow ?? RegistrationFlow();
+    _savedForm = _formSnapshot;
+    _passwordController.addListener(_noteFormChange);
+    unawaited(_restoreRegistration());
     _voiceClient = widget.voiceClient ?? RegistrationVoiceService();
     _voiceSubscription = _voiceClient.events.listen(_handleVoiceEvent);
 
@@ -139,6 +163,72 @@ class _RegisterPageState extends State<RegisterPage>
     });
   }
 
+  void _noteFormChange() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _restoreRegistration() async {
+    try {
+      final checkpoint = await _registrationFlow.restore();
+      if (!mounted || checkpoint == null) return;
+      final details = checkpoint.details;
+      _applyingVoicePatch = true;
+      _emailController.text = details.email;
+      _nameController.text = details.name;
+      _phoneController.text = details.phone;
+      _ageController.text = details.age.toString();
+      _interestController.text = details.interest;
+      _selectedGender = details.gender;
+      _selectedRegion = details.region;
+      _stage = checkpoint.profileSaved
+          ? RegistrationStage.analysis
+          : RegistrationStage.signIn;
+      _savedForm = _formSnapshot;
+    } catch (_) {
+      if (mounted) {
+        _registrationError = '暫時無法讀取此裝置上的設定進度。已有帳號可直接回到登入繼續。';
+      }
+    } finally {
+      _applyingVoicePatch = false;
+      if (mounted) setState(() => _isRestoring = false);
+    }
+  }
+
+  Future<void> _requestLeave() async {
+    if (_isLoading || _isRestoring || _leaveDialogOpen) return;
+    if (_hasUnsavedChanges) {
+      _leaveDialogOpen = true;
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('離開目前的填寫內容？'),
+          content: Text(
+            _registrationFlow.checkpoint == null
+                ? '尚未建立帳號，離開後這次填寫的內容會消失。'
+                : '帳號已建立，已提交的基本資料會保留在此裝置。這次尚未提交的修改不會保留，密碼也不會儲存。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('繼續填寫'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('離開'),
+            ),
+          ],
+        ),
+      );
+      _leaveDialogOpen = false;
+      if (discard != true || !mounted) return;
+    }
+    if (!mounted) return;
+    setState(() => _allowPop = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.pop(context);
+    });
+  }
+
   void _syncVoiceAnimationState() {
     if (!mounted) return;
     if (_voiceActive) {
@@ -146,7 +236,8 @@ class _RegisterPageState extends State<RegisterPage>
         _voicePulseController.repeat(reverse: true);
       }
     } else {
-      if (_voicePulseController.isAnimating || _voicePulseController.value > 0) {
+      if (_voicePulseController.isAnimating ||
+          _voicePulseController.value > 0) {
         _voicePulseController.stop();
         _voicePulseController.reset();
       }
@@ -201,12 +292,10 @@ class _RegisterPageState extends State<RegisterPage>
   void _noteManualEdit(String field) {
     if (_applyingVoicePatch) return;
     _formRevision++;
-    final removedFilled = _voiceFilledFields.remove(field);
-    final removedSession = _sessionVoiceModifiedFields.remove(field);
-    final removedPending = _pendingVoiceChanges.remove(field) != null;
-    final changedPresentation =
-        removedFilled || removedSession || removedPending;
-    if (changedPresentation && mounted) setState(() {});
+    _voiceFilledFields.remove(field);
+    _sessionVoiceModifiedFields.remove(field);
+    _pendingVoiceChanges.remove(field);
+    if (mounted) setState(() {});
     if (!_voiceActive) return;
     _voiceFormSyncDebounce?.cancel();
     _voiceFormSyncDebounce = Timer(const Duration(milliseconds: 250), () {
@@ -534,88 +623,95 @@ class _RegisterPageState extends State<RegisterPage>
   }
 
   Future<void> _register() async {
+    if (_isLoading || _isRestoring) return;
     if (_voiceActive) await _voiceClient.stop();
+    if (!mounted) return;
     if (!_formKey.currentState!.validate()) return;
-    if (_selectedGender == null) {
-      _showSnackBar('請選擇性別');
+    if (_selectedGender == null || _selectedRegion == null) {
+      setState(
+        () => _registrationError = _selectedGender == null ? '請選擇性別' : '請選擇地區',
+      );
+      _showSnackBar(_registrationError!);
       return;
     }
-    if (_selectedRegion == null) {
-      _showSnackBar('請選擇地區');
-      return;
-    }
-
-    setState(() => _isLoading = true);
-    String? userId;
-
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _isLoading = true;
+      _registrationError = null;
+      _needsLogin = false;
+    });
     try {
-      final credential = await _authService.register(
-        _emailController.text.trim(),
-        _passwordController.text,
-        _nameController.text.trim(),
+      final outcome = await _registrationFlow.submit(
+        details: RegistrationDetails(
+          email: _emailController.text.trim(),
+          name: _nameController.text.trim(),
+          gender: _selectedGender!,
+          phone: _phoneController.text.trim(),
+          age: int.parse(_ageController.text.trim()),
+          region: _selectedRegion!,
+          interest: _interestController.text.trim(),
+        ),
+        password: _passwordController.text,
+        uploadPhoto: _profileImage != null || _profileImageBytes != null
+            ? (userId) async {
+                final file = kIsWeb
+                    ? await _authService.uploadProfilePhotoBytes(
+                        userId,
+                        _profileImageBytes!,
+                        filename: 'profile_$userId.jpg',
+                      )
+                    : await _authService.uploadProfilePhoto(
+                        userId,
+                        _profileImage!.path,
+                      );
+                return file.$id;
+              }
+            : null,
+        onStage: (stage) {
+          if (mounted) setState(() => _stage = stage);
+        },
       );
-
-      userId = credential.$id;
-
-      try {
-        await _authService.login(
-          _emailController.text.trim(),
-          _passwordController.text,
-        );
-      } catch (e) {
-        debugPrint('Auto-login failed: $e');
-      }
-
-      String? photoId;
-      final profileImageBytes = _profileImageBytes;
-      if (_profileImage != null || profileImageBytes != null) {
-        try {
-          final file = kIsWeb
-              ? await _authService.uploadProfilePhotoBytes(
-                  userId,
-                  profileImageBytes!,
-                  filename: 'profile_$userId.jpg',
-                )
-              : await _authService.uploadProfilePhoto(
-                  userId,
-                  _profileImage!.path,
-                );
-          photoId = file.$id;
-        } catch (e) {
-          debugPrint('Photo upload failed: $e');
-        }
-      }
-
-      await _authService.createUserProfile(
-        userId: userId,
-        name: _nameController.text.trim(),
-        gender: _selectedGender!,
-        phone: _phoneController.text.trim(),
-        age: int.parse(_ageController.text),
-        region: _selectedRegion!,
-        photoId: photoId,
-        interest: _interestController.text.trim(),
-      );
-      await _matchmakingService.initializeBigFiveProfile(
-        userId: userId,
-        initialInterest: _interestController.text.trim(),
-      );
-      OnboardingAccessController.instance.requireFor(userId);
-
-      if (mounted) {
-        _showSnackBar('帳號建立完成，接著讓阿月更懂你。');
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(
-            builder: (context) => PersonalityChatPage(
-              forceOnboarding: true,
-              initialInterest: _interestController.text.trim(),
-            ),
+      if (!mounted) return;
+      _savedForm = _formSnapshot;
+      if (outcome.photoUploadFailed) {
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (context) => AlertDialog(
+            title: const Text('帳號與基本資料已建立'),
+            content: const Text('照片這次沒有上傳成功。你可以先繼續，稍後到個人資料重新選擇照片。'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('繼續認識阿月'),
+              ),
+            ],
           ),
         );
       }
-    } catch (e) {
-      if (mounted) _showSnackBar('註冊失敗：$e');
+      if (!mounted) return;
+      OnboardingAccessController.instance.requireFor(outcome.userId);
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (_) => const AuthenticatedEntryGate()),
+        (_) => false,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        if (error is RegistrationFlowException) {
+          _registrationError = error.message;
+          _needsLogin = error.needsLogin;
+        } else if (_registrationFlow.checkpoint != null) {
+          _registrationError = error is AppwriteException && error.code == 401
+              ? '帳號已建立。請確認密碼後繼續完成設定。'
+              : '帳號已建立，後續設定暫時沒有完成。請檢查網路後按「繼續完成設定」，不會重新建立帳號。';
+        } else {
+          _registrationError = error is AppwriteException && error.code == 429
+              ? '嘗試次數過多，請稍後再試。'
+              : '目前無法確認帳號是否建立成功。請檢查網路後重試；若 Email 已有帳號，請回到登入繼續。';
+        }
+      });
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -740,9 +836,9 @@ class _RegisterPageState extends State<RegisterPage>
                   Expanded(
                     child: Text(
                       _voiceStatus,
-                      style: Theme.of(
-                        context,
-                      ).textTheme.bodySmall?.copyWith(fontSize: AppFontSize.small),
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        fontSize: AppFontSize.small,
+                      ),
                     ),
                   ),
                 ],
@@ -845,284 +941,438 @@ class _RegisterPageState extends State<RegisterPage>
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      body: DreamyBackground(
-        child: SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-            child: Form(
-              key: _formKey,
-              child: Column(
-                children: [
-                  Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: IconButton(
-                          onPressed: () => Navigator.pop(context),
-                          icon: Icon(
-                            Icons.arrow_back_ios_new_rounded,
-                            color: DreamyColors.textPrimaryColor(context),
-                            size: 20,
-                          ),
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(
-                            minWidth: 40,
-                            minHeight: 40,
-                          ),
-                        ),
-                      ),
-                      Text(
-                        '建立你的資料',
-                        style: Theme.of(context).textTheme.headlineMedium
-                            ?.copyWith(
-                              fontWeight: FontWeight.bold,
-                              fontSize: AppFontSize.large,
-                            ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    '先留下基本線索，\nAI 會用聊天把你理解得更完整',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodyMedium,
-                  ),
-                  const SizedBox(height: 14),
-                  Center(
-                    child: Stack(
-                      children: [
-                        PressableScale(
-                          onTap: _pickImage,
-                          child: GlowAvatar(
-                            size: 78,
-                            image: kIsWeb
-                                ? (_profileImageBytes != null
-                                      ? MemoryImage(_profileImageBytes!)
-                                      : null)
-                                : (_profileImage != null
-                                      ? FileImage(_profileImage!)
-                                      : null),
-                            fallbackIcon: Icons.person,
-                            useOtterMascot: false,
-                          ),
-                        ),
-                        Positioned(
-                          bottom: 0,
-                          right: 0,
-                          child: GlowButton(
-                            key: const Key('photo_picker_button'),
-                            onPressed: _pickImage,
-                            height: 30,
-                            radius: 15,
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            child: const Icon(Icons.camera_alt, size: 14),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (registrationVoiceQuickFillSupported()) ...[
-                    const SizedBox(height: 10),
-                    _buildVoiceAssistantCard(context),
-                    const SizedBox(height: 10),
-                  ],
-                  AnimatedBuilder(
-                    animation: _voicePulseAnimation,
-                    builder: (context, child) {
-                      final colorScheme = Theme.of(context).colorScheme;
-                      final t = _voicePulseAnimation.value;
-
-                      final Border? animatedBorder = _voiceActive
-                          ? Border.all(
-                              color: Color.lerp(
-                                colorScheme.primary.withValues(alpha: 0.45),
-                                colorScheme.primary.withValues(alpha: 0.95),
-                                t,
-                              )!,
-                              width: 1.8 + 0.8 * t,
-                            )
-                          : null;
-
-                      final Color? animatedCardColor = _voiceActive
-                          ? Color.lerp(
-                              DreamyColors.surface(context),
-                              colorScheme.primary.withValues(alpha: 0.08),
-                              0.5 + 0.5 * t,
-                            )
-                          : null;
-
-                      final List<BoxShadow>? animatedShadow = _voiceActive
-                          ? [
-                              BoxShadow(
-                                color: colorScheme.primary.withValues(
-                                  alpha: 0.12 + 0.16 * t,
-                                ),
-                                blurRadius: 16 + 10 * t,
-                                spreadRadius: 1 + 1.5 * t,
-                              ),
-                              ...DreamyColors.cardShadow(context),
-                            ]
-                          : null;
-
-                      return GlassCard(
-                        key: const Key('registration_form_card'),
-                        radius: 20,
-                        padding: const EdgeInsets.all(14),
-                        border: animatedBorder,
-                        color: animatedCardColor,
-                        boxShadow: animatedShadow,
-                        child: child!,
-                      );
-                    },
-                    child: Column(
-                      children: [
-                        if (_voiceActive) ...[
-                          _buildVoiceActivePill(context),
-                          const SizedBox(height: 10),
-                        ],
-                        AnimatedInputField(
-                          key: const Key('name_field'),
-                          controller: _nameController,
-                          label: '暱稱',
-                          prefixIcon: Icons.person_outline,
-                          borderColor: _fieldBorderColor(context, 'nickname'),
-                          borderWidth: _fieldBorderWidth('nickname'),
-                          fillColor: _fieldFillColor(context, 'nickname'),
-                          boxShadow: _fieldBoxShadow(context, 'nickname'),
-                          validator: (v) => v?.isEmpty ?? true ? '請輸入暱稱' : null,
-                        ),
-                        const SizedBox(height: 10),
-                        AnimatedInputField(
-                          key: const Key('email_field'),
-                          controller: _emailController,
-                          label: 'Email',
-                          prefixIcon: Icons.alternate_email,
-                          keyboardType: TextInputType.emailAddress,
-                          borderColor: _fieldBorderColor(context, 'email'),
-                          borderWidth: _fieldBorderWidth('email'),
-                          fillColor: _fieldFillColor(context, 'email'),
-                          boxShadow: _fieldBoxShadow(context, 'email'),
-                          validator: (v) {
-                            if (v?.isEmpty ?? true) return '請輸入 Email';
-                            if (!v!.contains('@')) return 'Email 格式不太對';
-                            return null;
-                          },
-                        ),
-                        const SizedBox(height: 10),
-                        AnimatedInputField(
-                          key: const Key('password_field'),
-                          controller: _passwordController,
-                          focusNode: _passwordFocusNode,
-                          label: '密碼',
-                          prefixIcon: Icons.lock_outline,
-                          suffixIcon: _obscurePassword
-                              ? Icons.visibility_off_outlined
-                              : Icons.visibility_outlined,
-                          onSuffixTap: () => setState(
-                            () => _obscurePassword = !_obscurePassword,
-                          ),
-                          obscureText: _obscurePassword,
-                          validator: (v) {
-                            if (v?.isEmpty ?? true) return '請輸入密碼';
-                            if (v!.length < 8) return '密碼至少 8 個字';
-                            return null;
-                          },
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4, left: 4),
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              '為了安全，密碼只能手動輸入',
-                              style: TextStyle(
-                                fontSize: AppFontSize.small,
-                                color: Theme.of(context).colorScheme.error,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        _buildGenderDropdown(),
-                        const SizedBox(height: 10),
-                        AnimatedInputField(
-                          key: const Key('phone_field'),
-                          controller: _phoneController,
-                          label: '電話',
-                          prefixIcon: Icons.phone_outlined,
-                          keyboardType: TextInputType.phone,
-                          borderColor: _fieldBorderColor(context, 'phone'),
-                          borderWidth: _fieldBorderWidth('phone'),
-                          fillColor: _fieldFillColor(context, 'phone'),
-                          boxShadow: _fieldBoxShadow(context, 'phone'),
-                          validator: (v) => v?.isEmpty ?? true ? '請輸入電話' : null,
-                        ),
-                        const SizedBox(height: 10),
-                        AnimatedInputField(
-                          key: const Key('age_field'),
-                          controller: _ageController,
-                          label: '年齡',
-                          prefixIcon: Icons.cake_outlined,
-                          keyboardType: TextInputType.number,
-                          borderColor: _fieldBorderColor(context, 'age'),
-                          borderWidth: _fieldBorderWidth('age'),
-                          fillColor: _fieldFillColor(context, 'age'),
-                          boxShadow: _fieldBoxShadow(context, 'age'),
-                          validator: (v) {
-                            if (v?.isEmpty ?? true) return '請輸入年齡';
-                            final age = int.tryParse(v!);
-                            if (age == null || age < 18 || age > 120) {
-                              return '年齡需介於 18-120';
-                            }
-                            return null;
-                          },
-                        ),
-                        const SizedBox(height: 10),
-                        _buildRegionDropdown(),
-                        const SizedBox(height: 10),
-                        AnimatedInputField(
-                          key: const Key('interest_field'),
-                          controller: _interestController,
-                          label: '平常的興趣與休閒活動',
-                          hint: '例如：平常喜歡看電影、爬山或做甜點',
-                          prefixIcon: Icons.interests_outlined,
-                          borderColor: _fieldBorderColor(context, 'interest'),
-                          borderWidth: _fieldBorderWidth('interest'),
-                          fillColor: _fieldFillColor(context, 'interest'),
-                          boxShadow: _fieldBoxShadow(context, 'interest'),
-                          validator: (v) =>
-                              v?.trim().isEmpty ?? true ? '請分享一項平常喜歡做的事' : null,
-                        ),
-                        _buildVoiceUsageSummary(context),
-                        const SizedBox(height: 14),
-                        GlowButton(
-                          key: const Key('register_button'),
-                          height: 42,
-                          radius: 14,
-                          onPressed: _isLoading ? null : _register,
-                          child: _isLoading
-                              ? SizedBox(
-                                  height: 16,
-                                  width: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: DreamyColors.brandForeground(
-                                      context,
+    return PopScope(
+      canPop:
+          _allowPop || (!_isLoading && !_isRestoring && !_hasUnsavedChanges),
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) unawaited(_requestLeave());
+      },
+      child: Scaffold(
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+        body: _isRestoring
+            ? const Center(child: CircularProgressIndicator())
+            : AbsorbPointer(
+                absorbing: _isLoading,
+                child: DreamyBackground(
+                  child: SafeArea(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+                      child: Form(
+                        key: _formKey,
+                        child: Column(
+                          children: [
+                            Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: IconButton(
+                                    onPressed: _requestLeave,
+                                    icon: Icon(
+                                      Icons.arrow_back_ios_new_rounded,
+                                      color: DreamyColors.textPrimaryColor(
+                                        context,
+                                      ),
+                                      size: 20,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 40,
+                                      minHeight: 40,
                                     ),
                                   ),
-                                )
-                              : const Text('建立帳號'),
+                                ),
+                                Text(
+                                  '建立你的資料',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .headlineMedium
+                                      ?.copyWith(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: AppFontSize.large,
+                                      ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              '先留下基本線索，\nAI 會用聊天把你理解得更完整',
+                              textAlign: TextAlign.center,
+                              style: Theme.of(context).textTheme.bodyMedium,
+                            ),
+                            const SizedBox(height: 12),
+                            const Text(
+                              '① 建立帳號與基本資料　→　② 阿月初次對話　→　開始探索',
+                              textAlign: TextAlign.center,
+                            ),
+                            if (_registrationFlow.checkpoint != null) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                _profileSaved
+                                    ? '帳號與基本資料已建立，接著只需準備初次對話。資料若需修改，可以稍後到個人資料編輯。'
+                                    : '帳號已建立。請確認資料並輸入密碼，接續完成設定；密碼不會儲存在此裝置。',
+                                key: const Key('registration_resume_notice'),
+                                textAlign: TextAlign.center,
+                              ),
+                            ],
+                            const SizedBox(height: 14),
+                            if (!_profileSaved)
+                              Center(
+                                child: Stack(
+                                  children: [
+                                    PressableScale(
+                                      onTap: _pickImage,
+                                      child: GlowAvatar(
+                                        size: 78,
+                                        image: kIsWeb
+                                            ? (_profileImageBytes != null
+                                                  ? MemoryImage(
+                                                      _profileImageBytes!,
+                                                    )
+                                                  : null)
+                                            : (_profileImage != null
+                                                  ? FileImage(_profileImage!)
+                                                  : null),
+                                        fallbackIcon: Icons.person,
+                                        useOtterMascot: false,
+                                      ),
+                                    ),
+                                    Positioned(
+                                      bottom: 0,
+                                      right: 0,
+                                      child: GlowButton(
+                                        key: const Key('photo_picker_button'),
+                                        onPressed: _pickImage,
+                                        height: 30,
+                                        radius: 15,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                        ),
+                                        child: const Icon(
+                                          Icons.camera_alt,
+                                          size: 14,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            if (_registrationFlow.checkpoint == null &&
+                                registrationVoiceQuickFillSupported()) ...[
+                              const SizedBox(height: 10),
+                              _buildVoiceAssistantCard(context),
+                              const SizedBox(height: 10),
+                            ],
+                            AnimatedBuilder(
+                              animation: _voicePulseAnimation,
+                              builder: (context, child) {
+                                final colorScheme = Theme.of(
+                                  context,
+                                ).colorScheme;
+                                final t = _voicePulseAnimation.value;
+
+                                final Border? animatedBorder = _voiceActive
+                                    ? Border.all(
+                                        color: Color.lerp(
+                                          colorScheme.primary.withValues(
+                                            alpha: 0.45,
+                                          ),
+                                          colorScheme.primary.withValues(
+                                            alpha: 0.95,
+                                          ),
+                                          t,
+                                        )!,
+                                        width: 1.8 + 0.8 * t,
+                                      )
+                                    : null;
+
+                                final Color? animatedCardColor = _voiceActive
+                                    ? Color.lerp(
+                                        DreamyColors.surface(context),
+                                        colorScheme.primary.withValues(
+                                          alpha: 0.08,
+                                        ),
+                                        0.5 + 0.5 * t,
+                                      )
+                                    : null;
+
+                                final List<BoxShadow>? animatedShadow =
+                                    _voiceActive
+                                    ? [
+                                        BoxShadow(
+                                          color: colorScheme.primary.withValues(
+                                            alpha: 0.12 + 0.16 * t,
+                                          ),
+                                          blurRadius: 16 + 10 * t,
+                                          spreadRadius: 1 + 1.5 * t,
+                                        ),
+                                        ...DreamyColors.cardShadow(context),
+                                      ]
+                                    : null;
+
+                                return GlassCard(
+                                  key: const Key('registration_form_card'),
+                                  radius: 20,
+                                  padding: const EdgeInsets.all(14),
+                                  border: animatedBorder,
+                                  color: animatedCardColor,
+                                  boxShadow: animatedShadow,
+                                  child: child!,
+                                );
+                              },
+                              child: Column(
+                                children: [
+                                  if (_voiceActive) ...[
+                                    _buildVoiceActivePill(context),
+                                    const SizedBox(height: 10),
+                                  ],
+                                  if (!_profileSaved)
+                                    AnimatedInputField(
+                                      key: const Key('name_field'),
+                                      controller: _nameController,
+                                      label: '暱稱',
+                                      prefixIcon: Icons.person_outline,
+                                      borderColor: _fieldBorderColor(
+                                        context,
+                                        'nickname',
+                                      ),
+                                      borderWidth: _fieldBorderWidth(
+                                        'nickname',
+                                      ),
+                                      fillColor: _fieldFillColor(
+                                        context,
+                                        'nickname',
+                                      ),
+                                      boxShadow: _fieldBoxShadow(
+                                        context,
+                                        'nickname',
+                                      ),
+                                      validator: ProfileFormValidation.name,
+                                    ),
+                                  const SizedBox(height: 10),
+                                  if (_registrationFlow.checkpoint != null)
+                                    InputDecorator(
+                                      decoration: const InputDecoration(
+                                        labelText: 'Email（帳號已建立）',
+                                      ),
+                                      child: Text(
+                                        _registrationFlow
+                                            .checkpoint!
+                                            .details
+                                            .email,
+                                      ),
+                                    )
+                                  else
+                                    AnimatedInputField(
+                                      key: const Key('email_field'),
+                                      controller: _emailController,
+                                      label: 'Email',
+                                      prefixIcon: Icons.alternate_email,
+                                      keyboardType: TextInputType.emailAddress,
+                                      borderColor: _fieldBorderColor(
+                                        context,
+                                        'email',
+                                      ),
+                                      borderWidth: _fieldBorderWidth('email'),
+                                      fillColor: _fieldFillColor(
+                                        context,
+                                        'email',
+                                      ),
+                                      boxShadow: _fieldBoxShadow(
+                                        context,
+                                        'email',
+                                      ),
+                                      validator: (v) {
+                                        if (v?.isEmpty ?? true) {
+                                          return '請輸入 Email';
+                                        }
+                                        if (!v!.contains('@')) {
+                                          return 'Email 格式不太對';
+                                        }
+                                        return null;
+                                      },
+                                    ),
+                                  const SizedBox(height: 10),
+                                  AnimatedInputField(
+                                    key: const Key('password_field'),
+                                    controller: _passwordController,
+                                    focusNode: _passwordFocusNode,
+                                    label: '密碼',
+                                    prefixIcon: Icons.lock_outline,
+                                    suffixIcon: _obscurePassword
+                                        ? Icons.visibility_off_outlined
+                                        : Icons.visibility_outlined,
+                                    onSuffixTap: () => setState(
+                                      () =>
+                                          _obscurePassword = !_obscurePassword,
+                                    ),
+                                    obscureText: _obscurePassword,
+                                    validator: (v) {
+                                      if (v?.isEmpty ?? true) return '請輸入密碼';
+                                      if (v!.length < 8) return '密碼至少 8 個字';
+                                      return null;
+                                    },
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.only(
+                                      top: 4,
+                                      left: 4,
+                                    ),
+                                    child: Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: Text(
+                                        '密碼只能手動輸入，至少 8 個字，不會儲存於設定草稿',
+                                        style: TextStyle(
+                                          fontSize: AppFontSize.small,
+                                          color: Theme.of(
+                                            context,
+                                          ).colorScheme.error,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  if (!_profileSaved) ...[
+                                    _buildGenderDropdown(),
+                                    const SizedBox(height: 10),
+                                    AnimatedInputField(
+                                      key: const Key('phone_field'),
+                                      controller: _phoneController,
+                                      label: '電話',
+                                      prefixIcon: Icons.phone_outlined,
+                                      keyboardType: TextInputType.phone,
+                                      borderColor: _fieldBorderColor(
+                                        context,
+                                        'phone',
+                                      ),
+                                      borderWidth: _fieldBorderWidth('phone'),
+                                      fillColor: _fieldFillColor(
+                                        context,
+                                        'phone',
+                                      ),
+                                      boxShadow: _fieldBoxShadow(
+                                        context,
+                                        'phone',
+                                      ),
+                                      validator: ProfileFormValidation.phone,
+                                    ),
+                                    const SizedBox(height: 10),
+                                    AnimatedInputField(
+                                      key: const Key('age_field'),
+                                      controller: _ageController,
+                                      label: '年齡',
+                                      prefixIcon: Icons.cake_outlined,
+                                      keyboardType: TextInputType.number,
+                                      borderColor: _fieldBorderColor(
+                                        context,
+                                        'age',
+                                      ),
+                                      borderWidth: _fieldBorderWidth('age'),
+                                      fillColor: _fieldFillColor(
+                                        context,
+                                        'age',
+                                      ),
+                                      boxShadow: _fieldBoxShadow(
+                                        context,
+                                        'age',
+                                      ),
+                                      validator: ProfileFormValidation.age,
+                                    ),
+                                    const SizedBox(height: 10),
+                                    _buildRegionDropdown(),
+                                    const SizedBox(height: 10),
+                                    AnimatedInputField(
+                                      key: const Key('interest_field'),
+                                      controller: _interestController,
+                                      label: '平常的興趣與休閒活動',
+                                      hint: '例如：平常喜歡看電影、爬山或做甜點',
+                                      prefixIcon: Icons.interests_outlined,
+                                      borderColor: _fieldBorderColor(
+                                        context,
+                                        'interest',
+                                      ),
+                                      borderWidth: _fieldBorderWidth(
+                                        'interest',
+                                      ),
+                                      fillColor: _fieldFillColor(
+                                        context,
+                                        'interest',
+                                      ),
+                                      boxShadow: _fieldBoxShadow(
+                                        context,
+                                        'interest',
+                                      ),
+                                      validator: (v) =>
+                                          v?.trim().isEmpty ?? true
+                                          ? '請分享一項平常喜歡做的事'
+                                          : null,
+                                    ),
+                                  ],
+                                  _buildVoiceUsageSummary(context),
+                                  if (_registrationError != null) ...[
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      _registrationError!,
+                                      key: const Key('registration_error'),
+                                      style: TextStyle(
+                                        color: Theme.of(
+                                          context,
+                                        ).colorScheme.error,
+                                      ),
+                                    ),
+                                    if (_needsLogin)
+                                      TextButton(
+                                        onPressed: _requestLeave,
+                                        child: const Text('回到登入繼續'),
+                                      ),
+                                  ],
+                                  if (_isLoading) ...[
+                                    const SizedBox(height: 12),
+                                    Text(switch (_stage) {
+                                      RegistrationStage.account => '正在建立帳號…',
+                                      RegistrationStage.signIn =>
+                                        '帳號已建立，正在確認登入…',
+                                      RegistrationStage.profile => '正在儲存基本資料…',
+                                      RegistrationStage.analysis =>
+                                        '基本資料已完成，正在準備阿月初次對話…',
+                                      RegistrationStage.complete =>
+                                        '基本資料已完成，即將開始初次對話…',
+                                    }, key: const Key('registration_stage')),
+                                  ],
+                                  const SizedBox(height: 14),
+                                  GlowButton(
+                                    key: const Key('register_button'),
+                                    height: 42,
+                                    radius: 14,
+                                    onPressed: _isLoading ? null : _register,
+                                    child: _isLoading
+                                        ? SizedBox(
+                                            height: 16,
+                                            width: 16,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                              color:
+                                                  DreamyColors.brandForeground(
+                                                    context,
+                                                  ),
+                                            ),
+                                          )
+                                        : Text(
+                                            _registrationFlow.checkpoint == null
+                                                ? '建立帳號'
+                                                : '繼續完成設定',
+                                          ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
                     ),
                   ),
-                ],
+                ),
               ),
-            ),
-          ),
-        ),
       ),
     );
   }
@@ -1144,11 +1394,7 @@ class _RegisterPageState extends State<RegisterPage>
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(
-            Icons.graphic_eq_rounded,
-            size: 16,
-            color: colorScheme.primary,
-          ),
+          Icon(Icons.graphic_eq_rounded, size: 16, color: colorScheme.primary),
           const SizedBox(width: 6),
           Text(
             '語音填寫中（直接說出內容即可協助填入）',
@@ -1182,6 +1428,7 @@ class _RegisterPageState extends State<RegisterPage>
         setState(() => _selectedGender = v);
         _noteManualEdit('gender');
       },
+      validator: (value) => value == null ? '請選擇性別' : null,
     );
   }
 
@@ -1203,6 +1450,7 @@ class _RegisterPageState extends State<RegisterPage>
         setState(() => _selectedRegion = v);
         _noteManualEdit('region');
       },
+      validator: (value) => value == null ? '請選擇地區' : null,
     );
   }
 
@@ -1219,7 +1467,6 @@ class _RegisterPageState extends State<RegisterPage>
     _phoneController.dispose();
     _ageController.dispose();
     _interestController.dispose();
-    _matchmakingService.dispose();
     super.dispose();
   }
 }

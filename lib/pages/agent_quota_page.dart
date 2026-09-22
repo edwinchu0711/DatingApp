@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import '../services/app_session.dart';
 import '../services/agent_quota_service.dart';
 import '../widgets/chat_composer_input.dart';
 import '../widgets/custom_widgets/dreamy_colors.dart';
@@ -18,19 +21,52 @@ class _AgentQuotaPageState extends State<AgentQuotaPage> {
   Map<String, dynamic>? _quota;
   String? _error;
   bool _redeeming = false;
+  bool _refreshing = false;
   int _generation = 0;
+  late String? _sessionUserId;
+  late int _sessionEpoch;
 
   @override
   void initState() {
     super.initState();
+    _sessionUserId = AppSession.instance.userId;
+    _sessionEpoch = AppSession.instance.epoch;
+    AppSession.instance.addListener(_sessionChanged);
     _service.revision.addListener(_refresh);
-    _refresh();
+    final cached = _service.cachedSnapshot;
+    if (cached != null) _quota = cached;
+    if (!_service.hasFreshSnapshot) {
+      unawaited(_refresh(forceFresh: true));
+    }
   }
 
-  Future<void> _refresh() async {
+  void _sessionChanged() {
+    final session = AppSession.instance;
+    if (session.userId == _sessionUserId &&
+        session.epoch == _sessionEpoch &&
+        session.mode == SessionMode.online) {
+      return;
+    }
+    _sessionUserId = session.userId;
+    _sessionEpoch = session.epoch;
+    _generation++;
+    if (mounted) {
+      setState(() {
+        _quota = null;
+        _error = null;
+        _refreshing = false;
+      });
+    }
+    if (session.mode == SessionMode.online && session.userId != null) {
+      unawaited(_refresh(forceFresh: true));
+    }
+  }
+
+  Future<void> _refresh({bool forceFresh = true}) async {
     final generation = ++_generation;
+    if (mounted) setState(() => _refreshing = true);
     try {
-      final quota = await _service.load();
+      final quota = await _service.load(forceFresh: forceFresh);
       if (!mounted || generation != _generation) return;
       setState(() {
         _quota = quota;
@@ -38,17 +74,29 @@ class _AgentQuotaPageState extends State<AgentQuotaPage> {
       });
     } catch (_) {
       if (mounted && generation == _generation) {
-        setState(() => _error = agentQuotaUnavailable);
+        setState(
+          () => _error = _quota == null
+              ? agentQuotaUnavailable
+              : '更新失敗，目前顯示上次資料。',
+        );
+      }
+    } finally {
+      if (mounted && generation == _generation) {
+        setState(() => _refreshing = false);
       }
     }
   }
 
   Future<void> _redeem() async {
     if (_redeeming || _code.text.isEmpty) return;
-    setState(() => _redeeming = true);
+    final generation = ++_generation;
+    setState(() {
+      _redeeming = true;
+      _refreshing = false;
+    });
     try {
       final result = await _service.redeem(_code.text);
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       final status = result['status'];
       setState(
         () => _quota = Map<String, dynamic>.from(result['quota'] as Map),
@@ -71,6 +119,7 @@ class _AgentQuotaPageState extends State<AgentQuotaPage> {
 
   @override
   void dispose() {
+    AppSession.instance.removeListener(_sessionChanged);
     _service.revision.removeListener(_refresh);
     _code.dispose();
     super.dispose();
@@ -85,61 +134,106 @@ class _AgentQuotaPageState extends State<AgentQuotaPage> {
         title: const Text('Agent額度'),
         backgroundColor: DreamyColors.background(context),
         surfaceTintColor: Colors.transparent,
+        actions: [
+          IconButton(
+            tooltip: '重新整理額度',
+            onPressed: _refreshing ? null : _refresh,
+            icon: _refreshing
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh_rounded),
+          ),
+        ],
       ),
-      body: RefreshIndicator(
-        onRefresh: _refresh,
-        color: DreamyColors.brand(context),
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
-          children: [
-            Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 560),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (_error != null) ...[
-                      _card(
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              _error!,
-                              style: TextStyle(
-                                color: DreamyColors.textSubColor(context),
-                              ),
+      body: ListView(
+        physics: const ClampingScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+        children: [
+          Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _introCard(),
+                  const SizedBox(height: 16),
+                  if (_error != null) ...[
+                    _card(
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _error!,
+                            style: TextStyle(
+                              color: DreamyColors.textSubColor(context),
                             ),
-                            TextButton(
-                              onPressed: _refresh,
-                              child: const Text('重試'),
+                          ),
+                          if (quota != null) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              '以下數字是上次成功讀取的額度。',
+                              style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ],
-                        ),
+                          TextButton(
+                            onPressed: _refresh,
+                            child: const Text('重試'),
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 16),
-                    ],
-                    if (quota == null && _error == null)
-                      const Padding(
-                        padding: EdgeInsets.all(40),
-                        child: Center(child: CircularProgressIndicator()),
-                      ),
-                    if (quota != null) ...[
-                      _balanceCard(quota),
-                      const SizedBox(height: 16),
-                      _usageCard(quota),
-                      const SizedBox(height: 16),
-                      _redemptionCard(),
-                    ],
+                    ),
+                    const SizedBox(height: 16),
                   ],
-                ),
+                  if (quota == null && _error == null)
+                    const Padding(
+                      padding: EdgeInsets.all(40),
+                      child: Center(child: CircularProgressIndicator()),
+                    ),
+                  if (quota != null) ...[
+                    _balanceCard(quota),
+                    const SizedBox(height: 16),
+                    _usageCard(quota),
+                    const SizedBox(height: 16),
+                    _redemptionCard(),
+                  ],
+                ],
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
+
+  Widget _introCard() => _card(
+    Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(
+          Icons.auto_awesome_rounded,
+          color: DreamyColors.brand(context),
+          size: 24,
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('阿月使用額度', style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 4),
+              Text(
+                '查看每日額度、使用明細，或輸入代碼開啟專屬額度。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
 
   Widget _card(Widget child) => Container(
     padding: const EdgeInsets.all(20),
@@ -207,7 +301,7 @@ class _AgentQuotaPageState extends State<AgentQuotaPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      unlimited ? '已啟用無限額度' : '每日午夜 $refillTime 更新',
+                      unlimited ? '已啟用無限額度' : '每日 $refillTime 補充額度',
                       style: TextStyle(
                         fontSize: 13,
                         height: 1.5,
@@ -283,30 +377,26 @@ class _AgentQuotaPageState extends State<AgentQuotaPage> {
           ),
         ),
         const SizedBox(height: 16),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Expanded(
-              child: SystemInputField(
-                controller: _code,
-                enabled: !_redeeming,
-                hint: '輸入代碼',
-                maxLength: 128,
-                counterText: '',
-                fontSize: 14,
-                textInputAction: TextInputAction.done,
-                keyboardType: TextInputType.visiblePassword,
-                contentPadding: ChatComposerInput.adaptivePadding(
-                  context,
-                  isDrift: true,
-                ),
-                borderWidth: 2,
-                borderColor: DreamyColors.border(context),
-                onSubmitted: (_) => _redeem(),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final input = SystemInputField(
+              controller: _code,
+              enabled: !_redeeming,
+              hint: '輸入代碼',
+              maxLength: 128,
+              counterText: '',
+              fontSize: 14,
+              textInputAction: TextInputAction.done,
+              keyboardType: TextInputType.visiblePassword,
+              contentPadding: ChatComposerInput.adaptivePadding(
+                context,
+                isDrift: true,
               ),
-            ),
-            const SizedBox(width: 8),
-            GlowButton(
+              borderWidth: 2,
+              borderColor: DreamyColors.border(context),
+              onSubmitted: (_) => _redeem(),
+            );
+            final redeemButton = GlowButton(
               onPressed: _redeeming ? null : _redeem,
               height: 46,
               radius: 18,
@@ -327,8 +417,26 @@ class _AgentQuotaPageState extends State<AgentQuotaPage> {
                         color: DreamyColors.brandForeground(context),
                       ),
                     ),
-            ),
-          ],
+            );
+            if (constraints.maxWidth < 360) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  input,
+                  const SizedBox(height: 10),
+                  SizedBox(width: double.infinity, child: redeemButton),
+                ],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(child: input),
+                const SizedBox(width: 8),
+                redeemButton,
+              ],
+            );
+          },
         ),
       ],
     ),
@@ -349,12 +457,15 @@ class _AgentQuotaPageState extends State<AgentQuotaPage> {
             ),
           ),
         ),
-        Text(
-          '${formatAgentTokens(tokens)} token',
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w500,
-            color: DreamyColors.textPrimaryColor(context),
+        Flexible(
+          child: Text(
+            '${formatAgentTokens(tokens)} token',
+            textAlign: TextAlign.end,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
+              color: DreamyColors.textPrimaryColor(context),
+            ),
           ),
         ),
       ],

@@ -3,6 +3,7 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' hide GlassCard;
 import 'package:provider/provider.dart';
 
@@ -634,7 +635,7 @@ class SystemInputField extends StatelessWidget {
   }
 }
 
-class FloatingNavBar extends StatelessWidget {
+class FloatingNavBar extends StatefulWidget {
   final int selectedIndex;
   final ValueChanged<int> onSelected;
   final List<FloatingNavItem> items;
@@ -645,6 +646,13 @@ class FloatingNavBar extends StatelessWidget {
     required this.onSelected,
     required this.items,
   });
+
+  @override
+  State<FloatingNavBar> createState() => _FloatingNavBarState();
+}
+
+class _FloatingNavBarState extends State<FloatingNavBar> {
+  int? _focusedIndex;
 
   @override
   Widget build(BuildContext context) {
@@ -682,12 +690,20 @@ class FloatingNavBar extends StatelessWidget {
         offset: const Offset(0, 6),
       ),
     ];
+    final scaledLabelHeight = MediaQuery.textScalerOf(
+      context,
+    ).scale(AppFontSize.small);
+    // Keep the compact 60px bar at the default scale, but give large text
+    // enough vertical room instead of clipping the icon/label stack.
+    final navHeight = scaledLabelHeight <= AppFontSize.small
+        ? 60.0
+        : 48.0 + scaledLabelHeight;
 
     return SafeArea(
       top: false,
       minimum: const EdgeInsets.fromLTRB(16, 0, 16, 10),
       child: Container(
-        height: 60,
+        height: navHeight,
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
         decoration: BoxDecoration(
           color: navBgColor,
@@ -699,7 +715,8 @@ class FloatingNavBar extends StatelessWidget {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final totalWidth = constraints.maxWidth;
-            final tabWidth = totalWidth / (items.isEmpty ? 1 : items.length);
+            final tabWidth =
+                totalWidth / (widget.items.isEmpty ? 1 : widget.items.length);
 
             return Stack(
               children: [
@@ -708,7 +725,7 @@ class FloatingNavBar extends StatelessWidget {
                   AnimatedPositioned(
                     duration: const Duration(milliseconds: 260),
                     curve: Curves.easeOutCubic,
-                    left: selectedIndex * tabWidth,
+                    left: widget.selectedIndex * tabWidth,
                     width: tabWidth,
                     top: 0,
                     bottom: 0,
@@ -735,9 +752,9 @@ class FloatingNavBar extends StatelessWidget {
                 // 2. Items (Icons and Text)
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: List.generate(items.length, (index) {
-                    final item = items[index];
-                    final active = selectedIndex == index;
+                  children: List.generate(widget.items.length, (index) {
+                    final item = widget.items[index];
+                    final active = widget.selectedIndex == index;
                     final activeColor = active
                         ? DreamyColors.brand(context)
                         : DreamyColors.textSubColor(
@@ -749,63 +766,128 @@ class FloatingNavBar extends StatelessWidget {
                         anchorIds: <String>[
                           if (item.voiceAnchorId != null) item.voiceAnchorId!,
                         ],
-                        child: PressableScale(
-                          onTap: () => onSelected(index),
-                          pressedScale: 0.94,
-                          child: Container(
-                            color: Colors.transparent,
-                            alignment: Alignment.center,
-                            child: AnimatedScale(
-                              scale: active ? (enableGlass ? 1.15 : 1.06) : 1.0,
-                              duration: const Duration(milliseconds: 260),
-                              curve: Curves.easeOutCubic,
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  item.assetPath != null
-                                      ? AnimatedOpacity(
-                                          duration: const Duration(
-                                            milliseconds: 200,
-                                          ),
-                                          opacity: active ? 1.0 : 0.6,
-                                          child: Image.asset(
-                                            item.assetPath!,
-                                            height: 28,
-                                            cacheWidth: 60,
-                                            fit: BoxFit.contain,
-                                            errorBuilder:
-                                                (context, error, stackTrace) {
-                                                  return Icon(
-                                                    item.icon ?? Icons.circle,
-                                                    size: 28,
-                                                    color: activeColor,
-                                                  );
-                                                },
-                                          ),
-                                        )
-                                      : Icon(
-                                          active
-                                              ? (item.activeIcon ?? item.icon)
-                                              : item.icon,
-                                          color: activeColor,
-                                          size: 28,
-                                        ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    item.label,
-                                    style: TextStyle(
-                                      fontSize: AppFontSize.small,
-                                      fontWeight: active
-                                          ? FontWeight.bold
-                                          : FontWeight.w500,
-                                      color: activeColor,
-                                      height: 1.0,
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
+                        child: Semantics(
+                          container: true,
+                          button: true,
+                          selected: active,
+                          label: item.label,
+                          hint: active ? '目前頁面' : '前往${item.label}',
+                          onTap: () => widget.onSelected(index),
+                          child: Tooltip(
+                            message: item.label,
+                            preferBelow: false,
+                            child: FocusableActionDetector(
+                              mouseCursor: SystemMouseCursors.click,
+                              onShowFocusHighlight: (focused) {
+                                if (!focused || !mounted) return;
+                                setState(() => _focusedIndex = index);
+                              },
+                              onFocusChange: (focused) {
+                                if (!mounted) return;
+                                setState(() {
+                                  _focusedIndex = focused
+                                      ? index
+                                      : (_focusedIndex == index
+                                            ? null
+                                            : _focusedIndex);
+                                });
+                              },
+                              shortcuts: const <ShortcutActivator, Intent>{
+                                SingleActivator(LogicalKeyboardKey.enter):
+                                    ActivateIntent(),
+                                SingleActivator(LogicalKeyboardKey.space):
+                                    ActivateIntent(),
+                              },
+                              actions: <Type, Action<Intent>>{
+                                ActivateIntent: CallbackAction<ActivateIntent>(
+                                  onInvoke: (_) {
+                                    widget.onSelected(index);
+                                    return null;
+                                  },
+                                ),
+                              },
+                              child: PressableScale(
+                                onTap: () => widget.onSelected(index),
+                                pressedScale: 0.94,
+                                child: Container(
+                                  key: ValueKey('floating-nav-focus-$index'),
+                                  decoration: BoxDecoration(
+                                    color: _focusedIndex == index
+                                        ? tokens.primary.withValues(alpha: .08)
+                                        : Colors.transparent,
+                                    border: _focusedIndex == index
+                                        ? Border.all(
+                                            color: tokens.primary,
+                                            width: 2,
+                                          )
+                                        : null,
+                                    borderRadius: BorderRadius.circular(18),
                                   ),
-                                ],
+                                  alignment: Alignment.center,
+                                  child: AnimatedScale(
+                                    scale: active
+                                        ? (enableGlass ? 1.15 : 1.06)
+                                        : 1.0,
+                                    duration: const Duration(milliseconds: 260),
+                                    curve: Curves.easeOutCubic,
+                                    child: Column(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        item.assetPath != null
+                                            ? AnimatedOpacity(
+                                                duration: const Duration(
+                                                  milliseconds: 200,
+                                                ),
+                                                opacity: active ? 1.0 : 0.6,
+                                                child: Image.asset(
+                                                  item.assetPath!,
+                                                  height: 28,
+                                                  cacheWidth: 60,
+                                                  fit: BoxFit.contain,
+                                                  errorBuilder:
+                                                      (
+                                                        context,
+                                                        error,
+                                                        stackTrace,
+                                                      ) {
+                                                        return Icon(
+                                                          item.icon ??
+                                                              Icons.circle,
+                                                          size: 28,
+                                                          color: activeColor,
+                                                        );
+                                                      },
+                                                ),
+                                              )
+                                            : Icon(
+                                                active
+                                                    ? (item.activeIcon ??
+                                                          item.icon)
+                                                    : item.icon,
+                                                color: activeColor,
+                                                size: 28,
+                                              ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          item.label,
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            fontSize: AppFontSize.small,
+                                            fontWeight: active
+                                                ? FontWeight.bold
+                                                : FontWeight.w500,
+                                            color: activeColor,
+                                            height: 1.0,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -822,7 +904,7 @@ class FloatingNavBar extends StatelessWidget {
                   AnimatedPositioned(
                     duration: const Duration(milliseconds: 320),
                     curve: Curves.easeOutBack,
-                    left: selectedIndex * tabWidth - 4, // 向外延伸寬度
+                    left: widget.selectedIndex * tabWidth - 4, // 向外延伸寬度
                     width: tabWidth + 8, // 增大寬度
                     top: -4, // 向上延伸
                     bottom: -4, // 向下延伸

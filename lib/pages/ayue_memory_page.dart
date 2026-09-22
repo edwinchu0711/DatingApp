@@ -1,18 +1,27 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../services/ayue_v3_api_service.dart';
+import '../services/app_session.dart';
+import '../services/memory_cache_events.dart';
+import '../services/memory_cache_repository.dart';
 import '../widgets/custom_widgets.dart';
 
 class AyueMemoryPage extends StatefulWidget {
   final String userId;
   final String? otherUserId;
   final String? otherUserName;
+  final AyueV3ApiService? api;
+  final MemoryCacheRepository? repository;
 
   const AyueMemoryPage({
     super.key,
     required this.userId,
     this.otherUserId,
     this.otherUserName,
+    this.api,
+    this.repository,
   });
 
   @override
@@ -20,43 +29,171 @@ class AyueMemoryPage extends StatefulWidget {
 }
 
 class _AyueMemoryPageState extends State<AyueMemoryPage> {
-  final AyueV3ApiService _api = AyueV3ApiService();
+  late final AyueV3ApiService _api;
+  late final MemoryCacheRepository _repository;
+  late final MemoryCacheScope _scope;
+  StreamSubscription<MemoryCacheChange>? _cacheSubscription;
   final Set<String> _busyKeys = <String>{};
   List<AyueProfileMemory> _memories = const [];
   List<AyueRelationshipMemory> _relationshipMemories = const [];
   bool _loading = true;
+  bool _refreshing = false;
+  bool _reloadRequested = false;
+  String? _loadError;
+  String? _profileError;
+  String? _relationshipError;
+  bool _hasProfileSnapshot = false;
+  bool _hasRelationshipSnapshot = false;
+  int _mutationRevision = 0;
+
+  bool get _current => mounted && _scope.current;
+  bool get _canEdit => _current && !AppSession.instance.readOnly;
 
   @override
   void initState() {
     super.initState();
+    _scope = MemoryCacheScope.capture(widget.userId);
+    _repository = widget.repository ?? MemoryCacheRepository.instance;
+    _api = widget.api ?? _repository.api;
+    final snapshot = _repository.peek(
+      widget.userId,
+      otherUserId: widget.otherUserId,
+    );
+    _hasProfileSnapshot =
+        widget.otherUserId != null || snapshot.profile != null;
+    _hasRelationshipSnapshot = snapshot.relationships != null;
+    _memories = snapshot.profile ?? const [];
+    _relationshipMemories = snapshot.relationships ?? const [];
+    _loading = snapshot.profile == null && snapshot.relationships == null;
+    _cacheSubscription = _repository.updates.listen(_onCacheChange);
+    AppSession.instance.addListener(_onSessionChanged);
     _load();
   }
 
+  void _onSessionChanged() {
+    if (!mounted) return;
+    setState(() {
+      if (_scope.current) return;
+      _memories = const [];
+      _relationshipMemories = const [];
+      _loading = false;
+      _loadError = '登入狀態已變更，請重新開啟記憶頁。';
+    });
+  }
+
+  void _onCacheChange(MemoryCacheChange change) {
+    if (!_current || change.scope.key != _scope.key) return;
+    if (change.kind == MemoryCacheKind.profile && widget.otherUserId != null) {
+      return;
+    }
+    _mutationRevision++;
+    setState(() {
+      if (change.kind == MemoryCacheKind.profile &&
+          widget.otherUserId == null) {
+        _memories = MemoryCacheRepository.applyProfileChange(_memories, change);
+      } else if (change.kind == MemoryCacheKind.relationship) {
+        _relationshipMemories = MemoryCacheRepository.applyRelationshipChange(
+          _relationshipMemories,
+          change,
+          otherUserId: widget.otherUserId,
+        );
+      }
+    });
+    unawaited(_load());
+  }
+
+  void _updateLoadError() {
+    final errors = [_profileError, _relationshipError].whereType<String>();
+    _loadError = errors.isEmpty ? null : errors.join('\n');
+  }
+
   Future<void> _load() async {
-    try {
-      final results = await Future.wait<Object>([
-        widget.otherUserId == null
-            ? _api.getProfileMemories(widget.userId)
-            : Future<List<AyueProfileMemory>>.value(const []),
-        _api.getRelationshipMemories(
+    if (!_current) return;
+    if (AppSession.instance.readOnly) {
+      setState(() {
+        _loading = false;
+        _loadError = '目前離線，先顯示此裝置上的記憶；重新連線後才能更新或修改。';
+      });
+      return;
+    }
+    if (_refreshing) {
+      _reloadRequested = true;
+      return;
+    }
+    setState(() => _refreshing = true);
+    Future<void> loadProfile() async {
+      if (widget.otherUserId != null) return;
+      try {
+        final memories = await _repository.loadProfile(
+          widget.userId,
+          forceRefresh: true,
+          fetch: () => _api.getProfileMemories(widget.userId),
+        );
+        if (!_current) return;
+        setState(() {
+          _memories = memories;
+          _hasProfileSnapshot = true;
+          _profileError = null;
+          _loading = false;
+          _updateLoadError();
+        });
+      } on MemoryCacheInvalidated {
+        if (_current) _reloadRequested = true;
+      } catch (_) {
+        if (!_current) return;
+        setState(() {
+          _profileError = _hasProfileSnapshot
+              ? '偏好更新失敗，先顯示上次資料。'
+              : '目前無法讀取你的偏好，請稍後重試。';
+          _updateLoadError();
+        });
+      }
+    }
+
+    Future<void> loadRelationships() async {
+      try {
+        final memories = await _repository.loadRelationships(
           widget.userId,
           otherUserId: widget.otherUserId,
-        ),
-      ]);
-      final memories = results[0] as List<AyueProfileMemory>;
-      final relationshipMemories = results[1] as List<AyueRelationshipMemory>;
-      if (!mounted) return;
-      setState(() {
-        _memories = memories;
-        _relationshipMemories = relationshipMemories;
-        _loading = false;
-      });
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _loading = false);
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('無法讀取阿月記憶：$error')));
+          forceRefresh: true,
+          fetch: () => _api.getRelationshipMemories(
+            widget.userId,
+            otherUserId: widget.otherUserId,
+          ),
+        );
+        if (!_current) return;
+        setState(() {
+          _relationshipMemories = memories;
+          _hasRelationshipSnapshot = true;
+          _relationshipError = null;
+          _loading = false;
+          _updateLoadError();
+        });
+      } on MemoryCacheInvalidated {
+        if (_current) _reloadRequested = true;
+      } catch (_) {
+        if (!_current) return;
+        setState(() {
+          _relationshipError = _hasRelationshipSnapshot
+              ? '關係記憶更新失敗，先顯示上次資料。'
+              : '目前無法讀取關係記憶，請稍後重試。';
+          _updateLoadError();
+        });
+      }
+    }
+
+    try {
+      await Future.wait([loadProfile(), loadRelationships()]);
+    } finally {
+      final reloadAgain = _reloadRequested;
+      _reloadRequested = false;
+      if (mounted) {
+        setState(() {
+          _refreshing = false;
+          _loading = false;
+        });
+      }
+      if (reloadAgain && _current) unawaited(_load());
     }
   }
 
@@ -186,7 +323,8 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
     String? facetId,
     bool delete = false,
   }) async {
-    if (_busyKeys.contains(memory.memoryId)) return;
+    if (!_canEdit || _busyKeys.contains(memory.memoryId)) return;
+    final revision = _mutationRevision;
     setState(() => _busyKeys.add(memory.memoryId));
     try {
       await _api.updateRelationshipMemory(
@@ -197,9 +335,9 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
         facetId: facetId,
         delete: delete,
       );
-      await _load();
+      if (_current && revision == _mutationRevision) await _load();
     } catch (error) {
-      if (mounted) {
+      if (mounted && _scope.current) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text('暫時無法更新這則關係記憶：$error')));
@@ -210,13 +348,14 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
   }
 
   Future<void> _disable(AyueProfileMemory memory) async {
-    if (_busyKeys.contains(memory.key)) return;
+    if (!_canEdit || _busyKeys.contains(memory.key)) return;
+    final revision = _mutationRevision;
     setState(() => _busyKeys.add(memory.key));
     try {
       await _api.disableProfileMemory(userId: widget.userId, key: memory.key);
-      await _load();
+      if (_current && revision == _mutationRevision) await _load();
     } catch (error) {
-      if (mounted) {
+      if (mounted && _scope.current) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text('暫時無法撤銷這則記憶：$error')));
@@ -237,6 +376,19 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
               ? '關於 ${widget.otherUserName}'
               : '阿月記住的事',
         ),
+        actions: [
+          IconButton(
+            tooltip: '重新整理記憶',
+            onPressed: _refreshing ? null : _load,
+            icon: _refreshing
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh_rounded),
+          ),
+        ],
       ),
       body: DreamyBackground(
         child: _loading
@@ -247,32 +399,39 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
   }
 
   Widget _buildMemoryList(double topInset) {
+    final children = <Widget>[_memoryIntro(), const SizedBox(height: 18)];
+    if (_loadError != null) {
+      children.add(_memoryLoadErrorCard());
+      children.add(const SizedBox(height: 16));
+    }
     if (_memories.isEmpty && _relationshipMemories.isEmpty) {
-      return ListView(
-        physics: const ClampingScrollPhysics(),
-        padding: EdgeInsets.fromLTRB(16, topInset, 16, 32),
-        children: const [
-          DreamyEmptyState(
+      if (_refreshing && (!_hasProfileSnapshot || !_hasRelationshipSnapshot)) {
+        children.add(
+          const Padding(
+            padding: EdgeInsets.all(24),
+            child: Center(child: CircularProgressIndicator()),
+          ),
+        );
+      } else if (_loadError == null) {
+        children.add(
+          const DreamyEmptyState(
             icon: Icons.psychology_alt_outlined,
             title: '目前沒有長期記憶',
-            message: '阿月只會顯示已通過後端驗證的本人記憶。',
+            message: '和阿月分享你的偏好後，已確認的記憶會出現在這裡。',
           ),
-        ],
-      );
+        );
+      }
+      return _memoryListView(children, topInset);
     }
-    final children = <Widget>[];
     if (_relationshipMemories.isNotEmpty) {
       children.add(
-        Text('你對關係的看法', style: Theme.of(context).textTheme.titleMedium),
-      );
-      children.add(const SizedBox(height: 6));
-      children.add(
-        Text(
-          '只有你的阿月看得到；刪除記憶不會刪除原聊天。',
-          style: Theme.of(context).textTheme.bodySmall,
+        _sectionHeading(
+          icon: Icons.favorite_outline_rounded,
+          title: '你對關係的看法',
+          subtitle: '只有你的阿月看得到；刪除記憶不會刪除原聊天。',
         ),
       );
-      children.add(const SizedBox(height: 12));
+      children.add(const SizedBox(height: 10));
       for (final memory in _relationshipMemories) {
         children.add(_relationshipMemoryCard(memory));
         children.add(const SizedBox(height: 10));
@@ -281,23 +440,144 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
     if (_memories.isNotEmpty) {
       if (children.isNotEmpty) children.add(const SizedBox(height: 12));
       children.add(
-        Text('你的偏好', style: Theme.of(context).textTheme.titleMedium),
+        _sectionHeading(
+          icon: Icons.tune_rounded,
+          title: '你的偏好',
+          subtitle: '你可以隨時撤銷不符合現在想法的記憶。',
+        ),
       );
-      children.add(const SizedBox(height: 12));
+      children.add(const SizedBox(height: 10));
       for (final memory in _memories) {
         children.add(_profileMemoryCard(memory));
         children.add(const SizedBox(height: 10));
       }
     }
+    return _memoryListView(children, topInset);
+  }
+
+  Widget _memoryListView(List<Widget> children, double topInset) {
     return ListView(
       padding: EdgeInsets.fromLTRB(16, topInset, 16, 32),
       physics: const ClampingScrollPhysics(),
-      children: children,
+      children: [
+        Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 640),
+            child: SizedBox(
+              width: double.infinity,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: children,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _memoryLoadErrorCard() {
+    final hasExistingData =
+        _memories.isNotEmpty || _relationshipMemories.isNotEmpty;
+    return GlassCard(
+      radius: 18,
+      padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            Icons.sync_problem_rounded,
+            color: Theme.of(context).colorScheme.error,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _loadError!,
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  hasExistingData ? '你仍可查看、修改或刪除目前畫面上的記憶。' : '請確認網路後再試一次。',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: _refreshing ? null : _load,
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('重試'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _memoryIntro() {
+    final name = widget.otherUserName?.trim();
+    final title = name?.isNotEmpty == true ? '關於 $name' : '阿月記住的事';
+    final description = name?.isNotEmpty == true
+        ? '這裡整理你和 $name 的關係記憶，內容只提供給你的阿月。'
+        : '這裡整理阿月已確認的偏好與關係記憶，讓每次互動都更貼近你。';
+    return GlassCard(
+      radius: 22,
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            Icons.auto_awesome_rounded,
+            color: DreamyColors.brand(context),
+            size: 24,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 4),
+                Text(description, style: Theme.of(context).textTheme.bodySmall),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sectionHeading({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+  }) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, color: DreamyColors.brand(context), size: 22),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 3),
+              Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
   Widget _relationshipMemoryCard(AyueRelationshipMemory memory) {
-    final busy = _busyKeys.contains(memory.memoryId);
+    final busy = !_canEdit || _busyKeys.contains(memory.memoryId);
     return GlassCard(
       radius: 18,
       padding: const EdgeInsets.all(14),
@@ -317,30 +597,38 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
             Text('個別管理', style: Theme.of(context).textTheme.labelMedium),
             const SizedBox(height: 4),
             for (final facet in memory.facets)
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: Text(facet.text),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(facet.text),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: Wrap(
+                        children: [
+                          IconButton(
+                            tooltip: '修改這項看法',
+                            onPressed: busy
+                                ? null
+                                : () => _editRelationshipFacet(memory, facet),
+                            icon: const Icon(Icons.edit_outlined, size: 19),
+                          ),
+                          IconButton(
+                            tooltip: '刪除這項看法',
+                            onPressed: busy
+                                ? null
+                                : () => _deleteRelationshipFacet(memory, facet),
+                            icon: const Icon(
+                              Icons.delete_outline_rounded,
+                              size: 19,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  IconButton(
-                    tooltip: '修改這項看法',
-                    onPressed: busy
-                        ? null
-                        : () => _editRelationshipFacet(memory, facet),
-                    icon: const Icon(Icons.edit_outlined, size: 19),
-                  ),
-                  IconButton(
-                    tooltip: '刪除這項看法',
-                    onPressed: busy
-                        ? null
-                        : () => _deleteRelationshipFacet(memory, facet),
-                    icon: const Icon(Icons.delete_outline_rounded, size: 19),
-                  ),
-                ],
+                  ],
+                ),
               ),
           ],
           Align(
@@ -373,21 +661,13 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
   }
 
   Widget _profileMemoryCard(AyueProfileMemory memory) {
-    final busy = _busyKeys.contains(memory.key);
+    final busy = !_canEdit || _busyKeys.contains(memory.key);
     return GlassCard(
       radius: 18,
       padding: const EdgeInsets.all(14),
-      child: Row(
-        children: [
-          Icon(_memoryIcon(memory.stance), color: DreamyColors.brand(context)),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              memory.label,
-              style: Theme.of(context).textTheme.titleSmall,
-            ),
-          ),
-          TextButton(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final action = TextButton(
             onPressed: busy ? null : () => _disable(memory),
             child: busy
                 ? const SizedBox(
@@ -396,8 +676,38 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Text('不是這樣'),
-          ),
-        ],
+          );
+          final heading = Row(
+            children: [
+              Icon(
+                _memoryIcon(memory.stance),
+                color: DreamyColors.brand(context),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  memory.label,
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+              ),
+            ],
+          );
+          if (constraints.maxWidth < 360) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                heading,
+                Align(alignment: Alignment.centerRight, child: action),
+              ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: heading),
+              action,
+            ],
+          );
+        },
       ),
     );
   }
@@ -412,7 +722,8 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
 
   @override
   void dispose() {
-    _api.dispose();
+    AppSession.instance.removeListener(_onSessionChanged);
+    unawaited(_cacheSubscription?.cancel());
     super.dispose();
   }
 }

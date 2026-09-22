@@ -4,6 +4,7 @@ import 'package:appwrite/models.dart' as models;
 
 import '../models/post_model.dart';
 import 'app_session.dart';
+import 'ai_room_repository.dart';
 import 'appwrite_config.dart';
 import 'auth_service.dart';
 import 'calendar_repository.dart';
@@ -91,13 +92,15 @@ class AppDataCoordinator {
     ContactCacheRepository? contacts,
     PostService? posts,
     CalendarRepository? calendar,
+    AiRoomRepository? aiRooms,
   }) : _providedAuthService = authService,
        _providedMatchmakingService = matchmakingService,
        _providedAyueService = ayueService,
        _providedPushService = pushService,
        _contacts = contacts ?? ContactCacheRepository.instance,
        _providedPostService = posts,
-       _calendar = calendar ?? CalendarRepository.instance {
+       _calendar = calendar ?? CalendarRepository.instance,
+       _roomRepository = aiRooms ?? AiRoomRepository.instance {
     _observedUserId = AppSession.instance.userId;
     _observedSessionEpoch = AppSession.instance.epoch;
     AppSession.instance.addListener(_handleSessionChanged);
@@ -139,6 +142,15 @@ class AppDataCoordinator {
         ),
       );
     });
+    _aiRoomSubscription = _roomRepository.updates.listen((update) {
+      _updates.add(
+        AppDataUpdate(
+          kind: AppDataKind.aiRooms,
+          ownerId: update.ownerId,
+          sessionEpoch: update.sessionEpoch,
+        ),
+      );
+    });
   }
 
   static const ttl = Duration(minutes: 5);
@@ -151,6 +163,7 @@ class AppDataCoordinator {
   final ContactCacheRepository _contacts;
   final PostService? _providedPostService;
   final CalendarRepository _calendar;
+  final AiRoomRepository _roomRepository;
 
   AuthService? _createdAuthService;
   MatchmakingApiService? _createdMatchmakingService;
@@ -175,10 +188,6 @@ class AppDataCoordinator {
       {};
   final Map<(String, int, int), Future<List<MatchInvitation>>>
   _notificationsPending = {};
-  final Map<(String, int, int), _Timed<List<Map<String, dynamic>>>> _aiRooms =
-      {};
-  final Map<(String, int, int), Future<List<Map<String, dynamic>>>>
-  _aiRoomsPending = {};
   final Map<(String, int, int), _Timed<SettingsSnapshot>> _settings = {};
   final Map<(String, int, int), Future<SettingsSnapshot>> _settingsPending = {};
   final Map<(String, int, int), Future<WarmupReport>> _warmups = {};
@@ -192,6 +201,7 @@ class AppDataCoordinator {
   late final StreamSubscription<dynamic> _contactSubscription;
   late final StreamSubscription<dynamic> _postSubscription;
   late final StreamSubscription<dynamic> _calendarSubscription;
+  late final StreamSubscription<AiRoomsUpdate> _aiRoomSubscription;
 
   Stream<AppDataUpdate> get updates => _updates.stream;
 
@@ -300,7 +310,7 @@ class AppDataCoordinator {
       _notifications[_key(userId)]?.value;
 
   List<Map<String, dynamic>>? aiRoomsFor(String userId) =>
-      _aiRooms[_key(userId)]?.value;
+      _roomRepository.peek(userId);
 
   Future<ContactsSnapshot> loadContacts(
     String userId, {
@@ -363,25 +373,9 @@ class AppDataCoordinator {
     required Future<List<Map<String, dynamic>>> Function() fetch,
     bool forceRefresh = false,
   }) async {
-    final key = _key(userId);
-    final cached = _aiRooms[key];
-    if (cached != null && AppSession.instance.readOnly) return cached.value;
-    if (cached != null && !forceRefresh) {
-      if (DateTime.now().difference(cached.fetchedAt) <= ttl) {
-        return cached.value;
-      }
-      unawaited(
-        _refreshAiRooms(
-          userId,
-          fetch,
-        ).then<void>((_) {}, onError: (Object _, StackTrace _) {}),
-      );
-      return cached.value;
-    }
-    if (AppSession.instance.readOnly && cached == null) {
-      throw StateError('阿月房間清單尚未快取');
-    }
-    return _refreshAiRooms(userId, fetch);
+    return forceRefresh
+        ? _refreshAiRooms(userId, fetch)
+        : _roomRepository.load(userId, fetch: fetch);
   }
 
   Future<WarmupReport> warmUp({
@@ -533,34 +527,7 @@ class AppDataCoordinator {
   Future<List<Map<String, dynamic>>> _refreshAiRooms(
     String userId,
     Future<List<Map<String, dynamic>>> Function() fetch,
-  ) {
-    final key = _key(userId);
-    final existing = _aiRoomsPending[key];
-    if (existing != null) return existing;
-    final epoch = AppSession.instance.epoch;
-    final generation = AppCache.instance.generation(userId);
-    final operation = () async {
-      final value = List<Map<String, dynamic>>.unmodifiable(
-        (await fetch()).map((item) => Map<String, dynamic>.from(item)),
-      );
-      _ensureCurrent(userId, epoch, generation);
-      _aiRooms[key] = _Timed(value, DateTime.now());
-      _updates.add(
-        AppDataUpdate(
-          kind: AppDataKind.aiRooms,
-          ownerId: userId,
-          sessionEpoch: epoch,
-        ),
-      );
-      return value;
-    }();
-    _aiRoomsPending[key] = operation;
-    return operation.whenComplete(() {
-      if (identical(_aiRoomsPending[key], operation)) {
-        _aiRoomsPending.remove(key);
-      }
-    });
-  }
+  ) => _roomRepository.load(userId, fetch: fetch, forceRefresh: true);
 
   Future<WarmupReport> _runWarmup(String userId, int sessionEpoch) async {
     final report = WarmupReport(ownerId: userId, sessionEpoch: sessionEpoch);
@@ -745,8 +712,7 @@ class AppDataCoordinator {
     _analysisPending.removeWhere((key, _) => key.$1 == userId);
     _notifications.removeWhere((key, _) => key.$1 == userId);
     _notificationsPending.removeWhere((key, _) => key.$1 == userId);
-    _aiRooms.removeWhere((key, _) => key.$1 == userId);
-    _aiRoomsPending.removeWhere((key, _) => key.$1 == userId);
+    _roomRepository.clearUser(userId);
     _settings.removeWhere((key, _) => key.$1 == userId);
     _settingsPending.removeWhere((key, _) => key.$1 == userId);
     _warmups.removeWhere((key, _) => key.$1 == userId);
@@ -762,6 +728,7 @@ class AppDataCoordinator {
     _contactSubscription.cancel();
     _postSubscription.cancel();
     _calendarSubscription.cancel();
+    _aiRoomSubscription.cancel();
     _updates.close();
   }
 }

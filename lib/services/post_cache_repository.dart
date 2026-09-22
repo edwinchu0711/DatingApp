@@ -53,8 +53,9 @@ class PostCacheRepository {
   ];
 
   final Map<(String, int, int, String), PostSnapshot> _memory = {};
-  final Map<(String, int, int, String, int, int), Future<PostsPage>> _pending =
-      {};
+  final Map<(String, int, int, String, int, int, int), Future<PostsPage>>
+  _pending = {};
+  final Map<(String, int, int, String), int> _mutationRevisions = {};
   final Set<(String, int, int, String)> _needsReconciliation = {};
   final StreamController<PostUpdate> _updates =
       StreamController<PostUpdate>.broadcast();
@@ -190,7 +191,17 @@ class PostCacheRepository {
   }) {
     final epoch = AppSession.instance.epoch;
     final generation = AppCache.instance.generation(ownerId);
-    final requestKey = (ownerId, epoch, generation, subjectId, limit, offset);
+    final key = _key(ownerId, subjectId);
+    final revision = _mutationRevisions[key] ?? 0;
+    final requestKey = (
+      ownerId,
+      epoch,
+      generation,
+      subjectId,
+      limit,
+      offset,
+      revision,
+    );
     final existing = _pending[requestKey];
     if (existing != null) return existing;
 
@@ -222,6 +233,9 @@ class PostCacheRepository {
       }
       if (!_current(ownerId, epoch, generation)) {
         throw StateError('Account changed');
+      }
+      if ((_mutationRevisions[key] ?? 0) != revision) {
+        throw StateError('貼文已更新，請重新載入。');
       }
       _rememberPage(
         ownerId,
@@ -312,6 +326,7 @@ class PostCacheRepository {
 
   void applyDeleted(String ownerId, PostModel post) {
     final key = _key(ownerId, post.userId);
+    _mutationRevisions[key] = (_mutationRevisions[key] ?? 0) + 1;
     final previous = _memory[key];
     if (previous == null) {
       _updates.add(
@@ -351,6 +366,7 @@ class PostCacheRepository {
     PostModel post,
   ) {
     final key = _key(ownerId, subjectId);
+    _mutationRevisions[key] = (_mutationRevisions[key] ?? 0) + 1;
     if (kind == PostUpdateKind.created) {
       _needsReconciliation.add(key);
     }
@@ -455,12 +471,14 @@ class PostCacheRepository {
   void clearUser(String ownerId) {
     _memory.removeWhere((key, _) => key.$1 == ownerId);
     _pending.removeWhere((key, _) => key.$1 == ownerId);
+    _mutationRevisions.removeWhere((key, _) => key.$1 == ownerId);
     _needsReconciliation.removeWhere((key) => key.$1 == ownerId);
   }
 
   void clear() {
     _memory.clear();
     _pending.clear();
+    _mutationRevisions.clear();
     _needsReconciliation.clear();
   }
 }

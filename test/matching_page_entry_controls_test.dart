@@ -6,6 +6,8 @@ import 'package:dating_app/pages/match_hub_page.dart';
 import 'package:dating_app/pages/match_chat_page.dart';
 import 'package:dating_app/pages/matching_page.dart';
 import 'package:dating_app/services/app_session.dart';
+import 'package:dating_app/services/cache/app_cache.dart';
+import 'package:dating_app/services/push_notification_service.dart';
 import 'package:dating_app/theme/app_theme.dart';
 import 'package:dating_app/widgets/custom_widgets.dart';
 import 'package:flutter/material.dart';
@@ -13,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'support/memory_cache_store.dart';
 
 http.Response _response(Object value, [int status = 200]) => http.Response(
   jsonEncode(value),
@@ -20,8 +23,20 @@ http.Response _response(Object value, [int status = 200]) => http.Response(
   headers: {'content-type': 'application/json; charset=utf-8'},
 );
 
+Future<void> _pumpCachedWidget(WidgetTester tester, Widget widget) async {
+  // Create the asynchronous cache in the widget test's fake clock, and keep
+  // the new cold-start snapshot reads away from the host filesystem.
+  AppCache.instanceForTesting ??= AppCache(store: MemoryCacheStore());
+  await tester.pumpWidget(widget);
+}
+
 void main() {
-  setUp(() => SharedPreferences.setMockInitialValues({}));
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    AppCache.instanceForTesting = null;
+    AppSession.instance.epoch++;
+  });
+  tearDown(() => AppCache.instanceForTesting = null);
 
   testWidgets('drift entry keeps only the matching hub bar', (tester) async {
     final session = AppSession.instance;
@@ -45,7 +60,8 @@ void main() {
 
     await http.runWithClient(
       () async {
-        await tester.pumpWidget(
+        await _pumpCachedWidget(
+          tester,
           MaterialApp(
             theme: AppTheme.getThemeData(ThemeType.etherealDrift),
             home: const MediaQuery(
@@ -107,7 +123,8 @@ void main() {
 
       await http.runWithClient(
         () async {
-          await tester.pumpWidget(
+          await _pumpCachedWidget(
+            tester,
             MaterialApp(
               theme: AppTheme.getThemeData(ThemeType.etherealDrift),
               home: const MediaQuery(
@@ -172,7 +189,8 @@ void main() {
 
     await http.runWithClient(
       () async {
-        await tester.pumpWidget(
+        await _pumpCachedWidget(
+          tester,
           MaterialApp(
             theme: AppTheme.getThemeData(ThemeType.etherealDrift),
             home: const MediaQuery(
@@ -231,7 +249,8 @@ void main() {
 
       await http.runWithClient(
         () async {
-          await tester.pumpWidget(
+          await _pumpCachedWidget(
+            tester,
             MaterialApp(
               theme: AppTheme.getThemeData(ThemeType.etherealDrift),
               home: const MediaQuery(
@@ -287,6 +306,20 @@ void main() {
               'messages': [],
             }),
           );
+          await tester.pump();
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(
+            PushNotificationService.instance.activeContext,
+            isNull,
+            reason: 'disposed chat routes must not reactivate after late work',
+          );
+          // Presence is app-scoped and intentionally remains alive when the
+          // active chat is cleared. End the simulated app lifecycle as well.
+          PushNotificationService.instance.didChangeAppLifecycleState(
+            AppLifecycleState.paused,
+          );
+          await tester.pump();
         },
         () => MockClient((request) async {
           if (blockRefresh && request.url.path == '/api/init') {

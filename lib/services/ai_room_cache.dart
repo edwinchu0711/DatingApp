@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class CachedAiRoom {
   final String roomId;
   final String title;
+  final String localTitlePreview;
   final bool needsTitle;
   final bool isLegacy;
   final double updatedAt;
@@ -26,6 +27,7 @@ class CachedAiRoom {
   const CachedAiRoom({
     required this.roomId,
     required this.title,
+    this.localTitlePreview = '',
     required this.needsTitle,
     required this.isLegacy,
     required this.updatedAt,
@@ -47,6 +49,7 @@ class CachedAiRoom {
     return CachedAiRoom(
       roomId: room['room_id']?.toString() ?? '',
       title: room['title']?.toString() ?? '',
+      localTitlePreview: room['local_title_preview']?.toString() ?? '',
       needsTitle: room['needs_title'] == true,
       isLegacy: room['is_legacy'] == true,
       updatedAt: _doubleFrom(room['updated_at']),
@@ -70,6 +73,7 @@ class CachedAiRoom {
   Map<String, dynamic> toApiJson() => <String, dynamic>{
     'room_id': roomId,
     'title': title,
+    if (localTitlePreview.isNotEmpty) 'local_title_preview': localTitlePreview,
     'needs_title': needsTitle,
     'is_legacy': isLegacy,
     'updated_at': updatedAt,
@@ -92,6 +96,7 @@ class CachedAiRoom {
     return CachedAiRoom(
       roomId: json['room_id']?.toString() ?? '',
       title: json['title']?.toString() ?? '',
+      localTitlePreview: json['local_title_preview']?.toString() ?? '',
       needsTitle: json['needs_title'] == true,
       isLegacy: json['is_legacy'] == true,
       updatedAt: _doubleFrom(json['updated_at']),
@@ -132,8 +137,8 @@ class CachedAiRoom {
 /// from cache while the network refresh lands in the background.
 ///
 /// Data is stored per user so switching accounts never leaks rooms. The
-/// snapshot mirrors the backend projection fields only; it never stores
-/// conversation content.
+/// The snapshot stores room metadata plus an optional short local title preview.
+/// A preview never replaces the canonical title or changes needs_title.
 class AiRoomCacheService {
   static const String _keyPrefix = 'ai_rooms_cache_v1';
 

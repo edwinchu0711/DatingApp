@@ -57,6 +57,70 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
   String? _retryText;
   String? _retryMessageId;
   String? _requestError;
+  bool _isPaused = false;
+  bool _isPausing = false;
+
+  Future<void> _pauseOnboarding() async {
+    if (_isSending || _isLoading || _isPausing) return;
+    setState(() => _isPausing = true);
+    try {
+      final userId = _userId;
+      if (userId != null) {
+        await _saveLocalMessages(userId, _chatState, _messages);
+      }
+      if (mounted) setState(() => _isPaused = true);
+    } catch (_) {
+      if (mounted) _showError('這次還無法保存對話，請留在本頁稍後再試。');
+    } finally {
+      if (mounted) setState(() => _isPausing = false);
+    }
+  }
+
+  Widget _buildPausedOnboarding() {
+    return PopScope(
+      canPop: false,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('初次對話已暫停'),
+          automaticallyImplyLeading: false,
+        ),
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.pause_circle_outline, size: 56),
+                  const SizedBox(height: 20),
+                  const Text('不用一次聊完，準備好再繼續。', textAlign: TextAlign.center),
+                  const SizedBox(height: 12),
+                  const Text(
+                    '已完成的對話已保留在此裝置，下次開啟可以接續。完成初次對話後，就能開始探索。',
+                    textAlign: TextAlign.center,
+                  ),
+                  if (_controller.text.trim().isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    const Text(
+                      '尚未送出的文字仍留在本畫面；關閉 App 前請先送出，以免遺失。',
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                  const SizedBox(height: 24),
+                  FilledButton.icon(
+                    key: const Key('resume_onboarding'),
+                    onPressed: () => setState(() => _isPaused = false),
+                    icon: const Icon(Icons.chat_bubble_outline),
+                    label: const Text('繼續初次對話'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -517,6 +581,7 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
 
   @override
   Widget build(BuildContext context) {
+    if (widget.forceOnboarding && _isPaused) return _buildPausedOnboarding();
     final title = _chatState == 'deep_profile' ? '深夜 阿月對話' : '讓阿月更懂你';
     final topPadding = MediaQuery.of(context).padding.top;
     final totalHeaderHeight = topPadding + 60.0;
@@ -628,10 +693,30 @@ class _PersonalityChatPageState extends State<PersonalityChatPage>
                       horizontal: 14,
                       vertical: 10,
                     ),
-                    child: Text(
-                      '完成這段對話後，阿月會開始替你調整推薦。',
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodySmall,
+                    child: Column(
+                      children: [
+                        Text(
+                          '基本資料已完成 → 阿月初次對話 → 開始探索',
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          _isSending
+                              ? '正在整理這次對話，請稍候。'
+                              : '已完成的對話會保留在此裝置，可以稍後接續。',
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        if (!_isComplete)
+                          TextButton(
+                            key: const Key('pause_onboarding'),
+                            onPressed: _isSending || _isLoading || _isPausing
+                                ? null
+                                : _pauseOnboarding,
+                            child: const Text('稍後繼續'),
+                          ),
+                      ],
                     ),
                   ),
                 ),

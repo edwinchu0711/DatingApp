@@ -2,6 +2,9 @@ import 'package:dating_app/theme/app_typography.dart';
 import 'dart:async';
 import '../services/app_session.dart';
 import '../services/profile_cache_repository.dart';
+import '../services/cache/app_cache.dart';
+import '../services/public_profile_reading_cache.dart';
+import '../widgets/post_refresh_notice.dart';
 import '../widgets/cached_app_image.dart';
 
 import 'package:flutter/material.dart';
@@ -44,6 +47,19 @@ class _PublicProfilePageState extends State<PublicProfilePage>
   late final AuthService _authService = widget.authService ?? AuthService();
   late final PostService _postService = widget.postService ?? PostService();
   final ScrollController _scrollController = ScrollController();
+  final PublicProfileReadingCache _readingCache =
+      PublicProfileReadingCache.instance;
+  final String? _profileOwner = AppSession.instance.userId;
+  late final int _profileGeneration = AppCache.instance.generation(
+    _profileOwner ?? '',
+  );
+  int _snapshotRevision = 0;
+  int _postContentRevision = 0;
+  bool _refreshingPosts = false;
+  bool _refreshPostsAgain = false;
+  bool _restoringScroll = false;
+  double? _pendingScrollOffset;
+  double _lastScrollOffset = 0;
 
   final int _profileEpoch = AppSession.instance.epoch;
   StreamSubscription<ProfileUpdate>? _profileSubscription;
@@ -62,6 +78,67 @@ class _PublicProfilePageState extends State<PublicProfilePage>
   String? _selectedPostRef;
   ModalRoute<dynamic>? _route;
   bool _tickerModeEnabled = true;
+
+  bool get _currentSession =>
+      mounted &&
+      AppSession.instance.epoch == _profileEpoch &&
+      AppSession.instance.userId == _profileOwner &&
+      (_profileOwner == null ||
+          AppCache.instance.isCurrent(_profileOwner, _profileGeneration));
+
+  void _rememberReadingPosition() {
+    final owner = _profileOwner;
+    if (!_currentSession ||
+        owner == null ||
+        _isLoadingPosts ||
+        (_loadError && _posts.isEmpty)) {
+      return;
+    }
+    if (_scrollController.hasClients) {
+      _lastScrollOffset = _scrollController.offset;
+    }
+    _readingCache.save(
+      owner: owner,
+      epoch: _profileEpoch,
+      generation: _profileGeneration,
+      subject: widget.userId,
+      revision: _snapshotRevision,
+      snapshot: PublicProfileReadingSnapshot(
+        posts: _posts,
+        hasMore: _hasMore,
+        scrollOffset: _pendingScrollOffset ?? _lastScrollOffset,
+      ),
+    );
+  }
+
+  void _restoreReadingPosition() {
+    if (_pendingScrollOffset == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_currentSession || !_scrollController.hasClients) return;
+      final offset = _pendingScrollOffset;
+      if (offset == null) return;
+      _restoringScroll = true;
+      _scrollController.jumpTo(
+        offset.clamp(0.0, _scrollController.position.maxScrollExtent),
+      );
+      _pendingScrollOffset = null;
+      _restoringScroll = false;
+      _rememberReadingPosition();
+    });
+  }
+
+  void _onSessionChanged() {
+    if (!mounted || _currentSession) return;
+    setState(() {
+      _posts = [];
+      _userProfileData = null;
+      _isLoadingPosts = false;
+      _isLoadingMore = false;
+      _hasMore = false;
+      _pendingScrollOffset = null;
+    });
+    _voiceChanged();
+  }
 
   @override
   bool get isCurrent =>
@@ -191,6 +268,25 @@ class _PublicProfilePageState extends State<PublicProfilePage>
   @override
   void initState() {
     super.initState();
+    AppSession.instance.addListener(_onSessionChanged);
+    _snapshotRevision = _readingCache.revision(widget.userId);
+    final owner = _profileOwner;
+    final snapshot = owner == null
+        ? null
+        : _readingCache.read(
+            owner: owner,
+            epoch: _profileEpoch,
+            generation: _profileGeneration,
+            subject: widget.userId,
+          );
+    if (snapshot != null) {
+      _posts = List.of(snapshot.posts);
+      _hasMore = snapshot.hasMore;
+      _isLoadingPosts = false;
+      _pendingScrollOffset = snapshot.scrollOffset;
+      _lastScrollOffset = snapshot.scrollOffset;
+      _restoreReadingPosition();
+    }
     AppVoiceScopeRegistry.instance.register(this);
     _scrollController.addListener(_onScroll);
     _profileSubscription = AuthService.profileUpdates.listen((update) {
@@ -207,7 +303,7 @@ class _PublicProfilePageState extends State<PublicProfilePage>
       _onPostUpdate,
     );
     _loadProfileData();
-    _loadPosts();
+    _loadPosts(forceRefresh: snapshot != null);
   }
 
   @override
@@ -221,25 +317,51 @@ class _PublicProfilePageState extends State<PublicProfilePage>
   }
 
   void _onPostUpdate(PostUpdate update) {
-    if (!mounted ||
-        update.ownerId != AppSession.instance.userId ||
-        AppSession.instance.epoch != _profileEpoch ||
-        update.subjectId != widget.userId ||
-        update.snapshot == null) {
+    if (!_currentSession ||
+        update.ownerId != _profileOwner ||
+        update.subjectId != widget.userId) {
       return;
     }
-    final snapshot = update.snapshot!;
+    final mutation = update.kind != PostUpdateKind.refreshed;
+    if (mutation) {
+      _postContentRevision++;
+      _snapshotRevision = _readingCache.revision(widget.userId);
+    }
+    final snapshot = update.snapshot;
+    if (!mutation && snapshot == null) return;
     setState(() {
-      _posts = List<PostModel>.of(snapshot.items);
-      _hasMore = snapshot.hasMore;
+      if (mutation && update.post != null) {
+        final post = update.post!;
+        final known = _posts.any((item) => item.id == post.id);
+        _posts = _posts.where((item) => item.id != post.id).toList();
+        if (update.kind == PostUpdateKind.created ||
+            (update.kind == PostUpdateKind.updated && known)) {
+          _posts.add(post);
+          _posts.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        }
+      } else if (snapshot != null) {
+        final merged = mergePublicProfilePrefix(
+          _posts,
+          snapshot.items,
+          hasMore: snapshot.hasMore,
+        );
+        _hasMore = merged.length > snapshot.items.length
+            ? _hasMore
+            : snapshot.hasMore;
+        _posts = merged;
+      }
       _isLoadingPosts = false;
       _loadError = false;
     });
     _voiceChanged();
+    _rememberReadingPosition();
+    if (mutation) unawaited(_loadPosts(forceRefresh: true));
   }
 
   @override
   void dispose() {
+    _rememberReadingPosition();
+    AppSession.instance.removeListener(_onSessionChanged);
     AppVoiceScopeRegistry.instance.unregister(this);
     _profileSubscription?.cancel();
     _postSubscription?.cancel();
@@ -249,9 +371,12 @@ class _PublicProfilePageState extends State<PublicProfilePage>
   }
 
   void _onScroll() {
+    if (_restoringScroll) return;
+    _rememberReadingPosition();
     if (_scrollController.position.pixels >=
             _scrollController.position.maxScrollExtent - 200 &&
         !_isLoadingMore &&
+        !_refreshingPosts &&
         _hasMore) {
       _loadMorePosts();
     }
@@ -274,32 +399,61 @@ class _PublicProfilePageState extends State<PublicProfilePage>
   }
 
   Future<void> _loadPosts({bool forceRefresh = false}) async {
+    if (!_currentSession) return;
+    if (_refreshingPosts) {
+      _refreshPostsAgain = _refreshPostsAgain || forceRefresh;
+      return;
+    }
+    if (AppSession.instance.readOnly && !_isLoadingPosts) return;
+    _refreshingPosts = true;
+    final revision = _postContentRevision;
+    final limit = _posts.length.clamp(12, PublicProfileReadingCache.maxPosts);
     try {
       final page = await _postService.listPosts(
         userId: widget.userId,
-        limit: 12,
+        limit: limit,
         offset: 0,
         forceRefresh: forceRefresh,
       );
-      if (!mounted) return;
+      if (!_currentSession || revision != _postContentRevision) return;
       setState(() {
-        _posts = page.items;
-        _hasMore = page.hasMore;
+        final merged = mergePublicProfilePrefix(
+          _posts,
+          page.items,
+          hasMore: page.hasMore,
+        );
+        _hasMore = merged.length > page.items.length ? _hasMore : page.hasMore;
+        _posts = merged;
         _isLoadingPosts = false;
         _loadError = false;
       });
       _voiceChanged();
+      _snapshotRevision = _readingCache.revision(widget.userId);
+      _rememberReadingPosition();
     } catch (_) {
-      if (!mounted) return;
+      if (!_currentSession || revision != _postContentRevision) return;
       setState(() {
         _isLoadingPosts = false;
         _loadError = true;
       });
       _voiceChanged();
+    } finally {
+      _refreshingPosts = false;
+      if (_currentSession && _refreshPostsAgain) {
+        _refreshPostsAgain = false;
+        unawaited(_loadPosts(forceRefresh: true));
+      }
     }
   }
 
   Future<void> _loadMorePosts() async {
+    if (!_currentSession ||
+        _isLoadingMore ||
+        _refreshingPosts ||
+        AppSession.instance.readOnly) {
+      return;
+    }
+    final revision = _postContentRevision;
     setState(() => _isLoadingMore = true);
     try {
       final page = await _postService.listPosts(
@@ -307,16 +461,21 @@ class _PublicProfilePageState extends State<PublicProfilePage>
         limit: 12,
         offset: _posts.length,
       );
-      if (!mounted) return;
+      if (!_currentSession || revision != _postContentRevision) return;
       setState(() {
-        _posts.addAll(page.items);
+        _posts = <String, PostModel>{
+          for (final post in _posts) post.id: post,
+          for (final post in page.items) post.id: post,
+        }.values.toList()..sort((a, b) => b.createdAt.compareTo(a.createdAt));
         _hasMore = page.hasMore;
         _isLoadingMore = false;
       });
       _voiceChanged();
+      _rememberReadingPosition();
     } catch (_) {
-      if (!mounted) return;
-      setState(() => _isLoadingMore = false);
+      // Keep the loaded pages and position when a later page cannot load.
+    } finally {
+      if (_currentSession) setState(() => _isLoadingMore = false);
     }
   }
 
@@ -870,7 +1029,7 @@ class _PublicProfilePageState extends State<PublicProfilePage>
         child: Center(child: TypingIndicator(label: '讀取動態中')),
       );
     }
-    if (_loadError) {
+    if (_loadError && _posts.isEmpty) {
       return Padding(
         padding: const EdgeInsets.symmetric(
           horizontal: kDriftContainerPaddingMobile,
@@ -894,7 +1053,7 @@ class _PublicProfilePageState extends State<PublicProfilePage>
         ),
       );
     }
-    return ProfilePostGrid(
+    final grid = ProfilePostGrid(
       posts: _posts,
       onPostTap: _openPost,
       voiceAnchorIdBuilder: (post) =>
@@ -903,6 +1062,13 @@ class _PublicProfilePageState extends State<PublicProfilePage>
               .firstOrNull
               ?.ref ??
           '',
+    );
+    return Column(
+      children: [
+        if (_loadError)
+          PostRefreshNotice(onRetry: () => _loadPosts(forceRefresh: true)),
+        grid,
+      ],
     );
   }
 }
