@@ -43,6 +43,9 @@ import 'app_voice_preferences.dart';
 import 'app_voice_scope.dart';
 import 'app_voice_visible_choice_registry.dart';
 
+const _googleCalendarReadOnlyMessage =
+    'Google 日曆目前採只讀授權，只能查詢行程；阿月無法修改、新增或取消 Google 行程。這次沒有更動任何行程，請到 Google 日曆變更。';
+
 class _PendingMatchHubDecision {
   const _PendingMatchHubDecision({
     required this.card,
@@ -672,6 +675,14 @@ class AppVoiceActionExecutor {
     }
     if (action.intent == 'match.ayue_query') {
       return <String>[
+        if (RegExp(r'好玩|景點|景点|去處|去处|餐廳|餐厅|咖啡|地方').hasMatch(question) &&
+            RegExp(
+              r'一起去|一起玩|一起逛|陪我去|陪我玩|跟我去|和我去|同行|(?:和|跟|與|与)(?:誰|谁|哪位|哪個人|哪个人)(?:一起)?去',
+            ).hasMatch(question) &&
+            RegExp(
+              r'和誰|跟誰|與誰|找誰|誰一起|誰陪我|誰跟我|誰和我|和谁|跟谁|与谁|找谁|哪位|哪個人|哪个人|(?:推薦|介紹|幫我找).*(?:人選|對象|朋友|旅伴|的人)',
+            ).hasMatch(question))
+          'places',
         if (_isMatchStartQuestion(question) ||
             <String>[
               '取消搜尋',
@@ -1133,11 +1144,7 @@ class AppVoiceActionExecutor {
       return const AppVoiceActionResult.failure('需要先登入才能查看配對狀態。');
     }
     return switch (view) {
-      'status' => _readMatchProgress(
-        userId,
-        '配對進度、結果與待確認邀請',
-        navigateToRelevantPage: false,
-      ),
+      'status' => _readMatchProgress(userId, '配對進度、結果與待確認邀請'),
       'hub' => _readMatchHub(userId),
       _ => const AppVoiceActionResult.failure('不支援這種配對資料查詢。'),
     };
@@ -1338,9 +1345,8 @@ class AppVoiceActionExecutor {
 
   Future<AppVoiceActionResult> _readMatchProgress(
     String userId,
-    String question, {
-    bool navigateToRelevantPage = true,
-  }) async {
+    String question,
+  ) async {
     try {
       final status = await _ayueV3
           .getMatchStatus(userId)
@@ -1379,28 +1385,11 @@ class AppVoiceActionExecutor {
           (AppSession.instance.userId != null &&
               await _waitForNavigator() != null);
       AppVoiceActionResult? navigation;
-      if (navigateToRelevantPage && canNavigate) {
-        if (pendingCount > 0) {
-          navigation = await _ensureMatchHubPage(userId);
-        } else if (_asksWhoMatched(question) && contacts.isNotEmpty) {
-          navigation = await _openMainTab(0, '');
-        } else if (AppVoiceScopeRegistry.instance.context.scope !=
-            'match_hub') {
-          navigation = await _openMainTab(1, '');
-        }
+      if (canNavigate) {
+        navigation = await _ensureMatchHubPage(userId);
       }
       final search = status.search;
-      final progress = search.progress.clamp(0, 100);
-      final detail = _matchProgressStep(search.step);
-      final searchText = switch (search.status) {
-        'queued' => '目前已排入配對，正在等待開始。',
-        'running' || 'searching' =>
-          '目前正在配對，進度 $progress%${detail.isEmpty ? '。' : '，$detail。'}',
-        'completed' || 'complete' => '這一輪配對已完成。',
-        'cancelled' || 'canceled' => '目前的配對已取消。',
-        'failed' => '上一輪配對沒有完成，可以稍後再試。',
-        _ => '目前沒有進行中的配對搜尋。',
-      };
+      final searchText = _describeMatchSearch(search);
       final contactText = !wantsContacts
           ? ''
           : !contactsAvailable
@@ -1408,24 +1397,31 @@ class AppVoiceActionExecutor {
           : contacts.isEmpty
           ? '目前沒有已接受、可以直接聊天的配對對象。'
           : '目前已配對並可以聊天的對象有：${contacts.take(5).map((contact) => contact.name).join('、')}。';
-      final pendingNames = pendingCards
-          .map(AyueMatchProposalProjection.nicknameOf)
-          .where((name) => name.isNotEmpty)
-          .toSet()
-          .take(5)
-          .join('、');
       final invitationText = pendingCount > 0
           ? '阿月牽線裡有 $pendingCount 則等你確認'
-                '${pendingNames.isEmpty ? '' : '，包含 $pendingNames'}；'
-                '${navigation?.success == true ? '我已開啟牽線頁。' : '可以說「打開阿月牽線」查看。'}'
+                '；${navigation?.success == true ? '可在目前頁面查看。' : '目前未能開啟牽線頁。'}'
           : status.waitingOtherCount > 0
           ? '另有 ${status.waitingOtherCount} 則正在等對方回覆。'
           : status.hubCards.isNotEmpty
           ? '阿月牽線目前有 ${status.hubCards.length} 則內容。'
           : '';
+      final pageText = navigation?.success == true
+          ? '我已開啟阿月牽線；上方是待你回覆、等待對方和已建立連結的數量，下方是目前邀請與歷史紀錄。'
+          : '目前無法自動開啟阿月牽線，但已讀到最新配對狀態。';
+      final readable = await _loadReadableHubCards(userId, status).timeout(
+        const Duration(seconds: 3),
+        onTimeout: () => (
+          cards: mergeHubCards(status.hubCards, []),
+          historyUnavailable: true,
+        ),
+      );
+      final cardText = readable.cards.isEmpty
+          ? '目前沒有待查看的牽線邀請。'
+          : _describeHubCards(readable.cards);
       return AppVoiceActionResult.success(
-        '$searchText $contactText'
-        '${invitationText.isEmpty ? '' : ' $invitationText'}',
+        '$pageText $searchText $contactText'
+        '${invitationText.isEmpty ? '' : ' $invitationText'} $cardText'
+        '${readable.historyUnavailable ? ' 部分歷史邀請暫時無法讀取。' : ''}',
       );
     } on TimeoutException {
       return const AppVoiceActionResult.failure(
@@ -1453,16 +1449,39 @@ class AppVoiceActionExecutor {
 
   String _matchProgressStep(String step) {
     final normalized = step.toLowerCase();
-    if (normalized.contains('rank') || normalized.contains('score')) {
+    if (normalized.contains('rank') ||
+        normalized.contains('score') ||
+        normalized.contains('matchmaker')) {
       return '正在比較合適程度';
     }
-    if (normalized.contains('candidate') || normalized.contains('search')) {
+    if (normalized.contains('candidate') ||
+        normalized.contains('search') ||
+        normalized.contains('vector')) {
       return '正在找候選對象';
     }
     if (normalized.contains('proposal') || normalized.contains('prepare')) {
       return '正在整理牽線結果';
     }
+    if (normalized.contains('profile')) return '正在整理你的配對條件';
     return '';
+  }
+
+  String _describeMatchSearch(AyueMatchSearchState search) {
+    final progress = search.progress.clamp(0, 100);
+    final detail = _matchProgressStep(search.step);
+    return switch (search.status.toLowerCase()) {
+      'queued' => '目前已排入配對，正在等待開始。',
+      'running' || 'searching' =>
+        '目前正在配對，搜尋流程進度 $progress%${detail.isEmpty ? '。' : '，$detail。'}這是搜尋步驟進度，並非配對成功機率。',
+      'completed' || 'complete' => '這一輪配對搜尋已完成。',
+      'cancelled' || 'canceled' => '目前的配對搜尋已取消。',
+      'failed' => '上一輪配對搜尋沒有完成，可以稍後再試。',
+      'no_candidates' ||
+      'insufficient_common_ground' => '這一輪沒有找到證據足夠的合適人選，可以調整活動或偏好後再試。',
+      'quota_exceeded' => '今天的主動牽線次數已用完，之後可以再試；已收到的邀請仍可回覆。',
+      'stale' => '上一輪搜尋條件已變更，請重新提出配對需求。',
+      _ => '目前沒有進行中的配對搜尋。',
+    };
   }
 
   Future<AppVoiceActionResult> _readMatchHub(String userId) async {
@@ -1492,13 +1511,13 @@ class AppVoiceActionExecutor {
       if (cards.isEmpty) {
         return AppVoiceActionResult.success(
           readable.historyUnavailable
-              ? '阿月牽線已開啟；目前邀請歷史暫時無法讀取，請按頁面上的重新載入。'
-              : '阿月牽線已開啟，目前沒有可查看的邀請。',
+              ? '阿月牽線已開啟；${_describeMatchSearch(status.search)}目前邀請歷史暫時無法讀取，請按頁面上的重新載入。'
+              : '阿月牽線已開啟；${_describeMatchSearch(status.search)}目前沒有可查看的邀請。',
         );
       }
       final description = _describeHubCards(cards);
       return AppVoiceActionResult.success(
-        '阿月牽線已開啟，$description'
+        '阿月牽線已開啟，${_describeMatchSearch(status.search)}$description'
         '${readable.historyUnavailable ? '；部分歷史邀請暫時無法讀取' : ''}',
       );
     } on TimeoutException {
@@ -2476,6 +2495,12 @@ class AppVoiceActionExecutor {
       return const AppVoiceActionResult.failure('需要先登入才能修改行程。');
     }
     final target = arguments['target']?.toString().trim() ?? '';
+    if (_isGoogleCalendarTarget(target, boundTarget)) {
+      return const AppVoiceActionResult.failure(
+        _googleCalendarReadOnlyMessage,
+        errorCode: 'unsupported',
+      );
+    }
     final resolved = await _resolveCalendarEvent(
       userId,
       target,
@@ -2564,6 +2589,12 @@ class AppVoiceActionExecutor {
       return const AppVoiceActionResult.failure('需要先登入才能取消行程。');
     }
     final target = arguments['target']?.toString().trim() ?? '';
+    if (_isGoogleCalendarTarget(target, boundTarget)) {
+      return const AppVoiceActionResult.failure(
+        _googleCalendarReadOnlyMessage,
+        errorCode: 'unsupported',
+      );
+    }
     final requestedDate = arguments['date']?.toString().trim() ?? '';
     final resolved = await _resolveCalendarEvent(
       userId,
@@ -2694,12 +2725,24 @@ class AppVoiceActionExecutor {
                 .toList(growable: false);
       if (candidates.length == 1) return (candidates.single, '', '');
       if (candidates.isEmpty) {
-        return (null, '找不到名稱符合「$target」的行程。', 'not_found');
+        return (
+          null,
+          '找不到可修改的 App 個人行程「$target」。Google 日曆目前只能查詢；若這是 Google 行程，請到 Google 日曆變更。',
+          'not_found',
+        );
       }
       return (null, '找到多個名稱符合「$target」的行程，請說得更完整一點。', 'ambiguous_target');
     } on AyueV3ApiException catch (error) {
       return (null, error.toString(), _voiceErrorCode(error));
     }
+  }
+
+  bool _isGoogleCalendarTarget(String target, AppVoiceTarget? boundTarget) {
+    if (boundTarget?.attributes['source_type'] == 'google') return true;
+    return RegExp(
+      r'google\s*(?:日曆|行事曆|calendar)',
+      caseSensitive: false,
+    ).hasMatch(target);
   }
 
   String _normalizedCalendarLabel(String value) =>

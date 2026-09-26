@@ -70,6 +70,40 @@ Future<void> showHub(
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  testWidgets('Hub shows the live search checkpoint as process progress', (
+    tester,
+  ) async {
+    final api = AyueV3ApiService(
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/status')) {
+          return response({
+            'hub_room_id': matchHubRoomId('owner'),
+            'search': {
+              'status': 'running',
+              'step': 'matchmaker_response',
+              'progress_percent': 75,
+            },
+            'hub_cards': [],
+          });
+        }
+        return response({'messages': []});
+      }),
+    );
+
+    await showHub(tester, api);
+
+    expect(find.text('配對搜尋流程進度 75%'), findsOneWidget);
+    expect(
+      tester
+          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
+          .value,
+      0.75,
+    );
+    expect(find.textContaining('並非配對成功機率'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    api.dispose();
+  });
+
   testWidgets('legacy Hub chat route opens inbox without activating chat', (
     tester,
   ) async {

@@ -873,6 +873,28 @@ void main() {
     },
   );
 
+  test(
+    'combined place and companion query respects places permission',
+    () async {
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      await preferences.setPermission('places', false);
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _ExecutorAuth(),
+        preferences: preferences,
+      );
+      final result = await executor.execute(
+        _action('match.ayue_query', <String, dynamic>{
+          'question': '台南有什麼好玩，並且推薦我應該和誰一起去？',
+        }),
+      );
+
+      expect(result.success, isFalse);
+      expect(result.errorCode, 'permission_denied');
+    },
+  );
+
   testWidgets('concurrent post commands reuse the first draft page', (
     tester,
   ) async {
@@ -1480,6 +1502,76 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('match status opens Hub and narrates the current search', (
+    tester,
+  ) async {
+    final previousUser = AppSession.instance.user;
+    final previousMode = AppSession.instance.mode;
+    final auth = _ExecutorAuth();
+    AppSession.instance.user = auth.owner.toMap();
+    AppSession.instance.mode = SessionMode.online;
+    addTearDown(() {
+      AppSession.instance.user = previousUser;
+      AppSession.instance.mode = previousMode;
+    });
+    final navigatorKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigatorKey,
+        navigatorObservers: <NavigatorObserver>[
+          AppVoiceNavigationObserver.instance,
+        ],
+        home: const _MainTabHarness(),
+      ),
+    );
+    final client = MockClient((request) async {
+      if (request.url.path == '/api/match/status') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'search': <String, dynamic>{
+              'status': 'running',
+              'step': 'matchmaker_response',
+              'progress_percent': 75,
+            },
+            'hub_room_id': 'ai_room::voice-owner::match_hub',
+            'feature_flags': <String, dynamic>{'match_hub_v1': true},
+            'pending_action_count': 0,
+            'waiting_other_count': 0,
+            'hub_cards': <Map<String, dynamic>>[],
+            'status_snapshot': <String, dynamic>{},
+          }),
+          200,
+          headers: const <String, String>{
+            'content-type': 'application/json; charset=utf-8',
+          },
+        );
+      }
+      return http.Response('{"messages":[]}', 200);
+    });
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    final executor = AppVoiceActionExecutor(
+      navigatorKey,
+      auth: auth,
+      ayueV3: AyueV3ApiService(client: client),
+      preferences: preferences,
+    );
+
+    final readFuture = executor.execute(
+      _action('match.query', <String, dynamic>{'view': 'status'}),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    final read = await readFuture;
+
+    expect(read.success, isTrue, reason: read.message);
+    expect(find.byType(MatchHubPage), findsOneWidget);
+    expect(read.message, contains('搜尋流程進度 75%'));
+    expect(read.message, contains('並非配對成功機率'));
+    expect(read.message, contains('上方是待你回覆'));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   test(
     'match hub never claims it opened when navigation is unavailable',
@@ -2311,6 +2403,74 @@ void main() {
 
       expect(result.success, isTrue, reason: result.message);
       expect(requests.last.url.path, '/api/calendar/events/dinner-30/cancel');
+    },
+  );
+
+  test('Google calendar write targets fail with a read-only reason', () async {
+    var apiCalls = 0;
+    final client = MockClient((request) async {
+      apiCalls++;
+      throw StateError('Google calendar writes must not call the personal API');
+    });
+    final preferences = AppVoicePreferences();
+    await preferences.load();
+    await preferences.setPermission('calendar_write', true);
+    final executor = AppVoiceActionExecutor(
+      GlobalKey<NavigatorState>(),
+      auth: _ExecutorAuth(),
+      ayueV3: AyueV3ApiService(client: client),
+      preferences: preferences,
+    );
+
+    final update = await executor.execute(
+      _action('calendar.update', {
+        'target': 'Google 日曆的團隊會議',
+        'start_time': '15:00',
+      }),
+    );
+    final cancel = await executor.execute(
+      _action('calendar.cancel', {'target': 'Google Calendar 的團隊會議'}),
+    );
+
+    expect(update.success, isFalse);
+    expect(cancel.success, isFalse);
+    expect(update.errorCode, 'unsupported');
+    expect(cancel.errorCode, 'unsupported');
+    expect(update.message, contains('只能查詢'));
+    expect(cancel.message, contains('請到 Google 日曆'));
+    expect(apiCalls, 0);
+  });
+
+  test(
+    'missing writable event explains the Google calendar boundary',
+    () async {
+      final client = MockClient(
+        (request) async => http.Response(
+          jsonEncode(<String, dynamic>{'events': <dynamic>[]}),
+          200,
+          headers: const <String, String>{
+            'content-type': 'application/json; charset=utf-8',
+          },
+        ),
+      );
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      await preferences.setPermission('calendar_write', true);
+      final executor = AppVoiceActionExecutor(
+        GlobalKey<NavigatorState>(),
+        auth: _ExecutorAuth(),
+        ayueV3: AyueV3ApiService(client: client),
+        preferences: preferences,
+      );
+
+      final result = await executor.execute(
+        _action('calendar.update', {'target': '團隊會議', 'start_time': '15:00'}),
+      );
+
+      expect(result.success, isFalse);
+      expect(result.errorCode, 'not_found');
+      expect(result.message, contains('App 個人行程'));
+      expect(result.message, contains('Google 日曆目前只能查詢'));
     },
   );
 
