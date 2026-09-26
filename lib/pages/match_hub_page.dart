@@ -67,6 +67,7 @@ class _MatchHubPageState extends State<MatchHubPage>
   String? _historyError;
   final Set<String> _expandedCurrentCards = {};
   String _searchStatus = 'idle';
+  int? _searchProgressPercent;
   Map<String, dynamic> _dailyQuota = const {};
   String? _error;
   late final VisibleRefreshController _poll;
@@ -223,12 +224,14 @@ class _MatchHubPageState extends State<MatchHubPage>
           _loading = false;
           _offline = true;
           _searchStatus = 'idle';
+          _searchProgressPercent = null;
           _error = '目前服務尚未提供邀請專區，請稍後再試。';
         });
         return;
       }
       _hubRoomId = status.hubRoomId;
       _searchStatus = status.search.status;
+      _searchProgressPercent = status.search.progress.clamp(0, 100);
       _dailyQuota = status.dailyQuota;
       final live = <String, Map<String, dynamic>>{
         for (final card in status.hubCards)
@@ -893,7 +896,46 @@ class _MatchHubPageState extends State<MatchHubPage>
                                         onRetry: _refresh,
                                       ),
                                     if (isSearching)
-                                      _notice(context, '阿月正在找合適的人，找到後會顯示在這裡'),
+                                      Padding(
+                                        key: const ValueKey(
+                                          'match-search-progress',
+                                        ),
+                                        padding: const EdgeInsets.only(
+                                          bottom: 16,
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              _searchProgressPercent == null
+                                                  ? '阿月正在讀取最新配對進度'
+                                                  : '配對搜尋流程進度 $_searchProgressPercent%',
+                                              style: Theme.of(
+                                                context,
+                                              ).textTheme.titleSmall,
+                                            ),
+                                            const SizedBox(height: 8),
+                                            LinearProgressIndicator(
+                                              value:
+                                                  _searchProgressPercent == null
+                                                  ? null
+                                                  : _searchProgressPercent! /
+                                                        100,
+                                            ),
+                                            const SizedBox(height: 6),
+                                            Text(
+                                              '這是搜尋步驟進度，並非配對成功機率；找到人選後會顯示在這裡。',
+                                              style: TextStyle(
+                                                color:
+                                                    DreamyColors.textSubColor(
+                                                      context,
+                                                    ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
                                     if (_searchStatus == 'quota_exceeded')
                                       _notice(
                                         context,
