@@ -12,6 +12,25 @@ import '../../theme/app_theme.dart';
 import '../../theme/ethereal_drift_tokens.dart';
 import 'dreamy_colors.dart';
 
+/// Keeps the main tabs' common illustration outside their sliding content.
+class SharedDreamyBackground extends StatelessWidget {
+  const SharedDreamyBackground({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return DreamyBackground(child: _SharedDreamyBackgroundScope(child: child));
+  }
+}
+
+class _SharedDreamyBackgroundScope extends InheritedWidget {
+  const _SharedDreamyBackgroundScope({required super.child});
+
+  @override
+  bool updateShouldNotify(_SharedDreamyBackgroundScope oldWidget) => false;
+}
+
 class DreamyBackground extends StatefulWidget {
   final Widget child;
   final bool includeWave;
@@ -37,6 +56,19 @@ class DreamyBackground extends StatefulWidget {
 class _DreamyBackgroundState extends State<DreamyBackground> {
   @override
   Widget build(BuildContext context) {
+    if (DreamyColors.isEtherealDrift(context) &&
+        widget.imageAsset == null &&
+        widget.imageOpacity == null &&
+        context
+                .dependOnInheritedWidgetOfExactType<
+                  _SharedDreamyBackgroundScope
+                >() !=
+            null) {
+      return Padding(
+        padding: widget.padding ?? EdgeInsets.zero,
+        child: widget.child,
+      );
+    }
     // Otter (Ethereal Drift): watercolor river background in BOTH modes,
     // with a tinted overlay so the illustration stays visible but content
     // remains legible. Light mode uses a warm cream overlay; dark mode

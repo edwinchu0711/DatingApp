@@ -150,66 +150,66 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    // Otter theme uses per-page watercolor DreamyBackground, so the outer
-    // scaffold must be transparent to let those show through. Other themes
-    // keep their solid scaffold color.
+    // The common watercolor background stays fixed while tab content slides.
     final isOtter = DreamyColors.isEtherealDrift(context);
     return Scaffold(
       extendBody: true,
       backgroundColor: isOtter
           ? Colors.transparent
           : Theme.of(context).scaffoldBackgroundColor,
-      body: ScrollConfiguration(
-        behavior: ScrollConfiguration.of(
-          context,
-        ).copyWith(overscroll: false, physics: const ClampingScrollPhysics()),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Positioned.fill(
-              child: SwipeTabView(
-                index: _selectedIndex,
-                onChanged: _onItemTapped,
-                onTransitionCompleted:
-                    MainPageController.instance.completeSelection,
-                children: _pages.take(4).toList(),
+      body: SharedDreamyBackground(
+        child: ScrollConfiguration(
+          behavior: ScrollConfiguration.of(
+            context,
+          ).copyWith(overscroll: false, physics: const ClampingScrollPhysics()),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Positioned.fill(
+                child: SwipeTabView(
+                  index: _selectedIndex,
+                  onChanged: _onItemTapped,
+                  onTransitionCompleted:
+                      MainPageController.instance.completeSelection,
+                  children: _pages.take(4).toList(),
+                ),
               ),
-            ),
-            // Preserve the existing non-navigation match-results controller;
-            // it must not become an extra page reachable by swiping.
-            Offstage(child: TickerMode(enabled: false, child: _pages[4])),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: FloatingNavBar(
-                selectedIndex: _selectedIndex,
-                onSelected: _onItemTapped,
-                items: const [
-                  FloatingNavItem(
-                    assetPath: 'assets/images/NavBar 訊息-1.webp',
-                    label: '聊天',
-                    voiceAnchorId: 'voice.nav.chat',
-                  ),
-                  FloatingNavItem(
-                    assetPath: 'assets/images/NavBar 愛心.webp',
-                    label: '配對',
-                    voiceAnchorId: 'voice.nav.matching',
-                  ),
-                  FloatingNavItem(
-                    assetPath: 'assets/images/NavBar 使用者主頁.webp',
-                    label: '個人',
-                    voiceAnchorId: 'voice.nav.profile',
-                  ),
-                  FloatingNavItem(
-                    assetPath: 'assets/images/otter_mascot_2.webp',
-                    label: '設定',
-                    voiceAnchorId: 'voice.nav.settings',
-                  ),
-                ],
+              // Preserve the existing non-navigation match-results controller;
+              // it must not become an extra page reachable by swiping.
+              Offstage(child: TickerMode(enabled: false, child: _pages[4])),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: FloatingNavBar(
+                  selectedIndex: _selectedIndex,
+                  onSelected: _onItemTapped,
+                  items: const [
+                    FloatingNavItem(
+                      assetPath: 'assets/images/NavBar 訊息-1.webp',
+                      label: '聊天',
+                      voiceAnchorId: 'voice.nav.chat',
+                    ),
+                    FloatingNavItem(
+                      assetPath: 'assets/images/NavBar 愛心.webp',
+                      label: '配對',
+                      voiceAnchorId: 'voice.nav.matching',
+                    ),
+                    FloatingNavItem(
+                      assetPath: 'assets/images/NavBar 使用者主頁.webp',
+                      label: '個人',
+                      voiceAnchorId: 'voice.nav.profile',
+                    ),
+                    FloatingNavItem(
+                      assetPath: 'assets/images/otter_mascot_2.webp',
+                      label: '設定',
+                      voiceAnchorId: 'voice.nav.settings',
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
