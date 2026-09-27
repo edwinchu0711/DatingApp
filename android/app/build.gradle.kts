@@ -1,5 +1,5 @@
 import java.util.Properties
-import java.io.FileInputStream
+import groovy.lang.Closure
 
 plugins {
     id("com.android.application")
@@ -10,12 +10,9 @@ plugins {
     id("com.google.gms.google-services")
 }
 
-val keystoreProperties = Properties()
-val keystorePropertiesFile = rootProject.file("key.properties")
-val hasReleaseKey = keystorePropertiesFile.exists()
-if (hasReleaseKey) {
-    keystoreProperties.load(FileInputStream(keystorePropertiesFile))
-}
+// Shared with the synthetic Gradle contract fixture; never logs signing values.
+apply(from = rootProject.file("release-signing.gradle"))
+val keystoreProperties = (extra["releaseSigningProperties"] as Closure<*>).call() as Properties
 
 android {
     namespace = "com.misproject.datingApp"
@@ -43,26 +40,18 @@ android {
     }
 
     signingConfigs {
-        if (hasReleaseKey) {
-            create("release") {
-                keyAlias = keystoreProperties.getProperty("keyAlias")
-                keyPassword = keystoreProperties.getProperty("keyPassword")
-                val storeFilePath = keystoreProperties.getProperty("storeFile")
-                if (storeFilePath != null) {
-                    storeFile = file(storeFilePath)
-                }
-                storePassword = keystoreProperties.getProperty("storePassword")
-            }
+        create("release") {
+            keyAlias = keystoreProperties.getProperty("keyAlias")
+            keyPassword = keystoreProperties.getProperty("keyPassword")
+            storeFile = keystoreProperties.getProperty("storeFile")
+                ?.takeIf { it.isNotBlank() }?.let { file(it) }
+            storePassword = keystoreProperties.getProperty("storePassword")
         }
     }
 
     buildTypes {
         release {
-            if (hasReleaseKey) {
-                signingConfig = signingConfigs.getByName("release")
-            } else {
-                signingConfig = signingConfigs.getByName("debug")
-            }
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 }
