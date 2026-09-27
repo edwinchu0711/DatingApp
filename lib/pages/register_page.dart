@@ -1302,10 +1302,7 @@ class _RegisterPageState extends State<RegisterPage>
                                         context,
                                         'interest',
                                       ),
-                                      validator: (v) =>
-                                          v?.trim().isEmpty ?? true
-                                          ? '請分享一項平常喜歡做的事'
-                                          : null,
+                                      validator: ProfileFormValidation.interest,
                                     ),
                                   ],
                                   _buildVoiceUsageSummary(context),

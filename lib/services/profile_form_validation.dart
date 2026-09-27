@@ -1,5 +1,10 @@
 /// The basic profile rules shared by registration and profile editing.
 abstract final class ProfileFormValidation {
+  static String? interest(String? value) {
+    if (value == null || value.trim().isEmpty) return '請分享一項平常喜歡做的事';
+    return value.runes.length > 120 ? '註冊興趣最多 120 個 Unicode 字元；不會自動截短。' : null;
+  }
+
   static String? name(String? value) =>
       value?.trim().isEmpty ?? true ? '請輸入暱稱' : null;
 

@@ -33,6 +33,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fake_google_calendar_gateway.dart';
 import 'support/memory_cache_store.dart';
+import 'support/preference_source_fixture.dart';
 
 class _ClearVoiceStatus extends VoiceStatusApi {
   @override
@@ -1086,19 +1087,20 @@ void main() {
       );
       Map<String, dynamic>? addedBody;
       final ayue = AyueV3ApiService(
+        agentJwtProvider: () async => 'fixture-owner-jwt',
         client: MockClient((request) async {
-          if (request.url.path == '/api/profile/memories') {
+          if (request.url.path == '/api/profile/preferences/bootstrap/source') {
             return http.Response(
-              jsonEncode(<String, dynamic>{
-                'memories': <Map<String, dynamic>>[
+              jsonEncode(
+                preferenceSourceFixture([
                   <String, dynamic>{
                     'key': 'basketball',
                     'label': '打籃球',
                     'stance': 'like',
                     'category': 'preference',
                   },
-                ],
-              }),
+                ]),
+              ),
               200,
               headers: const <String, String>{
                 'content-type': 'application/json; charset=utf-8',
@@ -1113,6 +1115,9 @@ void main() {
               'memory': <String, dynamic>{
                 'key': 'quiet_cafe',
                 'label': '安靜的咖啡店',
+                'semantic_text': addedBody!['label'],
+                'canonicalization_version': 'v2',
+                'fidelity_status': 'complete',
                 'stance': 'like',
                 'category': 'preference',
               },
@@ -1178,6 +1183,19 @@ void main() {
       expect(added.message, '我記住了：你喜歡安靜的咖啡店。');
       expect(addedBody, containsPair('user_id', auth.owner.$id));
       expect(addedBody, containsPair('stance', 'like'));
+      for (final count in [499, 500, 501]) {
+        final value = '😀' * count;
+        final result = await executor.execute(
+          AppVoiceAction(
+            actionId: 'unicode-memory-$count',
+            intent: 'memory.add',
+            arguments: {'label': value, 'stance': 'like'},
+            confirmed: true,
+          ),
+        );
+        expect(result.success, count <= 500, reason: result.message);
+        if (count <= 500) expect(addedBody!['label'], value);
+      }
     },
   );
 
@@ -2710,23 +2728,32 @@ void main() {
   test(
     'personal routine actions save run and delete an allowlisted template',
     () async {
+      final previousUser = AppSession.instance.user,
+          previousMode = AppSession.instance.mode;
+      AppSession.instance.user = {r'$id': 'voice-owner'};
+      AppSession.instance.mode = SessionMode.online;
+      addTearDown(() {
+        AppSession.instance.user = previousUser;
+        AppSession.instance.mode = previousMode;
+      });
       final preferences = AppVoicePreferences();
       await preferences.load();
       await preferences.setPermission('memory_read', true);
       final ayue = AyueV3ApiService(
+        agentJwtProvider: () async => 'fixture-owner-jwt',
         client: MockClient((request) async {
-          expect(request.url.path, '/api/profile/memories');
+          expect(request.url.path, '/api/profile/preferences/bootstrap/source');
           return http.Response(
-            jsonEncode(<String, dynamic>{
-              'memories': <Map<String, dynamic>>[
+            jsonEncode(
+              preferenceSourceFixture([
                 <String, dynamic>{
                   'key': 'coffee',
                   'label': '安靜咖啡店',
                   'stance': 'like',
                   'category': 'preference',
                 },
-              ],
-            }),
+              ]),
+            ),
             200,
             headers: const <String, String>{
               'content-type': 'application/json; charset=utf-8',

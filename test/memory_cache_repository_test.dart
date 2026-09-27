@@ -14,6 +14,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 import 'support/memory_cache_store.dart';
+import 'support/preference_source_fixture.dart';
 
 const owner = 'memory-cache-owner';
 const profile = AyueProfileMemory(
@@ -400,7 +401,8 @@ void main() {
       final api = AyueV3ApiService(
         agentJwtProvider: () async => 'fixture-jwt',
         client: MockClient(
-          (request) => request.url.path == '/api/profile/memories'
+          (request) =>
+              request.url.path == '/api/profile/preferences/bootstrap/source'
               ? profileResponse.future
               : relationshipResponse.future,
         ),
@@ -432,7 +434,8 @@ void main() {
       final api = AyueV3ApiService(
         agentJwtProvider: () async => 'fixture-jwt',
         client: MockClient(
-          (request) async => request.url.path == '/api/profile/memories'
+          (request) async =>
+              request.url.path == '/api/profile/preferences/bootstrap/source'
               ? response({'detail': 'offline'}, status: 503)
               : response({
                   'memories': [relationshipJson('a', 'Alice')],
@@ -460,8 +463,9 @@ void main() {
       final api = AyueV3ApiService(
         agentJwtProvider: () async => 'fixture-jwt',
         client: MockClient(
-          (request) => request.url.path == '/api/profile/memories'
-              ? Future.value(response({'memories': []}))
+          (request) =>
+              request.url.path == '/api/profile/preferences/bootstrap/source'
+              ? Future.value(response(preferenceSourceFixture([])))
               : second.future,
         ),
       );

@@ -6,6 +6,7 @@ import 'package:dating_app/pages/agent_quota_page.dart';
 import 'package:dating_app/pages/ayue_memory_page.dart';
 import 'package:dating_app/services/agent_quota_service.dart';
 import 'package:dating_app/services/ayue_v3_api_service.dart';
+import 'package:dating_app/services/app_session.dart';
 import 'package:dating_app/theme/app_theme.dart';
 import 'package:dating_app/widgets/custom_widgets/animated_widgets.dart';
 import 'package:dating_app/widgets/custom_widgets/glass_widgets.dart';
@@ -17,6 +18,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'support/preference_source_fixture.dart';
 
 const _writeScreenshots = bool.fromEnvironment(
   'UX_SCREENSHOTS',
@@ -157,16 +159,25 @@ void main() {
   testWidgets(
     'memory and quota layouts stay within compact large-text viewport',
     (tester) async {
+      final previousUser = AppSession.instance.user,
+          previousMode = AppSession.instance.mode;
+      AppSession.instance.user = {r'$id': 'fixture-user'};
+      AppSession.instance.mode = SessionMode.online;
+      addTearDown(() {
+        AppSession.instance.user = previousUser;
+        AppSession.instance.mode = previousMode;
+      });
       await _loadFixtureFonts(tester);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
 
       final memoryApi = AyueV3ApiService(
+        agentJwtProvider: () async => 'fixture-owner-jwt',
         baseUrl: 'https://service.misproject.us.ci',
         client: MockClient((request) async {
-          if (request.url.path == '/api/profile/memories') {
-            return _jsonResponse({
-              'memories': [
+          if (request.url.path == '/api/profile/preferences/bootstrap/source') {
+            return _jsonResponse(
+              preferenceSourceFixture([
                 {
                   'key': 'coffee',
                   'label': '喜歡安靜的咖啡店',
@@ -179,8 +190,8 @@ void main() {
                   'stance': 'require',
                   'category': '活動',
                 },
-              ],
-            });
+              ]),
+            );
           }
           if (request.url.path == '/api/relationship/memories') {
             return _jsonResponse({
@@ -212,7 +223,6 @@ void main() {
           }
           return _jsonResponse(<String, dynamic>{});
         }),
-        agentJwtProvider: () async => null,
       );
 
       await _render(
