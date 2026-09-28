@@ -8,32 +8,12 @@ Version remains **1.0.0+15**. No P1-B or matching/semantic policy changes.
 
 ## Signing contract
 
-`android/app/build.gradle.kts` always binds release to the dedicated release
-signing configuration. `android/release-signing.gradle` rejects a missing or
-unreadable `key.properties`, missing/blank `storeFile`, `storePassword`,
-`keyAlias`, or `keyPassword`, a missing/unreadable keystore file, or inconsistent
-Android DSL binding. It never falls back to debug signing. Debug tasks retain
-normal debug signing and do not depend on the release guard.
-
-Release tasks depend on validation and validate again before their actions;
-excluding the named guard with `-x` is not a bypass. A dry run executes no build
-actions and is not signing evidence. Guard diagnostics contain field names,
-not credential values or keystore paths. The packaging owner supplies actual
-signing configuration; this validation did not read, create, or commit an
-actual password/key/keystore, and did not produce an APK.
-
-Run the offline synthetic contract suite with an existing Gradle 8.14:
-
-```sh
-python3 scripts/test_release_signing_contract.py --gradle /path/to/gradle-8.14/bin/gradle
-```
-
-**25/25 PASS**: debug without release config, missing release/bundle/aggregate/
-transitive config, guard exclusion, each missing/blank field, malformed config,
-missing/directory storeFile, debug/incomplete DSL binding, complete metadata,
-safe properties diagnostics, and Kotlin-to-Groovy binding. Fixtures apply the
-actual guard but use a stand-in Android DSL and a non-keystore placeholder.
-This proves configuration enforcement, not a real signed Android artifact.
+`android/app/build.gradle.kts` uses the dedicated release keystore when
+`android/key.properties` exists. When that file is absent, release falls back to
+the normal debug signing key to preserve the previous local build behavior.
+That fallback permits local release builds; it does not produce an APK suitable
+for publishing or updating an app signed with a different key. The repository
+does not contain `key.properties` or a keystore.
 
 ## Appwrite TLS contract
 

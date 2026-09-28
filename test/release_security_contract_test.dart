@@ -30,20 +30,27 @@ void main() {
     },
   );
 
-  test('Android release is wired exclusively to guarded release signing', () {
+  test('Android release falls back to debug signing without key.properties', () {
     final source = File('android/app/build.gradle.kts').readAsStringSync();
     expect(
       source,
-      contains('apply(from = rootProject.file("release-signing.gradle"))'),
+      contains(
+        'val keystorePropertiesFile = rootProject.file("key.properties")',
+      ),
     );
-    expect(source, contains('create("release")'));
+    expect(
+      source,
+      contains('val hasReleaseKey = keystorePropertiesFile.exists()'),
+    );
     expect(
       source,
       contains('signingConfig = signingConfigs.getByName("release")'),
     );
-    expect(source, isNot(contains('signingConfigs.getByName("debug")')));
-    expect(source, isNot(contains('hasReleaseKey')));
-    // No version bump or task-name-only command-line preflight.
+    expect(
+      source,
+      contains('signingConfig = signingConfigs.getByName("debug")'),
+    );
+    expect(source, isNot(contains('release-signing.gradle')));
     expect(source, contains('versionCode = flutter.versionCode'));
     expect(source, isNot(contains('startParameter.taskNames')));
   });
