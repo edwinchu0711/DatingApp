@@ -1,8 +1,8 @@
 import 'package:appwrite/appwrite.dart';
+import 'appwrite_tls_policy.dart';
 
 class AppwriteConfig {
-  // For Android emulator, use 10.0.2.2 to connect to host machine
-  // For physical device, use the actual IP address of the host
+  // Production endpoint is unchanged. TLS exceptions are debug-only, opt-in.
   static const String endpoint = 'https://appwrite.misproject.us.ci/v1';
   static const String projectId = '6a44de590010fa46afbd';
   static const String databaseId = 'dating_db';
@@ -31,7 +31,7 @@ class AppwriteConfig {
     client
         .setEndpoint(endpoint)
         .setProject(projectId)
-        .setSelfSigned(status: true);
+        .setSelfSigned(status: allowDevelopmentSelfSigned);
     return client;
   }
 }

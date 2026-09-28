@@ -61,10 +61,18 @@ void main() {
     () async {
       await repository.loadProfile(owner, fetch: () async => [saved]);
       final api = AyueV3ApiService(
+        agentJwtProvider: () async => 'test-owner-jwt',
         client: MockClient((request) async {
           if (request.url.path.endsWith('/add')) {
             return json({
-              'memory': {'key': 'walk', 'label': '散步', 'stance': 'require'},
+              'memory': {
+                'key': 'walk',
+                'label': '散步',
+                'semantic_text': '散步',
+                'canonicalization_version': 'v2',
+                'fidelity_status': 'complete',
+                'stance': 'require',
+              },
             });
           }
           expect(jsonDecode(request.body), {
@@ -72,7 +80,7 @@ void main() {
             'key': 'coffee',
             'action': 'disable',
           });
-          return json({'status': 'ok'});
+          return json({'status': 'success'});
         }),
       );
       addTearDown(api.dispose);
@@ -148,6 +156,7 @@ void main() {
       final subscription = repository.updates.listen((_) => events++);
       addTearDown(subscription.cancel);
       final api = AyueV3ApiService(
+        agentJwtProvider: () async => 'test-owner-jwt',
         client: MockClient((_) async => json({'detail': 'conflict'}, 409)),
       );
       addTearDown(api.dispose);
@@ -175,7 +184,8 @@ void main() {
         throwsA(isA<MemoryCacheInvalidated>()),
       );
       final api = AyueV3ApiService(
-        client: MockClient((_) async => json({'status': 'ok'})),
+        agentJwtProvider: () async => 'test-owner-jwt',
+        client: MockClient((_) async => json({'status': 'success'})),
       );
       addTearDown(api.dispose);
       await api.disableProfileMemory(userId: owner, key: 'coffee');
@@ -191,6 +201,7 @@ void main() {
       final started = Completer<void>();
       final late = Completer<http.Response>();
       final api = AyueV3ApiService(
+        agentJwtProvider: () async => 'test-owner-jwt',
         client: MockClient((_) {
           started.complete();
           return late.future;
@@ -201,6 +212,7 @@ void main() {
       final subscription = MemoryCacheEvents.changes.listen((_) => events++);
       addTearDown(subscription.cancel);
       final writing = api.disableProfileMemory(userId: owner, key: 'coffee');
+      final rejected = expectLater(writing, throwsA(isA<AyueV3ApiException>()));
       await started.future;
       await AppSession.instance.signOut();
       AppSession.instance.user = {r'$id': owner};
@@ -208,8 +220,8 @@ void main() {
       AppSession.instance.epoch++;
       AppCache.instance.allow(owner);
       await repository.loadProfile(owner, fetch: () async => [saved]);
-      late.complete(json({'status': 'ok'}));
-      await writing;
+      late.complete(json({'status': 'success'}));
+      await rejected;
       expect(events, 0);
       expect(repository.peek(owner).profile, [saved]);
     },

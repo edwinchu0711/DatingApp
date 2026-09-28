@@ -249,9 +249,7 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                                     label: '平常的興趣與休閒活動',
                                     hint: '例如：平常喜歡看電影、爬山或做甜點',
                                     prefixIcon: Icons.interests_outlined,
-                                    validator: (v) => v?.trim().isEmpty ?? true
-                                        ? '請留一點線索給 AI'
-                                        : null,
+                                    validator: ProfileFormValidation.interest,
                                   ),
                                 ],
                                 if (_saveError != null) ...[

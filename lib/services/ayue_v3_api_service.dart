@@ -3,6 +3,7 @@ import 'match_hub_cards.dart';
 import 'appwrite_jwt_provider.dart';
 import 'device_location_service.dart';
 import 'memory_cache_events.dart';
+import 'preference_lifecycle_models.dart';
 import 'ai_room_repository.dart';
 import 'cache/app_cache.dart';
 import 'dart:async';
@@ -25,12 +26,16 @@ class AyueV3ApiException implements Exception {
   final int? statusCode;
   final String? currentStatus;
   final int? currentRevision;
+  final String? code;
+  final bool retryable;
 
   const AyueV3ApiException(
     this.message, {
     this.statusCode,
     this.currentStatus,
     this.currentRevision,
+    this.code,
+    this.retryable = false,
   });
 
   bool get isStaleMatchDecision => statusCode == 409;
@@ -338,20 +343,26 @@ class AyueProfileMemory {
   final String label;
   final String stance;
   final String category;
+  final String? identityStatus;
+  final String? embeddingStatus;
 
   const AyueProfileMemory({
     required this.key,
     required this.label,
     required this.stance,
     required this.category,
+    this.identityStatus,
+    this.embeddingStatus,
   });
 
   factory AyueProfileMemory.fromJson(Map<String, dynamic> json) {
     return AyueProfileMemory(
       key: json['key']?.toString() ?? '',
-      label: json['label']?.toString() ?? '',
+      label: (json['semantic_text'] ?? json['label'])?.toString() ?? '',
       stance: json['stance']?.toString() ?? '',
       category: json['category']?.toString() ?? '',
+      identityStatus: json['fidelity_status']?.toString(),
+      embeddingStatus: json['embedding_status']?.toString(),
     );
   }
 }
@@ -1148,12 +1159,17 @@ class AyueV3ApiService {
   }
 
   Future<List<AyueProfileMemory>> getProfileMemories(String userId) async {
-    final json = await _get('/api/profile/memories', <String, String>{
-      'user_id': userId,
-    });
-    return _mapList(json['memories'])
-        .map(AyueProfileMemory.fromJson)
-        .where((memory) => memory.key.isNotEmpty && memory.label.isNotEmpty)
+    final source = await getPreferenceSource(userId);
+    return source.items
+        .map(
+          (item) => AyueProfileMemory(
+            key: item.key ?? '',
+            label: item.text,
+            stance: item.polarity == 'PREFERS' ? 'like' : 'avoid',
+            category: 'preference',
+            identityStatus: item.identityStatus,
+          ),
+        )
         .toList();
   }
 
@@ -1239,11 +1255,24 @@ class AyueV3ApiService {
     required String key,
   }) async {
     final scope = MemoryCacheScope.capture(userId);
-    await _post('/api/profile/memories/action', <String, dynamic>{
-      'user_id': userId,
-      'key': key,
-      'action': 'disable',
-    });
+    if (key.isEmpty) {
+      throw const AyueV3ApiException(
+        '尚無 server 操作識別，不能刪除。',
+        code: 'preference_identity_missing',
+      );
+    }
+    final result = await _ownerRequest(
+      'POST',
+      '/api/profile/memories/action',
+      userId,
+      <String, dynamic>{'user_id': userId, 'key': key, 'action': 'disable'},
+    );
+    if (result['status'] != 'success') {
+      throw const AyueV3ApiException(
+        '刪除結果未確認，請重新讀取。',
+        code: 'preference_result_unknown',
+      );
+    }
     MemoryCacheEvents.publish(
       MemoryCacheChange(scope: scope, kind: MemoryCacheKind.profile, id: key),
     );
@@ -1256,18 +1285,31 @@ class AyueV3ApiService {
     required String requestId,
   }) async {
     final scope = MemoryCacheScope.capture(userId);
-    final json = await _post('/api/profile/memories/add', <String, dynamic>{
-      'user_id': userId,
-      'label': label,
-      'stance': stance,
-      'request_id': requestId,
-    });
+    final invalid = PreferenceInput.validate(label);
+    if (invalid != null) {
+      throw AyueV3ApiException(invalid, code: 'invalid_preference_text');
+    }
+    final json = await _ownerRequest(
+      'POST',
+      '/api/profile/memories/add',
+      userId,
+      <String, dynamic>{
+        'user_id': userId,
+        'label': label,
+        'stance': stance,
+        'request_id': requestId,
+      },
+    );
     final raw = json['memory'];
     if (raw is! Map) {
       throw const AyueV3ApiException('Server 沒有回傳已新增的阿月記憶。');
     }
     final memory = AyueProfileMemory.fromJson(Map<String, dynamic>.from(raw));
-    if (memory.key.isEmpty || memory.label.isEmpty) {
+    if (memory.key.isEmpty ||
+        memory.label.isEmpty ||
+        raw['canonicalization_version'] != 'v2' ||
+        raw['semantic_text'] is! String ||
+        raw['fidelity_status'] != 'complete') {
       throw const AyueV3ApiException('新增的阿月記憶格式不完整。');
     }
     MemoryCacheEvents.publish(
@@ -1279,6 +1321,204 @@ class AyueV3ApiService {
       ),
     );
     return memory;
+  }
+
+  Future<void> correctProfileMemory({
+    required String userId,
+    required String key,
+    required String value,
+  }) async {
+    if (key.isEmpty) {
+      throw const AyueV3ApiException(
+        '尚無 server 操作識別，不能修改。',
+        code: 'preference_identity_missing',
+      );
+    }
+    final invalid = PreferenceInput.validate(value);
+    if (invalid != null) {
+      throw AyueV3ApiException(invalid, code: 'invalid_preference_text');
+    }
+    final scope = MemoryCacheScope.capture(userId);
+    final result = await _ownerRequest(
+      'POST',
+      '/api/profile/memories/action',
+      userId,
+      {'user_id': userId, 'key': key, 'action': 'correct', 'value': value},
+    );
+    if (result['status'] != 'success') {
+      throw const AyueV3ApiException(
+        '修改結果尚未確認，請重新讀取。',
+        code: 'preference_result_unknown',
+      );
+    }
+    MemoryCacheEvents.publish(
+      MemoryCacheChange(scope: scope, kind: MemoryCacheKind.profile, id: key),
+    );
+  }
+
+  Future<PreferenceSource> getPreferenceSource(String userId) async =>
+      PreferenceSource.fromJson(
+        await _ownerRequest(
+          'GET',
+          '/api/profile/preferences/bootstrap/source',
+          userId,
+        ),
+      );
+
+  Future<PreferencePreview> previewPreferences({
+    required String userId,
+    required PreferenceSource source,
+    required List<String> prefers,
+    required List<String> avoids,
+  }) async {
+    final invalid = PreferenceInput.validateSet(prefers, avoids);
+    if (invalid != null) {
+      throw AyueV3ApiException(invalid, code: 'invalid_preference_set');
+    }
+    return PreferencePreview.fromJson(
+      await _ownerRequest(
+        'POST',
+        '/api/profile/preferences/bootstrap/preview',
+        userId,
+        {
+          'mode': 'complete_set',
+          'prefers': prefers,
+          'avoids': avoids,
+          'source_token': source.receipt,
+        },
+      ),
+      userId,
+    );
+  }
+
+  Future<PreferenceOperation> commitPreferences({
+    required String userId,
+    required PreferencePreview preview,
+    required PreferenceConsent consent,
+  }) async {
+    if (!consent.complete) {
+      throw const AyueV3ApiException(
+        '請明確確認完整喜好、不喜歡與變更內容。',
+        code: 'confirmation_required',
+      );
+    }
+    if (preview.expired) {
+      throw const AyueV3ApiException(
+        '預覽已到期，請重新讀取並確認。',
+        code: 'preview_expired',
+      );
+    }
+    final scope = MemoryCacheScope.capture(userId);
+    final result = PreferenceOperation.fromJson(
+      await _ownerRequest(
+        'POST',
+        '/api/profile/preferences/bootstrap/commit',
+        userId,
+        {'preview_token': preview.receipt, 'consent': consent.toJson()},
+      ),
+      preview.operationId,
+    );
+    MemoryCacheEvents.publish(
+      MemoryCacheChange(
+        scope: scope,
+        kind: MemoryCacheKind.profile,
+        id: 'bootstrap:${result.id}',
+      ),
+    );
+    return result;
+  }
+
+  Future<PreferenceOperation> preferenceOperation(
+    String userId,
+    String operationId, {
+    bool reconcile = false,
+  }) async {
+    final scope = MemoryCacheScope.capture(userId);
+    final result = PreferenceOperation.fromJson(
+      await _ownerRequest(
+        reconcile ? 'POST' : 'GET',
+        '/api/profile/preferences/bootstrap/operations/${Uri.encodeComponent(operationId)}${reconcile ? '/reconcile' : ''}',
+        userId,
+      ),
+      operationId,
+    );
+    if (result.committed) {
+      MemoryCacheEvents.publish(
+        MemoryCacheChange(
+          scope: scope,
+          kind: MemoryCacheKind.profile,
+          id: 'bootstrap:${result.id}',
+        ),
+      );
+    }
+    return result;
+  }
+
+  /// Strict owner proof for preference authority; no optional-auth fallback,
+  /// redirected JWT, cross-account completion, or automatic write retry.
+  Future<Map<String, dynamic>> _ownerRequest(
+    String method,
+    String path,
+    String userId, [
+    Map<String, dynamic>? body,
+  ]) async {
+    final scope = MemoryCacheScope.capture(userId);
+    bool current() =>
+        scope.current &&
+        scope.cacheable &&
+        AppSession.instance.mode == SessionMode.online;
+    if (!current()) {
+      throw const AyueV3ApiException(
+        '請重新登入後操作偏好。',
+        statusCode: 401,
+        code: 'owner_auth_required',
+      );
+    }
+    final uri = Uri.parse('$baseUrl$path');
+    if (uri.scheme != 'https' ||
+        uri.host != 'service.misproject.us.ci' ||
+        (uri.hasPort && uri.port != 443) ||
+        uri.userInfo.isNotEmpty) {
+      throw const AyueV3ApiException(
+        '未信任的偏好 API 位址；未送出登入憑證。',
+        code: 'untrusted_owner_api',
+      );
+    }
+    String? jwt;
+    try {
+      jwt = await _agentJwtProvider().timeout(const Duration(seconds: 5));
+    } catch (_) {
+      throw const AyueV3ApiException(
+        '無法確認登入身分，請重新登入。',
+        statusCode: 401,
+        code: 'owner_auth_required',
+      );
+    }
+    if (!current() || jwt?.trim().isNotEmpty != true) {
+      throw const AyueV3ApiException(
+        '登入狀態已變更。',
+        statusCode: 401,
+        code: 'owner_auth_required',
+      );
+    }
+    final request = http.Request(method, uri)..followRedirects = false;
+    request.headers['Authorization'] = 'Bearer ${jwt!.trim()}';
+    if (body != null) {
+      request.headers['Content-Type'] = 'application/json';
+      request.body = jsonEncode(body);
+    }
+    final response = await _client
+        .send(request)
+        .then(http.Response.fromStream)
+        .timeout(const Duration(seconds: 45));
+    if (!current()) {
+      throw const AyueV3ApiException(
+        '登入狀態已變更；請重新讀取。',
+        statusCode: 401,
+        code: 'owner_auth_required',
+      );
+    }
+    return _decodeResponse(response);
   }
 
   Future<void> updateSettings({
@@ -1439,17 +1679,22 @@ class AyueV3ApiService {
     String? originRoomId,
     String? idempotencyKey,
   }) async {
-    final json = await _post('/api/match/request', <String, dynamic>{
-      'user_id': userId,
-      'source': source,
-      'force_new': forceNew,
-      'confirmed': confirmed,
-      'search_context': ?searchContext,
-      if (originRoomId?.trim().isNotEmpty == true)
-        'origin_room_id': originRoomId!.trim(),
-      if (idempotencyKey?.trim().isNotEmpty == true)
-        'idempotency_key': idempotencyKey!.trim(),
-    });
+    final json = await _ownerRequest(
+      'POST',
+      '/api/match/request',
+      userId,
+      <String, dynamic>{
+        'user_id': userId,
+        'source': source,
+        'force_new': forceNew,
+        'confirmed': confirmed,
+        'search_context': ?searchContext,
+        if (originRoomId?.trim().isNotEmpty == true)
+          'origin_room_id': originRoomId!.trim(),
+        if (idempotencyKey?.trim().isNotEmpty == true)
+          'idempotency_key': idempotencyKey!.trim(),
+      },
+    );
     return json['status']?.toString() ?? '';
   }
 
@@ -1886,6 +2131,10 @@ class AyueV3ApiService {
       statusCode: statusCode,
       currentStatus: detailMap?['current_status']?.toString(),
       currentRevision: _nullableInt(detailMap?['current_revision']),
+      code:
+          detailMap?['code']?.toString() ??
+          detailMap?['error_code']?.toString(),
+      retryable: detailMap?['retryable'] == true || statusCode >= 500,
     );
   }
 

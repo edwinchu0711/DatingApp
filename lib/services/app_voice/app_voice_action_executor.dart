@@ -3545,10 +3545,17 @@ class AppVoiceActionExecutor {
     if (userId == null) {
       return const AppVoiceActionResult.failure('需要先登入才能新增阿月記憶。');
     }
-    final label = arguments['label']?.toString().trim() ?? '';
-    final stance = arguments['stance']?.toString() ?? 'like';
-    if (label.isEmpty || label.length > 40) {
-      return const AppVoiceActionResult.failure('記憶內容需要是一句四十字以內的明確偏好。');
+    final label = arguments['label']?.toString() ?? '';
+    final stance = arguments['stance']?.toString() ?? '';
+    final labelSchema =
+        (appVoiceActionArgumentSchemas['memory.add']!['properties']
+                as Map)['label']
+            as Map;
+    final limit = labelSchema['maxLength'] as int;
+    if (label.trim().isEmpty || label.runes.length > limit) {
+      return AppVoiceActionResult.failure(
+        '記憶內容需要是一句 $limit 個 Unicode 字元以內的明確偏好，不會自動截短。',
+      );
     }
     if (!const <String>{
       'like',

@@ -7,6 +7,7 @@ import '../services/app_session.dart';
 import '../services/memory_cache_events.dart';
 import '../services/memory_cache_repository.dart';
 import '../widgets/custom_widgets.dart';
+import 'preference_lifecycle_page.dart';
 
 class AyueMemoryPage extends StatefulWidget {
   final String userId;
@@ -377,6 +378,21 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
               : '阿月記住的事',
         ),
         actions: [
+          if (widget.otherUserId == null)
+            IconButton(
+              tooltip: '管理完整偏好',
+              onPressed: _canEdit
+                  ? () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => PreferenceLifecyclePage(
+                          userId: widget.userId,
+                          api: _api,
+                        ),
+                      ),
+                    )
+                  : null,
+              icon: const Icon(Icons.tune),
+            ),
           IconButton(
             tooltip: '重新整理記憶',
             onPressed: _refreshing ? null : _load,
@@ -661,14 +677,15 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
   }
 
   Widget _profileMemoryCard(AyueProfileMemory memory) {
-    final busy = !_canEdit || _busyKeys.contains(memory.key);
+    final busy = _busyKeys.contains(memory.key);
+    final unavailable = !_canEdit || memory.key.isEmpty;
     return GlassCard(
       radius: 18,
       padding: const EdgeInsets.all(14),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final action = TextButton(
-            onPressed: busy ? null : () => _disable(memory),
+            onPressed: busy || unavailable ? null : () => _disable(memory),
             child: busy
                 ? const SizedBox(
                     width: 16,
