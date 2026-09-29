@@ -323,6 +323,11 @@ ThemeData _fixtureTheme() {
     textButtonTheme: TextButtonThemeData(
       style: base.textButtonTheme.style?.copyWith(textStyle: buttonTextStyle),
     ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: (base.outlinedButtonTheme.style ?? const ButtonStyle()).copyWith(
+        textStyle: buttonTextStyle,
+      ),
+    ),
     elevatedButtonTheme: ElevatedButtonThemeData(
       style: base.elevatedButtonTheme.style?.copyWith(
         textStyle: buttonTextStyle,

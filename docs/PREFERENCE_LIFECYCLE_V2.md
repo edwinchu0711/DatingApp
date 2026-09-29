@@ -11,7 +11,9 @@ PR #45 已合併至 main：`66ba6e8ecd3f2adbcaf95859073eac906e78dc8c`；接受�
 | 邊界 | Source |
 | --- | --- |
 | 完整 source、preview/commit、owner-only add/action API | [ayue_v3_api_service.dart](../lib/services/ayue_v3_api_service.dart#L1252-L1523) |
-| review、consent、stale refetch、add/edit/delete | [preference_lifecycle_page.dart](../lib/pages/preference_lifecycle_page.dart#L69-L349) |
+| 唯一主要 preference surface，含 relationship 區塊 | [AyueMemoryPage](../lib/pages/ayue_memory_page.dart) |
+| review、consent、stale refetch、add/edit/delete 共用元件 | [PreferenceManagementSection](../lib/widgets/preference_management_section.dart) |
+| session-scoped full source cache／singleflight／mutation invalidation | [MemoryCacheRepository](../lib/services/memory_cache_repository.dart) |
 | 首次提示與 EMPTY／READY 判斷 | [prompt](../lib/widgets/preference_lifecycle_prompt.dart#L37-L64)、[models](../lib/services/preference_lifecycle_models.dart) |
 | validation / error wording | [models](../lib/services/preference_lifecycle_models.dart#L1-L34)、[errors](../lib/services/preference_lifecycle_errors.dart) |
 | Voice 明確新增 | [app_voice_action_executor.dart](../lib/services/app_voice/app_voice_action_executor.dart) |
@@ -39,14 +41,14 @@ AVOIDS 僅作負向限制，不能作 positive semantic evidence。Embedding pen
 | Full preference display | owner JWT `GET /api/profile/preferences/bootstrap/source`；不以12筆cache當完整集合 | `lib/services/ayue_v3_api_service.dart:L1357-L1370` |
 | Add / voice add | `POST /api/profile/memories/add`，保留 PREFERS/AVOIDS direction；不生成身份 | `lib/services/ayue_v3_api_service.dart:L1283-L1316`、`lib/services/app_voice/app_voice_action_executor.dart` |
 | Edit / delete | `/api/profile/memories/action`，echo current opaque action reference；delete只 retire owner association | `lib/services/ayue_v3_api_service.dart:L1252-L1281`、`L1318-L1354` |
-| Legacy confirmation（仍需要者） | full source → review/edit → preview/source receipt → explicit complete-set consent → commit | `lib/pages/preference_lifecycle_page.dart:L158-L241` |
+| Legacy confirmation（仍需要者） | 同一「阿月記住的事」頁：full source → review/edit → preview/source receipt → explicit complete-set consent → commit | `lib/widgets/preference_management_section.dart` |
 | Matching | `/api/match/request`；client不能選cohort／繞過qualification或server flags | `lib/services/ayue_v3_api_service.dart` |
 
 ## How it works / error boundaries
 
-READY owner 不再出現 `BLOCKED_CONFIRMATION` prompt；EMPTY 沒有migration confirmation，第一次新增就由 backend寫v2。需要confirmation的legacy source必須完整顯示PREFERS與AVOIDS，空AVOIDS也須本人明確review，不能預設勾選或由operator UI代猜。這個future flow不再阻擋已完成migration的internal users。Source依據為 `lib/widgets/preference_lifecycle_prompt.dart:L37-L64`、`lib/pages/preference_lifecycle_page.dart:L450-L530`。
+READY owner 不再出現 `BLOCKED_CONFIRMATION` prompt；EMPTY 沒有migration confirmation，第一次新增就由 backend寫v2。需要confirmation的legacy source必須完整顯示PREFERS與AVOIDS，空AVOIDS也須本人明確review，不能預設勾選或由operator UI代猜。這個future flow不再阻擋已完成migration的internal users。First-use prompt 導向 `AyueMemoryPage` 的同一管理元件，不再另開重複的偏好管理頁。Source依據為 `lib/widgets/preference_lifecycle_prompt.dart`、`lib/widgets/preference_management_section.dart`。
 
-同一文字／polarity restore 也不能讓舊 active action ref復活；current ref成功使用後重新fetch。401要求重新登入；409 `stale_source`／expired receipt重新抓完整source、清除review/consent，不強行submit或retry mutation。Unknown outcome走status/reconciliation；embedding pending不是儲存失敗。Source依據為 `lib/services/preference_lifecycle_errors.dart:L3-L40`、`lib/pages/preference_lifecycle_page.dart:L69-L99`、`L158-L257`。
+同一文字／polarity restore 也不能讓舊 active action ref復活；current ref成功使用後重新fetch。401要求重新登入；409 `stale_source`／expired receipt重新抓完整source、清除review/consent，不強行submit或retry mutation。Unknown outcome走status/reconciliation；embedding pending不是儲存失敗。Cache 只供立即顯示，fresh authoritative source 返回前不允許 mutation；dialog 開啟期間 reference 改變也不會依文字自動重綁。Source依據為 `lib/services/preference_lifecycle_errors.dart`、`lib/widgets/preference_management_section.dart`。完整 UX 能力對照與測試見 [UI consolidation](PREFERENCE_UI_CONSOLIDATION.md)。
 
 Legacy V1只在必要的唯讀compatibility／historical inspection存在，不能經client add/edit/restore/registration/chat/voice/admin rebuild重建；backend restore會deterministic轉成v2或拒絕，manual rebuild只接受existing authoritative v2。非preference memories／聊天摘要／profile facts不在migration範圍。詳見backend的 `docs/PREFERENCE_SYSTEM_OVERVIEW.md` 及 [已部署 writer hardening](https://github.com/sunnysideup116116-bit/backend/blob/709ffc9da2c6649ae55f27a182a9703d92694245/docs/UNIVERSAL_V2_WRITER_HARDENING.md)。
 

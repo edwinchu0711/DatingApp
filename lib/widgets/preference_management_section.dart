@@ -3,56 +3,97 @@ import 'package:flutter/material.dart';
 import '../services/app_session.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/memory_cache_events.dart';
+import '../services/memory_cache_repository.dart';
 import '../services/preference_lifecycle_errors.dart';
 import '../services/preference_lifecycle_models.dart';
+import 'custom_widgets.dart';
 
-/// Full owner source, not the bounded profile cache. Receipts live only here.
-class PreferenceLifecyclePage extends StatefulWidget {
+/// One management surface and mutation path, embedded in AyueMemoryPage.
+/// Full source/receipts are session-scoped; cached display never authorizes writes.
+class PreferenceManagementSection extends StatefulWidget {
   final String userId;
-  final AyueV3ApiService? api;
-  const PreferenceLifecyclePage({super.key, required this.userId, this.api});
+  final AyueV3ApiService api;
+  final MemoryCacheRepository repository;
+  const PreferenceManagementSection({
+    super.key,
+    required this.userId,
+    required this.api,
+    required this.repository,
+  });
   @override
-  State<PreferenceLifecyclePage> createState() =>
-      _PreferenceLifecyclePageState();
+  State<PreferenceManagementSection> createState() =>
+      PreferenceManagementSectionState();
 }
 
-class _PreferenceLifecyclePageState extends State<PreferenceLifecyclePage> {
+class PreferenceManagementSectionState
+    extends State<PreferenceManagementSection> {
   late final AyueV3ApiService _api;
   late final MemoryCacheScope _scope;
+  StreamSubscription<MemoryCacheChange>? _subscription;
   PreferenceSource? _source;
+  List<AyueProfileMemory> _cachedDisplay = const [];
   PreferencePreview? _preview;
   String? _operationId, _error, _notice;
-  bool _busy = false, _editing = false;
+  bool _busy = false, _editing = false, _fresh = false;
+  bool _reading = false, _mutating = false, _reloadRequested = false;
   List<String> _prefers = [], _avoids = [];
   final _consents = List<bool>.filled(5, false);
-  final _scroll = ScrollController();
-  bool get _current => mounted && _scope.current && _scope.cacheable;
+  bool get _current => mounted && _scope.current;
+  bool get _online => AppSession.instance.mode == SessionMode.online;
   bool get _writable =>
       _current &&
-      !AppSession.instance.readOnly &&
+      _scope.cacheable &&
+      _online &&
+      _fresh &&
       !_busy &&
       _operationId == null;
 
   @override
   void initState() {
     super.initState();
-    _api = widget.api ?? AyueV3ApiService();
+    _api = widget.api;
     _scope = MemoryCacheScope.capture(widget.userId);
+    _source = widget.repository.peekPreferenceSource(widget.userId);
+    _cachedDisplay = widget.repository.peek(widget.userId).profile ?? const [];
+    _subscription = widget.repository.updates.listen(_onChange);
     AppSession.instance.addListener(_sessionChanged);
     unawaited(_load());
   }
 
-  void _sessionChanged() {
-    if (!mounted || _scope.current && !AppSession.instance.readOnly) return;
+  Future<void> refresh() => _load();
+
+  void _onChange(MemoryCacheChange change) {
+    if (!_current ||
+        change.scope.key != _scope.key ||
+        change.kind != MemoryCacheKind.profile) {
+      return;
+    }
     setState(() {
-      _source = null;
-      _preview = null;
-      _operationId = null;
-      _prefers = [];
-      _avoids = [];
-      _consents.fillRange(0, 5, false);
-      _error = '登入狀態已變更或離線，請重新登入／連線後開啟偏好頁。';
+      _fresh = false;
+      _resetReview();
     });
+    if (_busy) {
+      _reloadRequested = true;
+    } else {
+      unawaited(_load());
+    }
+  }
+
+  void _sessionChanged() {
+    if (!mounted) return;
+    setState(() {
+      _fresh = false;
+      _resetReview();
+      if (!_scope.current) {
+        _source = null;
+        _cachedDisplay = const [];
+        _operationId = null;
+        _prefers = [];
+        _avoids = [];
+        _notice = null;
+      }
+    });
+    if (_scope.current && _online) unawaited(_load());
   }
 
   void _resetReview() {
@@ -62,38 +103,85 @@ class _PreferenceLifecyclePageState extends State<PreferenceLifecyclePage> {
 
   void _showFeedback() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_current && _scroll.hasClients) _scroll.jumpTo(0);
+      if (_current && (_error != null || _notice != null)) {
+        unawaited(
+          Scrollable.ensureVisible(
+            context,
+            duration: const Duration(milliseconds: 180),
+          ),
+        );
+      }
     });
+  }
+
+  void _finishBusy() {
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (_reloadRequested && _operationId == null && !_reading && !_mutating) {
+      _reloadRequested = false;
+      unawaited(_load());
+    }
   }
 
   Future<void> _load() async {
     if (!_current || _operationId != null) return;
+    if (!_online) {
+      setState(() {
+        _fresh = false;
+        _busy = false;
+      });
+      return;
+    }
+    if (_reading) {
+      _reloadRequested = true;
+      return;
+    }
+    _reading = true;
+    _reloadRequested = false;
     setState(() {
       _busy = true;
+      _fresh = false;
       _error = null;
       _resetReview();
       _editing = false;
     });
     try {
-      final source = await _api.getPreferenceSource(widget.userId);
+      final source = await widget.repository.loadPreferenceSource(
+        widget.userId,
+        forceRefresh: true,
+        fetch: () => _api.getPreferenceSource(widget.userId),
+      );
       if (!_current) return;
       setState(() {
         _source = source;
+        _fresh = _online;
+        _cachedDisplay = const [];
         _prefers = List.of(source.prefers);
         _avoids = List.of(source.avoids);
       });
+    } on MemoryCacheInvalidated {
+      if (_current) _reloadRequested = true;
     } catch (e) {
       if (_current) {
         setState(() {
-          _source = null;
-          _prefers = [];
-          _avoids = [];
-          _error = preferenceErrorMessage(e);
+          _fresh = false;
+          if (e is AyueV3ApiException && e.statusCode == 401) {
+            _source = null;
+            _cachedDisplay = const [];
+            _prefers = [];
+            _avoids = [];
+            _error = preferenceErrorMessage(e);
+          } else {
+            final cached = _source != null || _cachedDisplay.isNotEmpty;
+            _error =
+                '${cached ? '偏好更新失敗，先顯示上次資料。' : '目前無法讀取你的偏好。'} '
+                '${preferenceErrorMessage(e)}';
+          }
         });
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
-      _showFeedback();
+      _reading = false;
+      if (!_mutating) _finishBusy();
     }
   }
 
@@ -111,7 +199,11 @@ class _PreferenceLifecyclePageState extends State<PreferenceLifecyclePage> {
       _operationId = null;
       await _load();
       if (_current) {
-        setState(() => _error = '偏好已變更或預覽到期，已重新讀取。請再次檢視與確認，未重送原提交。');
+        setState(
+          () => _error = _fresh
+              ? '偏好已變更或預覽到期，已重新讀取。請再次檢視與確認，未重送原提交。'
+              : '偏好已變更，目前尚未取得最新資料。請重新整理後再操作，未重送原提交。',
+        );
       }
     } else {
       if (error is AyueV3ApiException &&
@@ -124,7 +216,14 @@ class _PreferenceLifecyclePageState extends State<PreferenceLifecyclePage> {
           _avoids = [];
         }
       }
-      setState(() => _error = preferenceErrorMessage(error));
+      setState(() {
+        _fresh = false;
+        _error = preferenceErrorMessage(error);
+        if (error is AyueV3ApiException && error.statusCode == 401) {
+          _source = null;
+          _cachedDisplay = const [];
+        }
+      });
     }
     _showFeedback();
   }
@@ -140,7 +239,7 @@ class _PreferenceLifecyclePageState extends State<PreferenceLifecyclePage> {
   Future<void> _draftItem(String polarity, {int? index}) async {
     final list = polarity == 'PREFERS' ? _prefers : _avoids;
     final value = await _textDialog(
-      index == null ? '新增完整偏好' : '修改完整偏好',
+      index == null ? '新增偏好' : '修改偏好',
       index == null ? '' : list[index],
     );
     if (value == null || !_current || !_writable) return;
@@ -182,7 +281,7 @@ class _PreferenceLifecyclePageState extends State<PreferenceLifecyclePage> {
     } catch (e) {
       await _failure(e);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      _finishBusy();
     }
   }
 
@@ -217,7 +316,7 @@ class _PreferenceLifecyclePageState extends State<PreferenceLifecyclePage> {
       // Unknown outcome retains the operation ID. Never repeat POST /commit.
       await _failure(e);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      _finishBusy();
     }
   }
 
@@ -232,7 +331,7 @@ class _PreferenceLifecyclePageState extends State<PreferenceLifecyclePage> {
     if (_current) {
       setState(
         () => _notice = outcome.committed
-            ? '完整偏好已儲存。向量若尚未備妥，仍可使用精確配對；不代表儲存失敗。'
+            ? '完整偏好已儲存。配對資料仍可在背景準備，不代表儲存失敗。'
             : '此操作未套用或已回復，已重新讀取目前偏好。',
       );
     }
@@ -252,8 +351,54 @@ class _PreferenceLifecyclePageState extends State<PreferenceLifecyclePage> {
     } catch (e) {
       await _failure(e);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      _finishBusy();
     }
+  }
+
+  Future<void> _mutate(Future<void> Function() action, String notice) async {
+    if (!_writable) return;
+    setState(() {
+      _busy = true;
+      _mutating = true;
+      _error = null;
+      _notice = null;
+      _resetReview();
+    });
+    try {
+      await action();
+      if (!_current) return;
+      _fresh = false;
+      await _load();
+      if (_current) setState(() => _notice = notice);
+    } catch (e) {
+      await _failure(e);
+    } finally {
+      _mutating = false;
+      _finishBusy();
+      _showFeedback();
+    }
+  }
+
+  bool _currentItem(PreferenceSourceItem item) =>
+      _fresh &&
+      _source?.items.any(
+            (current) =>
+                current.key == item.key &&
+                current.text == item.text &&
+                current.polarity == item.polarity &&
+                current.identityStatus == item.identityStatus,
+          ) ==
+          true;
+
+  Future<bool> _checkItem(PreferenceSourceItem item) async {
+    if (!_current) return false;
+    if (!_writable || !_currentItem(item)) {
+      await _failure(
+        const AyueV3ApiException('', statusCode: 409, code: 'stale_source'),
+      );
+      return false;
+    }
+    return true;
   }
 
   Future<void> _add() async {
@@ -267,49 +412,28 @@ class _PreferenceLifecyclePageState extends State<PreferenceLifecyclePage> {
       ),
     );
     if (value == null || !_current || !_writable) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-      _resetReview();
-    });
-    try {
+    await _mutate(() async {
       await _api.addProfileMemory(
         userId: widget.userId,
         label: value.$1,
         stance: value.$2,
         requestId: 'preference-ui-${DateTime.now().microsecondsSinceEpoch}',
       );
-      await _load();
-      if (_current) setState(() => _notice = '偏好已儲存。語意配對資料由後端準備，不影響精確配對。');
-    } catch (e) {
-      await _failure(e);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    }, '偏好已儲存。配對資料會在背景準備，不影響已儲存的結果。');
   }
 
   Future<void> _edit(PreferenceSourceItem item) async {
     if (!_writable || !item.verified || !item.actionable) return;
     final value = await _textDialog('修改偏好', item.text);
-    if (value == null || value == item.text || !_current || !_writable) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-      _resetReview();
-    });
-    try {
-      await _api.correctProfileMemory(
+    if (value == null || value == item.text || !await _checkItem(item)) return;
+    await _mutate(
+      () => _api.correctProfileMemory(
         userId: widget.userId,
         key: item.key!,
         value: value,
-      );
-      await _load();
-      if (_current) setState(() => _notice = '修改已儲存，新的偏好身分與語意資料由後端處理。');
-    } catch (e) {
-      await _failure(e);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+      ),
+      '修改已儲存。配對資料會在背景更新。',
+    );
   }
 
   Future<void> _delete(PreferenceSourceItem item) async {
@@ -317,8 +441,8 @@ class _PreferenceLifecyclePageState extends State<PreferenceLifecyclePage> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('停止使用這項偏好？'),
-        content: const Text('只退休你的偏好關聯；不刪除其他人的偏好或原始聊天。'),
+        title: const Text('刪除這項偏好？'),
+        content: const Text('阿月將不再使用你的這項偏好，不影響其他人，也不刪除原本的聊天。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -331,21 +455,11 @@ class _PreferenceLifecyclePageState extends State<PreferenceLifecyclePage> {
         ],
       ),
     );
-    if (confirmed != true || !_current || !_writable) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-      _resetReview();
-    });
-    try {
-      await _api.disableProfileMemory(userId: widget.userId, key: item.key!);
-      await _load();
-      if (_current) setState(() => _notice = '已停止使用你的偏好關聯，不影響其他人。');
-    } catch (e) {
-      await _failure(e);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    if (confirmed != true || !await _checkItem(item)) return;
+    await _mutate(
+      () => _api.disableProfileMemory(userId: widget.userId, key: item.key!),
+      '已刪除你的偏好，不影響其他人或原本的聊天。',
+    );
   }
 
   Widget _section(String title, List<String> values) {
@@ -354,7 +468,7 @@ class _PreferenceLifecyclePageState extends State<PreferenceLifecyclePage> {
       children: [
         Text(title, style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 8),
-        if (values.isEmpty) const Text('伺服器明確回傳：目前沒有記錄。'),
+        if (values.isEmpty) const Text('目前沒有記錄。'),
         for (final text in values)
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
@@ -417,11 +531,11 @@ class _PreferenceLifecyclePageState extends State<PreferenceLifecyclePage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('伺服器變更預覽', style: Theme.of(context).textTheme.titleLarge),
-          const Text('以下是伺服器確認的完整文字。請逐筆檢視；此刻尚未儲存。'),
+          Text('確認變更', style: Theme.of(context).textTheme.titleLarge),
+          const Text('請逐筆檢視以下完整內容；此刻尚未儲存。'),
           _section('確認後的喜好', preview.prefers),
           _section('確認後的不喜歡', preview.avoids),
-          Text('將退休你的 ${preview.retiredAssociations} 個 legacy 關聯，不影響其他 owner。'),
+          Text('將更新你的 ${preview.retiredAssociations} 筆舊偏好，不影響其他人。'),
           for (var i = 0; i < 5; i++)
             CheckboxListTile(
               value: _consents[i],
@@ -434,7 +548,7 @@ class _PreferenceLifecyclePageState extends State<PreferenceLifecyclePage> {
                   '我確認這是完整偏好集合',
                   '我已確認完整的喜好列表',
                   '我已確認完整的不喜歡列表（包含明確沒有）',
-                  '我同意退休自己的舊偏好關聯',
+                  '我同意用確認後的內容取代自己的舊偏好',
                 ][i],
               ),
             ),
@@ -446,156 +560,169 @@ class _PreferenceLifecyclePageState extends State<PreferenceLifecyclePage> {
       ),
     ),
   );
-  @override
-  Widget build(BuildContext context) {
-    final source = _source;
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('完整偏好與確認'),
-        actions: [
-          IconButton(
-            tooltip: '重新讀取完整偏好',
-            onPressed: _busy || _operationId != null ? null : _load,
-            icon: const Icon(Icons.refresh),
-          ),
-        ],
-      ),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 720),
-          child: ListView(
-            controller: _scroll,
-            padding: const EdgeInsets.all(16),
-            children: [
-              if (_busy) const LinearProgressIndicator(),
-              if (_error != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Text(
-                    _error!,
-                    key: const Key('preference-error'),
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ),
-              if (_notice != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Text(_notice!, key: const Key('preference-notice')),
-                ),
-              if (_operationId != null) ...[
-                const Text('提交結果待確認；不會重送 complete-set。'),
-                OutlinedButton(
-                  onPressed: _busy ? null : () => _resolve(),
-                  child: const Text('查詢處理狀態'),
-                ),
-                OutlinedButton(
-                  onPressed: _busy ? null : () => _resolve(reconcile: true),
-                  child: const Text('完成資料同步'),
-                ),
-              ],
-              if (source != null) ...[
-                if (source.empty)
-                  const Text('目前沒有偏好，不需要 migration 確認。可以直接新增第一筆。'),
-                if (source.confirmationRequired) ...[
+  Widget _card(PreferenceSourceItem item, int index) {
+    final positive = item.polarity == 'PREFERS';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: GlassCard(
+        radius: 18,
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              positive ? Icons.favorite_border : Icons.block_outlined,
+              color: positive
+                  ? DreamyColors.brand(context)
+                  : Theme.of(context).colorScheme.error,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   Text(
-                    '需要本人確認完整偏好',
-                    style: Theme.of(context).textTheme.titleLarge,
+                    positive ? '喜歡' : '不喜歡／避免',
+                    style: Theme.of(context).textTheme.labelLarge,
                   ),
-                  const Text('這些是目前記錄，不代表你已確認。你仍可搜尋；不會靜默遷移。'),
-                  if (!source.bootstrapEnabled)
-                    const Text('後端尚未啟用完整集合確認，目前只供檢視。'),
-                  if (_editing) ...[
-                    _draftSection('喜好', 'PREFERS', _prefers),
-                    _draftSection('不喜歡', 'AVOIDS', _avoids),
-                  ] else ...[
-                    _section('目前記錄的喜好', source.prefers),
-                    _section('目前記錄的不喜歡', source.avoids),
-                  ],
-                  TextButton(
-                    onPressed: _writable
-                        ? () => setState(() {
-                            _editing = !_editing;
-                            _resetReview();
-                          })
-                        : null,
-                    child: Text(_editing ? '結束修改' : '修改完整集合'),
-                  ),
-                  FilledButton(
-                    onPressed: _writable && source.bootstrapEnabled
-                        ? _prepare
-                        : null,
-                    child: const Text('確認這是完整偏好 — 檢視變更'),
-                  ),
-                ] else ...[
-                  _section('目前記錄的喜好', source.prefers),
-                  _section('目前記錄的不喜歡', source.avoids),
+                  const SizedBox(height: 4),
+                  SelectableText(item.text),
+                  if (!item.actionable) const Text('這項偏好目前僅供檢視，請重新整理或確認完整內容。'),
                 ],
-                if (_preview != null) _review(_preview!),
-                const SizedBox(height: 16),
-                OutlinedButton.icon(
-                  onPressed: _writable ? _add : null,
-                  icon: const Icon(Icons.add),
-                  label: const Text('新增一筆偏好'),
+              ),
+            ),
+            PopupMenuButton<String>(
+              key: ValueKey('preference-menu-$index'),
+              tooltip: '偏好操作',
+              enabled: _writable && item.actionable,
+              onSelected: (action) {
+                if (action == 'edit') {
+                  unawaited(_edit(item));
+                }
+                if (action == 'delete') {
+                  unawaited(_delete(item));
+                }
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: 'edit',
+                  enabled: item.verified,
+                  child: const Text('編輯'),
                 ),
-                if (source.items.isNotEmpty)
-                  Text('逐筆管理', style: Theme.of(context).textTheme.titleMedium),
-                for (final item in source.items)
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Text(
-                            item.polarity == 'PREFERS' ? '喜好' : '不喜歡',
-                            style: Theme.of(context).textTheme.labelLarge,
-                          ),
-                          SelectableText(item.text),
-                          if (!item.actionable)
-                            const Text('伺服器尚未提供操作識別，目前僅供檢視；App 不會自行產生 key。')
-                          else
-                            Wrap(
-                              children: [
-                                if (item.verified)
-                                  TextButton(
-                                    onPressed: _writable
-                                        ? () => _edit(item)
-                                        : null,
-                                    child: const Text('修改偏好'),
-                                  ),
-                                TextButton(
-                                  onPressed: _writable
-                                      ? () => _delete(item)
-                                      : null,
-                                  child: const Text('刪除我的偏好'),
-                                ),
-                              ],
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-              ] else if (!_busy)
-                OutlinedButton(
-                  onPressed: _scope.current && _operationId == null
-                      ? _load
-                      : null,
-                  child: const Text('重新讀取'),
-                ),
-            ],
-          ),
+                const PopupMenuItem(value: 'delete', child: Text('刪除')),
+              ],
+            ),
+          ],
         ),
       ),
     );
   }
 
   @override
+  Widget build(BuildContext context) {
+    if (!_scope.current) return const SizedBox.shrink();
+    final source = _source;
+    final sourceItems =
+        source?.items ??
+        [
+          // Display-only fallback for a pre-existing cache, no action reference.
+          for (final memory in _cachedDisplay)
+            PreferenceSourceItem(
+              text: memory.label,
+              polarity: {'avoid', 'dislike'}.contains(memory.stance)
+                  ? 'AVOIDS'
+                  : 'PREFERS',
+              identityStatus: memory.identityStatus ?? 'unverified_cache',
+            ),
+        ];
+    // Presentation grouping only: retain each exact server-owned reference.
+    final items = [
+      ...sourceItems.where((item) => item.polarity == 'PREFERS'),
+      ...sourceItems.where((item) => item.polarity == 'AVOIDS'),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_busy)
+          const LinearProgressIndicator(key: Key('preference-progress')),
+        if (!_online) const Text('目前離線，先顯示此裝置上的偏好；重新連線後才能修改。'),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Text(
+              _error!,
+              key: const Key('preference-error'),
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
+        if (_notice != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Text(_notice!, key: const Key('preference-notice')),
+          ),
+        if (_operationId != null) ...[
+          const Text('正在確認儲存結果，不會重複提交。'),
+          OutlinedButton(
+            onPressed: _online && !_busy ? () => _resolve() : null,
+            child: const Text('查詢處理狀態'),
+          ),
+          OutlinedButton(
+            onPressed: _online && !_busy
+                ? () => _resolve(reconcile: true)
+                : null,
+            child: const Text('完成資料同步'),
+          ),
+        ],
+        if (source?.confirmationRequired == true) ...[
+          Text('需要本人確認完整偏好', style: Theme.of(context).textTheme.titleMedium),
+          const Text('請檢視所有喜歡與不喜歡的內容。你仍可搜尋；未經你確認，不會更新舊記錄。'),
+          if (!source!.bootstrapEnabled) const Text('目前尚未開放完整偏好確認，先供你檢視。'),
+          if (_editing) ...[
+            _draftSection('喜好', 'PREFERS', _prefers),
+            _draftSection('不喜歡', 'AVOIDS', _avoids),
+          ] else ...[
+            if (source.prefers.isEmpty) const Text('目前記錄的喜好：沒有記錄。'),
+            if (source.avoids.isEmpty) const Text('目前記錄的不喜歡：沒有記錄。'),
+          ],
+          TextButton(
+            onPressed: _writable
+                ? () => setState(() {
+                    _editing = !_editing;
+                    _resetReview();
+                  })
+                : null,
+            child: Text(_editing ? '結束修改' : '修改完整集合'),
+          ),
+          FilledButton(
+            onPressed: _writable && source.bootstrapEnabled ? _prepare : null,
+            child: const Text('確認這是完整偏好 — 檢視變更'),
+          ),
+        ],
+        if (!_editing) ...[
+          for (var i = 0; i < items.length; i++) _card(items[i], i),
+          if (source?.empty == true) const Text('還沒有偏好，可以直接新增第一筆。'),
+        ],
+        if (_preview != null) _review(_preview!),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          key: const Key('add-preference'),
+          onPressed: _writable && !_editing ? _add : null,
+          icon: const Icon(Icons.add),
+          label: const Text('新增偏好'),
+        ),
+        if (_error != null)
+          TextButton(
+            onPressed: _online && !_busy && _operationId == null ? _load : null,
+            child: const Text('重新讀取偏好'),
+          ),
+      ],
+    );
+  }
+
+  @override
   void dispose() {
     AppSession.instance.removeListener(_sessionChanged);
-    _scroll.dispose();
-    if (widget.api == null) _api.dispose();
+    unawaited(_subscription?.cancel());
     super.dispose();
   }
 }
@@ -630,9 +757,9 @@ class _PreferenceTextDialogState extends State<_PreferenceTextDialog> {
             if (widget.withPolarity)
               DropdownButtonFormField<String>(
                 initialValue: _stance,
-                decoration: const InputDecoration(labelText: '明確選擇偏好方向'),
+                decoration: const InputDecoration(labelText: '偏好方向'),
                 items: const [
-                  DropdownMenuItem(value: 'like', child: Text('喜好')),
+                  DropdownMenuItem(value: 'like', child: Text('喜歡')),
                   DropdownMenuItem(value: 'avoid', child: Text('不喜歡／避免')),
                 ],
                 onChanged: (v) => _stance = v ?? _stance,
@@ -646,7 +773,7 @@ class _PreferenceTextDialogState extends State<_PreferenceTextDialog> {
               maxLines: 6,
               decoration: const InputDecoration(
                 labelText: '完整偏好文字',
-                helperText: '最多 500 個 Unicode 字元；不會拆分或截短',
+                helperText: '最多 500 字；不會自動拆分或截短',
               ),
               validator: (value) => PreferenceInput.validate(value ?? ''),
             ),
