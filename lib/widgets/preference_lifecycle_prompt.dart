@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import '../pages/preference_lifecycle_page.dart';
+import '../pages/ayue_memory_page.dart';
+import '../services/app_session.dart';
 import '../services/ayue_v3_api_service.dart';
 import '../services/memory_cache_events.dart';
+import '../services/memory_cache_repository.dart';
 import '../services/preference_lifecycle_errors.dart';
 
 /// First-use notice, never a requester eligibility/migration gate.
@@ -34,9 +36,14 @@ class _PreferenceLifecyclePromptState extends State<PreferenceLifecyclePrompt> {
     unawaited(_check());
   }
 
-  Future<void> _check() async {
+  Future<void> _check({bool forceRefresh = true}) async {
     try {
-      final source = await _api.getPreferenceSource(widget.userId);
+      if (AppSession.instance.readOnly) return;
+      final source = await MemoryCacheRepository.instance.loadPreferenceSource(
+        widget.userId,
+        forceRefresh: forceRefresh,
+        fetch: () => _api.getPreferenceSource(widget.userId),
+      );
       if (!mounted || !_scope.current) return;
       setState(() {
         _required = source.confirmationRequired;
@@ -53,11 +60,10 @@ class _PreferenceLifecyclePromptState extends State<PreferenceLifecyclePrompt> {
     if (!_scope.current) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) =>
-            PreferenceLifecyclePage(userId: widget.userId, api: _api),
+        builder: (_) => AyueMemoryPage(userId: widget.userId, api: _api),
       ),
     );
-    if (mounted && _scope.current) await _check();
+    if (mounted && _scope.current) await _check(forceRefresh: false);
   }
 
   @override
@@ -79,7 +85,7 @@ class _PreferenceLifecyclePromptState extends State<PreferenceLifecyclePrompt> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(_error ?? '目前記錄的偏好需要本人確認完整集合。不會自動遷移，也不阻擋你搜尋。'),
+                    Text(_error ?? '請確認目前記錄的喜歡與不喜歡是否完整。未經你確認，不會更新舊記錄，也不阻擋你搜尋。'),
                     Wrap(
                       children: [
                         TextButton(

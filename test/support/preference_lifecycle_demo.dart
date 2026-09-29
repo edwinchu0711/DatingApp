@@ -2,7 +2,7 @@
 // Not a release entrypoint, real registration, Graph proof or embedding test.
 import 'package:flutter/material.dart';
 import 'package:http/testing.dart';
-import 'package:dating_app/pages/preference_lifecycle_page.dart';
+import 'package:dating_app/pages/ayue_memory_page.dart';
 import 'package:dating_app/services/app_session.dart';
 import 'package:dating_app/services/ayue_v3_api_service.dart';
 import 'package:dating_app/services/cache/app_cache.dart';
@@ -91,7 +91,7 @@ class _DemoState extends State<_Demo> {
               ),
             ),
             Expanded(
-              child: PreferenceLifecyclePage(
+              child: AyueMemoryPage(
                 key: ValueKey(_scenario),
                 userId: 'offline-demo-owner',
                 api: _server,

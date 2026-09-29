@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:dating_app/pages/preference_lifecycle_page.dart';
+import 'package:dating_app/pages/ayue_memory_page.dart';
 import 'package:dating_app/services/app_session.dart';
 import 'package:dating_app/services/ayue_v3_api_service.dart';
 import 'package:dating_app/services/cache/app_cache.dart';
@@ -83,6 +83,11 @@ class LifecycleApi extends AyueV3ApiService {
   bool pending = false;
   final writes = <Map<String, dynamic>>[];
   List<String>? submittedPrefers, submittedAvoids;
+  @override
+  Future<List<AyueRelationshipMemory>> getRelationshipMemories(
+    String userId, {
+    String? otherUserId,
+  }) async => [];
   @override
   Future<PreferenceSource> getPreferenceSource(String userId) async {
     expect(userId, owner);
@@ -180,7 +185,7 @@ class LifecycleApi extends AyueV3ApiService {
 Future<void> openPage(WidgetTester tester, LifecycleApi api) async {
   await tester.pumpWidget(
     MaterialApp(
-      home: PreferenceLifecyclePage(userId: owner, api: api),
+      home: AyueMemoryPage(userId: owner, api: api),
     ),
   );
   await tester.pumpAndSettle();
@@ -193,10 +198,23 @@ Future<void> tapText(WidgetTester tester, String text) async {
   await tester.pumpAndSettle();
 }
 
+Future<void> preferenceAction(WidgetTester tester, String action) async {
+  final menu = find.byKey(const ValueKey('preference-menu-0'));
+  await tester.ensureVisible(menu);
+  await tester.tap(menu);
+  await tester.pumpAndSettle();
+  await tapText(tester, action);
+}
+
 Future<void> acceptChecks(WidgetTester tester) async {
   for (var i = 0; i < 5; i++) {
     final checkbox = find.byType(CheckboxListTile).at(i);
     await tester.ensureVisible(checkbox);
+    await tester.pumpAndSettle();
+    // The unified page has one outer scroll view for both sections.
+    await tester.ensureVisible(checkbox);
+    await tester.pumpAndSettle();
+    expect(checkbox.hitTestable(), findsOneWidget);
     await tester.tap(checkbox);
     await tester.pump();
   }
@@ -512,10 +530,10 @@ void main() {
       final api = LifecycleApi()..source = sourceJson(empty: true);
       await openPage(tester, api);
       expect(find.text('確認這是完整偏好 — 檢視變更'), findsNothing);
-      await tapText(tester, '新增一筆偏好');
+      await tapText(tester, '新增偏好');
       await tester.tap(find.byType(DropdownButtonFormField<String>));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('喜好').last);
+      await tester.tap(find.text('喜歡').last);
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const Key('preference-text')),
@@ -532,7 +550,7 @@ void main() {
   ) async {
     final api = LifecycleApi()..source = sourceJson(legacy: false, count: 1);
     await openPage(tester, api);
-    await tapText(tester, '修改偏好');
+    await preferenceAction(tester, '編輯');
     await tester.enterText(find.byKey(const Key('preference-text')), '新的完整偏好');
     await tapText(tester, '儲存內容');
     expect(api.writes.single, {
@@ -540,7 +558,7 @@ void main() {
       'value': '新的完整偏好',
       'action': 'correct',
     });
-    await tapText(tester, '刪除我的偏好');
+    await preferenceAction(tester, '刪除');
     expect(api.writes, hasLength(1));
     await tapText(tester, '刪除我的偏好');
     expect(api.writes.last, {
@@ -554,7 +572,7 @@ void main() {
     final api = LifecycleApi()
       ..source = sourceJson(enabled: false, keys: false);
     await openPage(tester, api);
-    expect(find.textContaining('後端尚未啟用'), findsOneWidget);
+    expect(find.textContaining('目前尚未開放'), findsOneWidget);
     expect(
       tester
           .widget<FilledButton>(
@@ -577,7 +595,7 @@ void main() {
       await acceptChecks(tester);
       await tapText(tester, '確認完整集合並儲存');
       expect(api.commits, 1);
-      expect(find.textContaining('不會重送 complete-set'), findsOneWidget);
+      expect(find.textContaining('不會重複提交'), findsOneWidget);
       await tapText(tester, '查詢處理狀態');
       expect(api.commits, 1);
       expect(api.statusReads, 1);
@@ -678,12 +696,17 @@ void main() {
     addTearDown(api.dispose);
     await tester.pumpWidget(
       MaterialApp(
-        home: PreferenceLifecyclePage(userId: owner, api: api),
+        home: AyueMemoryPage(userId: owner, api: api),
       ),
     );
     await tester.pumpAndSettle();
     expect(find.textContaining('不能繼續提交'), findsOneWidget);
-    expect(find.text('新增一筆偏好'), findsNothing);
+    expect(
+      tester
+          .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, '新增偏好'))
+          .onPressed,
+      isNull,
+    );
     expect(find.text('確認完整集合並儲存'), findsNothing);
   });
 }

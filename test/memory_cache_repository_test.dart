@@ -7,6 +7,7 @@ import 'package:dating_app/services/ayue_v3_api_service.dart';
 import 'package:dating_app/services/cache/app_cache.dart';
 import 'package:dating_app/services/memory_cache_events.dart';
 import 'package:dating_app/services/memory_cache_repository.dart';
+import 'package:dating_app/services/preference_lifecycle_models.dart';
 import 'package:dating_app/widgets/custom_widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -67,9 +68,17 @@ class _PendingMemoryApi extends AyueV3ApiService {
   bool closed = false;
 
   @override
-  Future<List<AyueProfileMemory>> getProfileMemories(String userId) {
+  Future<PreferenceSource> getPreferenceSource(String userId) {
     profileReads++;
-    return profileResponse.future;
+    return profileResponse.future.then(
+      (rows) => PreferenceSource.fromJson(
+        preferenceSourceFixture(
+          rows
+              .map((m) => {'key': m.key, 'label': m.label, 'stance': m.stance})
+              .toList(),
+        ),
+      ),
+    );
   }
 
   @override
@@ -478,7 +487,8 @@ void main() {
       expect(find.text('目前沒有長期記憶'), findsNothing);
       second.complete(response({'memories': []}));
       await tester.pumpAndSettle();
-      expect(find.text('目前沒有長期記憶'), findsOneWidget);
+      expect(find.text('還沒有偏好，可以直接新增第一筆。'), findsOneWidget);
+      expect(find.text('目前沒有關係記憶。'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       api.dispose();
     },
