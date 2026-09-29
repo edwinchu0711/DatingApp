@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:dating_app/pages/ayue_memory_page.dart';
 import 'package:dating_app/services/app_session.dart';
@@ -11,6 +12,7 @@ import 'package:dating_app/theme/app_theme.dart';
 import 'package:dating_app/widgets/preference_lifecycle_prompt.dart';
 import 'package:dating_app/widgets/preference_management_section.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -277,6 +279,167 @@ void main() {
       expect(api.reads, 1);
     },
   );
+
+  for (final (name, theme) in [
+    ('dark', AppTheme.getThemeData(ThemeType.etherealDrift)),
+    ('light', AppTheme.getThemeData(ThemeType.light)),
+    (
+      'otter-light',
+      AppTheme.getThemeData(ThemeType.etherealDrift, otterDarkMode: false),
+    ),
+  ]) {
+    testWidgets('$name header and status inset stay opaque while scrolling', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.padding = const FakeViewPadding(top: 24);
+      tester.view.viewPadding = const FakeViewPadding(top: 24);
+      addTearDown(tester.view.reset);
+      await tester.runAsync(() async {
+        await (FontLoader(
+          'MemoryHeaderTest',
+        )..addFont(rootBundle.load('assets/fonts/NotoSansTC.ttf'))).load();
+        await (FontLoader(
+          'MaterialIcons',
+        )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
+      });
+      api.entries.addAll([
+        for (var i = 0; i < 24; i++) ('用於測試捲動的偏好 $i', 'PREFERS'),
+      ]);
+      final boundaryKey = GlobalKey();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme.copyWith(
+            platform: TargetPlatform.android,
+            textTheme: theme.textTheme.apply(fontFamily: 'MemoryHeaderTest'),
+            appBarTheme: theme.appBarTheme.copyWith(
+              titleTextStyle: theme.appBarTheme.titleTextStyle?.copyWith(
+                fontFamily: 'MemoryHeaderTest',
+              ),
+            ),
+          ),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => RepaintBoundary(
+                      key: boundaryKey,
+                      child: AyueMemoryPage(
+                        userId: _owner,
+                        api: api,
+                        repository: repository,
+                      ),
+                    ),
+                  ),
+                ),
+                child: const Text('開啟記憶頁'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await _tap(tester, find.text('開啟記憶頁'));
+      final page = find.byType(AyueMemoryPage);
+      final bar = find.descendant(of: page, matching: find.byType(AppBar));
+      final list = find.descendant(of: page, matching: find.byType(ListView));
+      final title = find.descendant(of: bar, matching: find.text('阿月記住的事'));
+      final back = find.descendant(of: bar, matching: find.byType(BackButton));
+      final refresh = find.byTooltip('重新整理記憶');
+      final header = tester.widget<AppBar>(bar);
+      final surface = theme.colorScheme.surface.withValues(alpha: 1);
+      expect(header.backgroundColor, surface);
+      expect(header.surfaceTintColor, Colors.transparent);
+      expect(header.elevation, 0);
+      expect(header.scrolledUnderElevation, 0);
+      expect(header.forceMaterialTransparency, isFalse);
+      expect(
+        tester
+            .widget<Scaffold>(
+              find.descendant(of: page, matching: find.byType(Scaffold)),
+            )
+            .extendBodyBehindAppBar,
+        isFalse,
+      );
+      final headerRect = tester.getRect(bar);
+      final titleRect = tester.getRect(title);
+      final backRect = tester.getRect(back);
+      final refreshRect = tester.getRect(refresh);
+      expect(headerRect.top, 0);
+      expect(headerRect.height, kToolbarHeight + 24);
+      expect(tester.getTopLeft(list).dy, headerRect.bottom);
+      expect(
+        tester.widget<ListView>(list).padding,
+        const EdgeInsets.fromLTRB(16, 12, 16, 32),
+      );
+
+      Future<List<int>> headerPixels() async =>
+          (await tester.runAsync(() async {
+            final boundary = tester.renderObject<RenderRepaintBoundary>(
+              find.byKey(boundaryKey),
+            );
+            final image = await boundary.toImage(pixelRatio: 1);
+            try {
+              final data = (await image.toByteData(
+                format: ui.ImageByteFormat.rawRgba,
+              ))!;
+              final bytes = data.buffer.asUint8List(
+                data.offsetInBytes,
+                data.lengthInBytes,
+              );
+              final argb = surface.toARGB32();
+              final expected = [
+                (argb >> 16) & 255,
+                (argb >> 8) & 255,
+                argb & 255,
+                255,
+              ];
+              // Painted Flutter surface behind the Android status-bar region.
+              for (final x in [8, 195, 382]) {
+                final offset = (12 * image.width + x) * 4;
+                expect(bytes.sublist(offset, offset + 4), expected);
+              }
+              return bytes.sublist(
+                0,
+                image.width * headerRect.bottom.toInt() * 4,
+              );
+            } finally {
+              image.dispose();
+            }
+          }))!;
+
+      final before = await headerPixels();
+      await tester.drag(list, const Offset(0, -650));
+      await tester.pumpAndSettle();
+      final scroll = find
+          .descendant(of: list, matching: find.byType(Scrollable))
+          .first;
+      expect(
+        tester.state<ScrollableState>(scroll).position.pixels,
+        greaterThan(0),
+      );
+      expect(await headerPixels(), before);
+      expect(tester.getRect(bar), headerRect);
+      expect(tester.getRect(title), titleRect);
+      expect(tester.getRect(back), backRect);
+      expect(tester.getRect(refresh), refreshRect);
+      expect(tester.takeException(), isNull);
+      if (const bool.fromEnvironment('MEMORY_HEADER_SCREENSHOTS')) {
+        await expectLater(
+          find.byKey(boundaryKey),
+          matchesGoldenFile('/tmp/ayue-memory-header-$name.png'),
+        );
+      }
+      await _tap(tester, refresh);
+      expect(api.reads, 2);
+      expect(api.relationshipReads, 2);
+      expect(api.writes, isEmpty);
+      await _tap(tester, back);
+      expect(find.byType(AyueMemoryPage), findsNothing);
+      expect(find.text('開啟記憶頁'), findsOneWidget);
+    });
+  }
 
   testWidgets(
     'add AVOIDS uses explicit polarity and refreshes only preference state; pending is saved',
