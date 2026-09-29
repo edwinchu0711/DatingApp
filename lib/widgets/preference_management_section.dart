@@ -745,6 +745,28 @@ class _PreferenceTextDialogState extends State<_PreferenceTextDialog> {
   );
   final _form = GlobalKey<FormState>();
   String? _stance;
+
+  InputDecoration _textDecoration(BuildContext context) {
+    final theme = Theme.of(context).inputDecorationTheme;
+    // A theme's pill radius becomes an ellipse as multiline content grows.
+    // Keep this field's corners bounded without changing state colors/widths.
+    InputBorder? textBorder(InputBorder? border) => border is OutlineInputBorder
+        ? border.copyWith(borderRadius: BorderRadius.circular(12))
+        : border;
+    return InputDecoration(
+      labelText: '完整偏好文字',
+      floatingLabelBehavior: FloatingLabelBehavior.always,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      helperText: '最多 500 字；不會自動拆分或截短',
+      border: textBorder(theme.border),
+      enabledBorder: textBorder(theme.enabledBorder),
+      focusedBorder: textBorder(theme.focusedBorder),
+      errorBorder: textBorder(theme.errorBorder),
+      focusedErrorBorder: textBorder(theme.focusedErrorBorder),
+      disabledBorder: textBorder(theme.disabledBorder),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(widget.title),
@@ -754,7 +776,7 @@ class _PreferenceTextDialogState extends State<_PreferenceTextDialog> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (widget.withPolarity)
+            if (widget.withPolarity) ...[
               DropdownButtonFormField<String>(
                 initialValue: _stance,
                 decoration: const InputDecoration(labelText: '偏好方向'),
@@ -766,15 +788,15 @@ class _PreferenceTextDialogState extends State<_PreferenceTextDialog> {
                 validator: (value) =>
                     value == null ? '請選擇喜好或不喜歡；不會替你推測方向。' : null,
               ),
+              const SizedBox(height: 16),
+            ],
             TextFormField(
               key: const Key('preference-text'),
               controller: _text,
-              minLines: 2,
+              minLines: 1,
               maxLines: 6,
-              decoration: const InputDecoration(
-                labelText: '完整偏好文字',
-                helperText: '最多 500 字；不會自動拆分或截短',
-              ),
+              textAlignVertical: TextAlignVertical.center,
+              decoration: _textDecoration(context),
               validator: (value) => PreferenceInput.validate(value ?? ''),
             ),
           ],
