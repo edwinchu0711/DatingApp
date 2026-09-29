@@ -317,10 +317,17 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
 
   @override
   Widget build(BuildContext context) {
-    final topInset = MediaQuery.of(context).padding.top + kToolbarHeight + 12;
+    final headerColor = Theme.of(
+      context,
+    ).colorScheme.surface.withValues(alpha: 1);
     return Scaffold(
-      extendBodyBehindAppBar: true,
+      extendBodyBehindAppBar: false,
       appBar: AppBar(
+        backgroundColor: headerColor,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        forceMaterialTransparency: false,
         title: Text(
           widget.otherUserName?.trim().isNotEmpty == true
               ? '關於 ${widget.otherUserName}'
@@ -340,7 +347,8 @@ class _AyueMemoryPageState extends State<AyueMemoryPage> {
           ),
         ],
       ),
-      body: DreamyBackground(child: _buildMemoryList(topInset)),
+      // Scaffold/AppBar reserve the toolbar and status-bar safe area already.
+      body: DreamyBackground(child: _buildMemoryList(12)),
     );
   }
 
