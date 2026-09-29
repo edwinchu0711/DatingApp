@@ -7,9 +7,11 @@ import 'package:dating_app/services/cache/app_cache.dart';
 import 'package:dating_app/services/memory_cache_events.dart';
 import 'package:dating_app/services/memory_cache_repository.dart';
 import 'package:dating_app/services/preference_lifecycle_models.dart';
+import 'package:dating_app/theme/app_theme.dart';
 import 'package:dating_app/widgets/preference_lifecycle_prompt.dart';
 import 'package:dating_app/widgets/preference_management_section.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/memory_cache_store.dart';
@@ -300,6 +302,170 @@ void main() {
       expect(api.relationshipReads, 1);
     },
   );
+
+  for (final adding in [true, false]) {
+    final flow = adding ? 'add' : 'edit';
+    testWidgets('$flow input grows from one line and shrinks without clipping', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      await tester.runAsync(() async {
+        await (FontLoader(
+          'PreferenceInputTest',
+        )..addFont(rootBundle.load('assets/fonts/NotoSansTC.ttf'))).load();
+      });
+      final base = AppTheme.getThemeData(ThemeType.etherealDrift);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: base.copyWith(
+            platform: TargetPlatform.android,
+            textTheme: base.textTheme.apply(fontFamily: 'PreferenceInputTest'),
+          ),
+          home: AyueMemoryPage(
+            userId: _owner,
+            api: api,
+            repository: repository,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      if (adding) {
+        await _tap(tester, find.byKey(const Key('add-preference')));
+      } else {
+        await _action(tester, '編輯');
+      }
+      final field = find.byKey(const Key('preference-text'));
+      final input = find.descendant(
+        of: field,
+        matching: find.byType(TextField),
+      );
+      final editable = find.descendant(
+        of: field,
+        matching: find.byType(EditableText),
+      );
+      final widget = tester.widget<TextField>(input);
+      expect(widget.minLines, 1);
+      expect(widget.maxLines, 6);
+      expect(widget.expands, isFalse);
+      expect(widget.textAlignVertical, TextAlignVertical.center);
+      expect(
+        widget.decoration!.floatingLabelBehavior,
+        FloatingLabelBehavior.always,
+      );
+      expect(
+        widget.decoration!.contentPadding,
+        const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      );
+      for (final (actual, original) in [
+        (widget.decoration!.border, base.inputDecorationTheme.border),
+        (
+          widget.decoration!.enabledBorder,
+          base.inputDecorationTheme.enabledBorder,
+        ),
+        (
+          widget.decoration!.focusedBorder,
+          base.inputDecorationTheme.focusedBorder,
+        ),
+        (widget.decoration!.errorBorder, base.inputDecorationTheme.errorBorder),
+        (
+          widget.decoration!.focusedErrorBorder,
+          base.inputDecorationTheme.focusedErrorBorder,
+        ),
+        (
+          widget.decoration!.disabledBorder,
+          base.inputDecorationTheme.disabledBorder,
+        ),
+      ]) {
+        if (original is OutlineInputBorder) {
+          final border = actual! as OutlineInputBorder;
+          expect(border.borderRadius, BorderRadius.circular(12));
+          expect(border.borderSide, original.borderSide);
+          expect(border.gapPadding, original.gapPadding);
+        }
+      }
+      if (adding) {
+        final direction = find.byType(DropdownButtonFormField<String>);
+        expect(
+          tester.getTopLeft(field).dy - tester.getBottomLeft(direction).dy,
+          greaterThanOrEqualTo(16),
+        );
+      }
+
+      await tester.enterText(field, '抒情音樂');
+      await tester.pumpAndSettle();
+      final shortHeight = tester.getSize(field).height;
+      final render = tester.state<EditableTextState>(editable).renderEditable;
+      expect(render.size.height, closeTo(render.preferredLineHeight, 1));
+      final container = InputDecorator.containerOf(tester.element(editable))!;
+      final borderRect = container.localToGlobal(Offset.zero) & container.size;
+      final textRect = render.localToGlobal(Offset.zero) & render.size;
+      expect(textRect.center.dy, closeTo(borderRect.center.dy, 6));
+      // Optional fake-data visual fixtures; never production/account screenshots.
+      if (const bool.fromEnvironment('PREFERENCE_INPUT_SCREENSHOTS')) {
+        await expectLater(
+          find.byType(AlertDialog),
+          matchesGoldenFile('/tmp/preference-input-$flow-short.png'),
+        );
+      }
+
+      await tester.enterText(field, '抒情音樂\n爵士樂\n原聲音樂');
+      await tester.pumpAndSettle();
+      expect(tester.getSize(field).height, greaterThan(shortHeight + 20));
+      await tester.enterText(field, '一\n二\n三\n四\n五\n六');
+      await tester.pumpAndSettle();
+      final sixLineHeight = tester.getSize(field).height;
+      final longText = List.filled(20, '週末喜歡聽抒情音樂和原聲音樂').join();
+      await tester.enterText(field, longText);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(field).height, closeTo(sixLineHeight, 1));
+      expect(tester.widget<EditableText>(editable).controller.text, longText);
+      expect(tester.takeException(), isNull);
+      if (const bool.fromEnvironment('PREFERENCE_INPUT_SCREENSHOTS')) {
+        await expectLater(
+          find.byType(AlertDialog),
+          matchesGoldenFile('/tmp/preference-input-$flow-long.png'),
+        );
+      }
+      tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('儲存內容'));
+      await tester.pumpAndSettle();
+      expect(find.text('儲存內容').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      tester.view.resetViewInsets();
+      await tester.enterText(field, '抒情音樂');
+      await tester.pumpAndSettle();
+      expect(tester.getSize(field).height, closeTo(shortHeight, 1));
+      expect(api.writes, isEmpty);
+    });
+
+    testWidgets('$flow dialog retains the 500 Unicode character contract', (
+      tester,
+    ) async {
+      await open(tester);
+      if (adding) {
+        await _tap(tester, find.byKey(const Key('add-preference')));
+        await _tap(tester, find.byType(DropdownButtonFormField<String>));
+        await _tap(tester, find.text('喜歡').last);
+      } else {
+        await _action(tester, '編輯');
+      }
+      final field = find.byKey(const Key('preference-text'));
+      final validText = '${List.filled(499, '樂').join()}🎵';
+      expect(validText.runes.length, 500);
+      await tester.enterText(field, '$validText!');
+      await _tap(tester, find.text('儲存內容'));
+      expect(api.writes, isEmpty);
+      expect(find.textContaining('最多 500 個 Unicode 字元'), findsOneWidget);
+      await tester.enterText(field, validText);
+      await _tap(tester, find.text('儲存內容'));
+      expect(api.writes.single[adding ? 'label' : 'value'], validText);
+      expect(api.writes.single['action'], adding ? 'add' : 'correct');
+      if (!adding) expect(api.writes.single['key'], 'server-ref-1-0');
+    });
+  }
 
   testWidgets(
     'polarity grouping preserves original server reference, not display index',
