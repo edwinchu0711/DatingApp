@@ -46,6 +46,8 @@
 
 ## 核心功能
 
+Preference Lifecycle v2 已由 PR #45 合併至 main；完整管理 UI、V2 API、stale action refs 與目前 backend readiness 見 [Preference Lifecycle V2 client 整合](docs/PREFERENCE_LIFECYCLE_V2.md)。現有 enabled internal population 已完成 migration，不再以逐人 confirmation 作 rollout blocker；此合併不代表 semantic activation／APK packaging 已完成。
+
 ### 1. 使用者認證系統
 
 > 檔案：`lib/services/auth_service.dart`、`lib/pages/login_page.dart`、`lib/pages/register_page.dart`

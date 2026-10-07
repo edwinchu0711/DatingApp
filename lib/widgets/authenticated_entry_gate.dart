@@ -16,6 +16,7 @@ import '../services/onboarding_access_controller.dart';
 import '../services/push_notification_service.dart';
 import '../services/registration_flow.dart';
 import 'custom_widgets.dart';
+import 'preference_lifecycle_prompt.dart';
 
 /// The only cold-start entry into authenticated app content.
 ///
@@ -325,7 +326,11 @@ class _AuthenticatedEntryGateState extends State<AuthenticatedEntryGate> {
     if (_access.state == OnboardingAccessState.complete) {
       final builder = widget.authenticatedBuilder;
       if (builder != null) return builder(context, _access.state, user);
-      return const MainPage();
+      return PreferenceLifecyclePrompt(
+        key: ValueKey((user.$id, AppSession.instance.epoch)),
+        userId: user.$id,
+        child: const MainPage(),
+      );
     }
     return _buildLoading(context);
   }

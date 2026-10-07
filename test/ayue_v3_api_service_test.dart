@@ -7,6 +7,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
+AyueV3ApiService ownerService(http.Client client, String owner) {
+  final previousUser = AppSession.instance.user,
+      previousMode = AppSession.instance.mode;
+  AppSession.instance.user = {r'$id': owner};
+  AppSession.instance.mode = SessionMode.online;
+  AppSession.instance.epoch++;
+  addTearDown(() {
+    AppSession.instance.user = previousUser;
+    AppSession.instance.mode = previousMode;
+    AppSession.instance.epoch++;
+  });
+  return AyueV3ApiService(
+    client: client,
+    agentJwtProvider: () async => 'test-owner-jwt',
+  );
+}
+
 void main() {
   group('AyueNdjsonDecoder', () {
     test('reconstructs UTF-8 NDJSON split at every byte boundary', () {
@@ -217,10 +234,7 @@ void main() {
       captured = request;
       return http.Response(jsonEncode({'status': 'queued'}), 200);
     });
-    final service = AyueV3ApiService(
-      baseUrl: 'http://example.test',
-      client: client,
-    );
+    final service = ownerService(client, 'user-1');
 
     final status = await service.requestMatchSearch(userId: 'user-1');
     final sent = jsonDecode(captured.body) as Map<String, dynamic>;
@@ -240,10 +254,7 @@ void main() {
         captured = request;
         return http.Response(jsonEncode({'status': 'queued'}), 200);
       });
-      final service = AyueV3ApiService(
-        baseUrl: 'http://example.test',
-        client: client,
-      );
+      final service = ownerService(client, 'user-1');
 
       final status = await service.requestMatchSearch(
         userId: 'user-1',
@@ -885,10 +896,7 @@ void main() {
       captured = request;
       return http.Response(jsonEncode({'status': 'success'}), 200);
     });
-    final service = AyueV3ApiService(
-      baseUrl: 'http://example.test',
-      client: client,
-    );
+    final service = ownerService(client, 'owner');
 
     await service.disableProfileMemory(userId: 'owner', key: 'memory-key');
     final sent = jsonDecode(captured.body) as Map<String, dynamic>;

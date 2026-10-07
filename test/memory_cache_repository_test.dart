@@ -7,6 +7,7 @@ import 'package:dating_app/services/ayue_v3_api_service.dart';
 import 'package:dating_app/services/cache/app_cache.dart';
 import 'package:dating_app/services/memory_cache_events.dart';
 import 'package:dating_app/services/memory_cache_repository.dart';
+import 'package:dating_app/services/preference_lifecycle_models.dart';
 import 'package:dating_app/widgets/custom_widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +15,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 import 'support/memory_cache_store.dart';
+import 'support/preference_source_fixture.dart';
 
 const owner = 'memory-cache-owner';
 const profile = AyueProfileMemory(
@@ -66,9 +68,17 @@ class _PendingMemoryApi extends AyueV3ApiService {
   bool closed = false;
 
   @override
-  Future<List<AyueProfileMemory>> getProfileMemories(String userId) {
+  Future<PreferenceSource> getPreferenceSource(String userId) {
     profileReads++;
-    return profileResponse.future;
+    return profileResponse.future.then(
+      (rows) => PreferenceSource.fromJson(
+        preferenceSourceFixture(
+          rows
+              .map((m) => {'key': m.key, 'label': m.label, 'stance': m.stance})
+              .toList(),
+        ),
+      ),
+    );
   }
 
   @override
@@ -400,7 +410,8 @@ void main() {
       final api = AyueV3ApiService(
         agentJwtProvider: () async => 'fixture-jwt',
         client: MockClient(
-          (request) => request.url.path == '/api/profile/memories'
+          (request) =>
+              request.url.path == '/api/profile/preferences/bootstrap/source'
               ? profileResponse.future
               : relationshipResponse.future,
         ),
@@ -432,7 +443,8 @@ void main() {
       final api = AyueV3ApiService(
         agentJwtProvider: () async => 'fixture-jwt',
         client: MockClient(
-          (request) async => request.url.path == '/api/profile/memories'
+          (request) async =>
+              request.url.path == '/api/profile/preferences/bootstrap/source'
               ? response({'detail': 'offline'}, status: 503)
               : response({
                   'memories': [relationshipJson('a', 'Alice')],
@@ -460,8 +472,9 @@ void main() {
       final api = AyueV3ApiService(
         agentJwtProvider: () async => 'fixture-jwt',
         client: MockClient(
-          (request) => request.url.path == '/api/profile/memories'
-              ? Future.value(response({'memories': []}))
+          (request) =>
+              request.url.path == '/api/profile/preferences/bootstrap/source'
+              ? Future.value(response(preferenceSourceFixture([])))
               : second.future,
         ),
       );
@@ -474,7 +487,8 @@ void main() {
       expect(find.text('目前沒有長期記憶'), findsNothing);
       second.complete(response({'memories': []}));
       await tester.pumpAndSettle();
-      expect(find.text('目前沒有長期記憶'), findsOneWidget);
+      expect(find.text('還沒有偏好，可以直接新增第一筆。'), findsOneWidget);
+      expect(find.text('目前沒有關係記憶。'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       api.dispose();
     },

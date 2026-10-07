@@ -3,6 +3,7 @@ import 'dart:async';
 import 'app_session.dart';
 import 'ayue_v3_api_service.dart';
 import 'memory_cache_events.dart';
+import 'preference_lifecycle_models.dart';
 
 class MemoryCacheInvalidated implements Exception {}
 
@@ -30,6 +31,15 @@ class MemoryCacheRepository {
   AyueV3ApiService? _ownedApi;
   AyueV3ApiService get api => _ownedApi ??= _apiFactory();
   final _profiles = <(String, int, int), _MemoryEntry<AyueProfileMemory>>{};
+  // Full authoritative source is memory-only, never reconstructed from the
+  // legacy display projection. Cached references are not mutation authority.
+  final _preferenceSources =
+      <
+        (String, int, int),
+        ({PreferenceSource source, DateTime fetchedAt, bool stale})
+      >{};
+  final _sourcePending =
+      <((String, int, int), int), Future<PreferenceSource>>{};
   final _relationships =
       <(String, int, int, String?), _MemoryEntry<AyueRelationshipMemory>>{};
   final _profileRevisions = <(String, int, int), int>{};
@@ -63,6 +73,8 @@ class MemoryCacheRepository {
     if (session == _session) return;
     _session = session;
     _profiles.clear();
+    _preferenceSources.clear();
+    _sourcePending.clear();
     _relationships.clear();
     _profilePending.clear();
     _relationshipPending.clear();
@@ -74,6 +86,9 @@ class MemoryCacheRepository {
     _onSessionChanged();
     _profiles.removeWhere(
       (_, value) => _now().difference(value.fetchedAt) >= ttl,
+    );
+    _preferenceSources.removeWhere(
+      (_, entry) => _now().difference(entry.fetchedAt) >= ttl,
     );
     _relationships.removeWhere(
       (_, value) => _now().difference(value.fetchedAt) >= ttl,
@@ -100,6 +115,65 @@ class MemoryCacheRepository {
               )]
               ?.items,
     );
+  }
+
+  PreferenceSource? peekPreferenceSource(String ownerId) {
+    _prune();
+    final scope = MemoryCacheScope.capture(ownerId);
+    if (!scope.cacheable || !scope.current || _disposed) return null;
+    return _preferenceSources[scope.key]?.source;
+  }
+
+  Future<PreferenceSource> loadPreferenceSource(
+    String ownerId, {
+    required Future<PreferenceSource> Function() fetch,
+    bool forceRefresh = false,
+  }) {
+    _prune();
+    final scope = MemoryCacheScope.capture(ownerId);
+    if (!scope.current || _disposed) {
+      return Future.error(MemoryCacheInvalidated());
+    }
+    final revision = _profileRevisions[scope.key] ?? 0;
+    final cached = scope.cacheable ? _preferenceSources[scope.key] : null;
+    if (!forceRefresh && cached != null && !cached.stale) {
+      return Future.value(cached.source);
+    }
+    final key = (scope.key, revision);
+    return _sourcePending[key] ??= () async {
+      try {
+        final source = await Future.sync(fetch);
+        if (_disposed ||
+            !scope.current ||
+            revision != (_profileRevisions[scope.key] ?? 0)) {
+          throw MemoryCacheInvalidated();
+        }
+        if (scope.cacheable) {
+          _preferenceSources[scope.key] = (
+            source: source,
+            fetchedAt: _now(),
+            stale: false,
+          );
+          // Compatibility display cache; only the full source supplies refs
+          // and receipts to the management surface.
+          _profiles[scope.key] = _MemoryEntry(
+            source.items.map(
+              (item) => AyueProfileMemory(
+                key: item.key ?? '',
+                label: item.text,
+                stance: item.polarity == 'PREFERS' ? 'like' : 'avoid',
+                category: 'preference',
+                identityStatus: item.identityStatus,
+              ),
+            ),
+            _now(),
+          );
+        }
+        return source;
+      } finally {
+        _sourcePending.remove(key);
+      }
+    }();
   }
 
   Future<List<AyueProfileMemory>> loadProfile(
@@ -204,6 +278,14 @@ class MemoryCacheRepository {
     final owner = change.scope.key;
     if (change.kind == MemoryCacheKind.profile) {
       _profileRevisions[owner] = (_profileRevisions[owner] ?? 0) + 1;
+      final source = _preferenceSources[owner];
+      if (source != null) {
+        _preferenceSources[owner] = (
+          source: source.source,
+          fetchedAt: source.fetchedAt,
+          stale: true,
+        );
+      }
       final entry = _profiles[owner];
       if (entry != null) {
         _profiles[owner] = _MemoryEntry(
@@ -235,6 +317,8 @@ class MemoryCacheRepository {
     unawaited(_subscription.cancel());
     unawaited(_updates.close());
     _profiles.clear();
+    _preferenceSources.clear();
+    _sourcePending.clear();
     _relationships.clear();
     _profilePending.clear();
     _relationshipPending.clear();
