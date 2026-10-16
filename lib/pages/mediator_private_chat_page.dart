@@ -1468,28 +1468,10 @@ class _PrivateThinkingBubble extends StatefulWidget {
 }
 
 class _PrivateThinkingBubbleState extends State<_PrivateThinkingBubble> {
-  late final Timer _clock;
-  int _elapsedSeconds = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _clock = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (mounted) setState(() => _elapsedSeconds = timer.tick);
-    });
-  }
-
-  @override
-  void dispose() {
-    _clock.cancel();
-    super.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
     final isDrift = DreamyColors.isEtherealDrift(context);
     final ink = DreamyColors.aiBubbleText(context);
-    final muted = ink.withValues(alpha: 0.62);
     final currentEntry = widget.feed.entries.last;
     return Padding(
       key: const ValueKey<String>('private_ayue_activity_log'),
@@ -1547,16 +1529,6 @@ class _PrivateThinkingBubbleState extends State<_PrivateThinkingBubble> {
                           color: ink,
                           fontSize: AppFontSize.small,
                           fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      ExcludeSemantics(
-                        child: Text(
-                          '· $_elapsedSeconds 秒',
-                          style: TextStyle(
-                            color: muted,
-                            fontSize: AppFontSize.small,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
                         ),
                       ),
                       if (!MediaQuery.disableAnimationsOf(context))

@@ -9,6 +9,8 @@ import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_ayue_result.dart';
 import '../services/app_voice/app_voice_scope.dart';
 import '../services/app_voice/app_voice_visible_choice_registry.dart';
+import '../services/app_voice/ayue_voice_script_history.dart';
+import '../services/app_voice/ayue_voice_script_preferences.dart';
 import '../services/cache/app_cache.dart';
 import '../services/cache/room_cache_mixin.dart';
 import 'dart:async';
@@ -505,8 +507,257 @@ class _MatchChatPageState extends State<MatchChatPage>
     );
   }
 
+  static const String _localScriptEntryKey = kAyueVoiceScriptLocalEntryKey;
+  bool _voiceScriptExchanging = false;
+  bool _voiceScriptSearchActive = false;
+
+  bool _isLocalVoiceScriptEntry(_ChatEntry entry) =>
+      entry.metadata[_localScriptEntryKey] == true;
+
+  List<_ChatEntry> _entriesFromScriptRecord(
+    AyueVoiceScriptHistoryRecord record,
+  ) {
+    final base = record.timestamp;
+    return <_ChatEntry>[
+      _ChatEntry(
+        id: '${record.id}-me',
+        text: record.userText,
+        isMe: true,
+        timestamp: base,
+      ),
+      _ChatEntry(
+        id: '${record.id}-ayue',
+        text: record.ayueText,
+        isMe: false,
+        timestamp: base + 1,
+      ),
+      _ChatEntry(
+        id: '${record.id}-card',
+        text: record.cardReason,
+        isMe: false,
+        isMediatorCard: true,
+        metadata: <String, dynamic>{
+          _localScriptEntryKey: true,
+          kAyueVoiceScriptCardKey: true,
+          'viewer_reason': record.cardReason,
+        },
+        timestamp: base + 2,
+      ),
+    ];
+  }
+
+  String get _voiceScriptRoomId =>
+      widget.aiRoomId?.trim() ?? '';
+
+  Future<void> _injectVoiceScriptHistory(String userId) async {
+    await AyueVoiceScriptHistory.instance.load();
+    final records = AyueVoiceScriptHistory.instance.recordsFor(
+      AyueVoiceScriptHistory.roomKey(
+        userId: userId,
+        roomId: _voiceScriptRoomId.isEmpty ? 'legacy' : _voiceScriptRoomId,
+      ),
+    );
+    if (!mounted || records.isEmpty) return;
+    setState(() {
+      for (final record in records) {
+        for (final entry in _entriesFromScriptRecord(record)) {
+          if (entry.id.isNotEmpty &&
+              _messages.any((message) => message.id == entry.id)) {
+            continue;
+          }
+          _insertScriptEntryInOrder(entry);
+        }
+      }
+    });
+    AppVoiceScopeRegistry.instance.changed(this);
+  }
+
+  void _insertScriptEntryInOrder(_ChatEntry entry) {
+    if (entry.timestamp <= 0) {
+      _messages.add(entry);
+      return;
+    }
+    var insertAt = _messages.length;
+    for (var index = 0; index < _messages.length; index++) {
+      final existing = _messages[index];
+      final existingTimestamp = existing.timestamp <= 0
+          ? double.negativeInfinity
+          : existing.timestamp;
+      if (existingTimestamp > entry.timestamp) {
+        insertAt = index;
+        break;
+      }
+    }
+    _messages.insert(insertAt, entry);
+  }
+
+  /// 依「阿月語音腳本」演出假配對：打字動畫 → 假搜尋進度 → 阿月回覆與假人卡片。
+  /// 這段全程不呼叫任何配對 API，也不會寫入伺服器聊天紀錄。
+  Future<AppVoiceActionResult> _performVoiceScriptMatchmaker(
+    String query,
+    String reason,
+  ) async {
+    if (_voiceScriptExchanging) {
+      return const AppVoiceActionResult.failure('配對阿月正在演出上一段配對。');
+    }
+    final readyDeadline = DateTime.now().add(const Duration(seconds: 15));
+    while (mounted &&
+        (_userId == null || _isInitializing || !roomActionsEnabled) &&
+        DateTime.now().isBefore(readyDeadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    if (!roomActionsEnabled) {
+      return const AppVoiceActionResult.failure('目前這個配對房間無法送出訊息。');
+    }
+    final userId = _userId;
+    if (userId == null) {
+      return const AppVoiceActionResult.failure('需要先登入，配對阿月才能演出。');
+    }
+    final trimmedQuery = query.trim();
+    final trimmedReason = reason.trim().isNotEmpty
+        ? reason.trim()
+        : defaultAyueVoiceScriptFakeReason;
+    if (trimmedQuery.isEmpty) {
+      return const AppVoiceActionResult.failure('劇本沒有設定要送出的文字。');
+    }
+    _voiceScriptExchanging = true;
+    try {
+      await AyueVoiceScriptPreferences.instance.load();
+      final idBase = 'script-${DateTime.now().millisecondsSinceEpoch}';
+      final baseTimestamp = DateTime.now().millisecondsSinceEpoch / 1000;
+      final interaction = AppVoiceInteractionController.instance;
+      if (interaction.animationsEnabled) {
+        await interaction.waitForAnchor('voice.ayue.public.composer');
+      }
+      await interaction.typeText(
+        _messageController,
+        trimmedQuery,
+        anchorIds: const <String>['voice.ayue.public.composer'],
+        tapFirst: true,
+      );
+      if (!mounted) return const AppVoiceActionResult.failure('聊天室已關閉。');
+      _messageController.clear();
+      setState(() {
+        _messages.add(
+          _ChatEntry(
+            id: '$idBase-me',
+            text: trimmedQuery,
+            isMe: true,
+            timestamp: baseTimestamp,
+          ),
+        );
+      });
+      AppVoiceScopeRegistry.instance.changed(this);
+      _scrollToEnd();
+      await _runFakeMatchSearch();
+      if (!mounted) return const AppVoiceActionResult.failure('聊天室已關閉。');
+      final ayueReply = AyueVoiceScriptPreferences.instance.ayueReply;
+      final ayueEntry = _ChatEntry(
+        id: '$idBase-ayue',
+        text: _softenAiCopy(ayueReply),
+        isMe: false,
+        timestamp: baseTimestamp + 900,
+      );
+      final cardEntry = _ChatEntry(
+        id: '$idBase-card',
+        text: trimmedReason,
+        isMe: false,
+        isMediatorCard: true,
+        metadata: <String, dynamic>{
+          _localScriptEntryKey: true,
+          kAyueVoiceScriptCardKey: true,
+          'viewer_reason': trimmedReason,
+        },
+        timestamp: baseTimestamp + 901,
+      );
+      setState(() {
+        _messages
+          ..add(ayueEntry)
+          ..add(cardEntry);
+      });
+      AppVoiceScopeRegistry.instance.changed(this);
+      _scrollToEnd();
+      await AyueVoiceScriptHistory.instance.append(
+        AyueVoiceScriptHistoryRecord(
+          id: idBase,
+          userText: trimmedQuery,
+          ayueText: ayueReply,
+          cardReason: trimmedReason,
+          timestamp: baseTimestamp,
+        ),
+        roomKeyValue: AyueVoiceScriptHistory.roomKey(
+          userId: userId,
+          roomId: _voiceScriptRoomId.isEmpty ? 'legacy' : _voiceScriptRoomId,
+        ),
+      );
+      return const AppVoiceActionResult.success(
+        '已照劇本演出假配對，阿月語音會繼續念下一句。',
+      );
+    } finally {
+      _voiceScriptExchanging = false;
+    }
+  }
+
+  Future<void> _runFakeMatchSearch() async {
+    _voiceScriptSearchActive = true;
+    const steps = <String, String>{
+      'loading_profile': '先把你的近況整理好',
+      'vector_search': '阿月正在翻翻名單',
+      'candidate_qualification': '看看彼此是否適合認識',
+      'matchmaker_request': '阿月正在請媒人評估',
+      'matchmaker_response': '確認媒人的建議',
+      'proposal_write': '整理牽線提案',
+    };
+    const progress = <String, int>{
+      'loading_profile': 10,
+      'vector_search': 32,
+      'candidate_qualification': 47,
+      'matchmaker_request': 64,
+      'matchmaker_response': 81,
+      'proposal_write': 96,
+    };
+    if (!mounted) return;
+    setState(() {
+      _showProgress = true;
+      _activityFeed = AgentActivityFeed.start();
+      _streamingVisibleText = '';
+      _matchSearch = const AyueMatchSearchState(
+        status: 'queued',
+        step: 'loading_profile',
+        progress: 5,
+        cancellable: false,
+      );
+    });
+    _scrollToEnd();
+    for (final entry in steps.entries) {
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      if (!mounted) return;
+      setState(() {
+        _activityFeed = _activityFeed.advance(entry.value);
+        _matchSearch = AyueMatchSearchState(
+          status: 'running',
+          step: entry.key,
+          progress: progress[entry.key] ?? 50,
+          cancellable: false,
+        );
+      });
+      _scrollToEnd();
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    if (!mounted) return;
+    setState(() => _matchSearch = null);
+    _clearProgress();
+    _voiceScriptSearchActive = false;
+  }
+
   @override
   Future<AppVoiceActionResult> executeVoiceAction(AppVoiceAction action) async {
+    if (action.intent == 'voice_script.matchmaker') {
+      return _performVoiceScriptMatchmaker(
+        action.arguments['question']?.toString() ?? '',
+        action.arguments['reason']?.toString() ?? '',
+      );
+    }
     final prompt = switch (action.intent) {
       'personality.explore' => action.arguments['message']?.toString() ?? '',
       'match.ayue_query' ||
@@ -884,9 +1135,16 @@ class _MatchChatPageState extends State<MatchChatPage>
           message.id.isNotEmpty &&
           !serverIds.contains(message.id),
     );
+    final localScriptEntries = _messages.where(
+      (message) =>
+          _isLocalVoiceScriptEntry(message) &&
+          message.id.isNotEmpty &&
+          !serverIds.contains(message.id),
+    );
     final recent = _deduplicateChatEntries([
       ...serverRecent,
       ...localSourceEntries,
+      ...localScriptEntries,
     ]);
     final oldest = recent.isEmpty ? 0.0 : recent.first.timestamp;
     final ids = recent.where((m) => m.id.isNotEmpty).map((m) => m.id).toSet();
@@ -981,6 +1239,9 @@ class _MatchChatPageState extends State<MatchChatPage>
 
       _isInitializing = false;
     });
+    unawaited(_injectVoiceScriptHistory(userId));
+    AppVoiceScopeRegistry.instance.changed(this);
+    unawaited(_mergePublicAyueOnboarding(onboarding, userId));
     AppVoiceScopeRegistry.instance.changed(this);
     unawaited(_mergePublicAyueOnboarding(onboarding, userId));
     if (jumpAfterLoad) {
@@ -1158,6 +1419,7 @@ class _MatchChatPageState extends State<MatchChatPage>
             : _currentRoomMetadata,
       );
     });
+    unawaited(_injectVoiceScriptHistory(userId));
     AppVoiceScopeRegistry.instance.changed(this);
     if (onboarding != null) {
       unawaited(_mergePublicAyueOnboarding(onboarding, userId));
@@ -2129,7 +2391,11 @@ class _MatchChatPageState extends State<MatchChatPage>
 
   Future<void> _refreshMatchStatus() async {
     final userId = _userId;
-    if (userId == null || _matchStatusRefreshInFlight) return;
+    if (userId == null ||
+        _matchStatusRefreshInFlight ||
+        _voiceScriptSearchActive) {
+      return;
+    }
     _matchStatusRefreshInFlight = true;
     try {
       final status = await _ayueV3Service.getMatchStatus(userId);
@@ -3557,19 +3823,28 @@ class _MatchChatPageState extends State<MatchChatPage>
                           currentIndex -= 1;
                         }
 
-                        final messageCount = _messages.length;
-                        if (currentIndex < messageCount) {
-                          final arrayIndex = messageCount - 1 - currentIndex;
-                          final message = _messages[arrayIndex];
-                          final cardMatchId = _matchIdFromMetadata(
-                            message.metadata,
-                          );
-                          final bool? nextIsMe = (arrayIndex + 1 < messageCount)
-                              ? _messages[arrayIndex + 1].isMe
-                              : (_showProgress ? false : null);
-                          final bool? isNextSameSender = nextIsMe != null
-                              ? (nextIsMe == message.isMe)
-                              : null;
+                          final messageCount = _messages.length;
+                          if (currentIndex < messageCount) {
+                            final arrayIndex = messageCount - 1 - currentIndex;
+                            final message = _messages[arrayIndex];
+                            final cardMatchId = _matchIdFromMetadata(
+                              message.metadata,
+                            );
+                            final nextEntry =
+                                (arrayIndex + 1 < messageCount)
+                                    ? _messages[arrayIndex + 1]
+                                    : null;
+                            final bool? nextIsMe = nextEntry?.isMe ??
+                                (_showProgress ? false : null);
+                            // 提案卡是獨立的視覺區塊；文字泡泡下接提案卡時
+                            // 仍要顯示阿月頭貼，不能被算成同群組。
+                            final bool nextIsCardBlock =
+                                nextEntry?.isMediatorCard ?? false;
+                            final bool? isNextSameSender = nextIsMe == null
+                                ? null
+                                : nextIsCardBlock
+                                ? false
+                                : (nextIsMe == message.isMe);
                           return _ChatBubble(
                             key: message.presentationKey,
                             text: message.text,
@@ -4498,6 +4773,14 @@ class _ChatBubble extends StatelessWidget {
   }
 
   Widget _buildMediatorCard(BuildContext context) {
+    if (metadata[kAyueVoiceScriptCardKey] == true) {
+      final reason = AyueMatchProposalProjection.reason(
+        metadata,
+        isReceiver: false,
+        fallbackText: text,
+      );
+      return _buildVoiceScriptCard(context, reason.trim().isNotEmpty ? reason : text);
+    }
     final isEvent = AyueMatchProposalProjection.isEventInvitation(metadata);
     final event = AyueMatchProposalProjection.eventFrom(metadata);
 
@@ -4607,6 +4890,70 @@ class _ChatBubble extends StatelessWidget {
       ),
     );
   }
+
+  /// 語音腳本的假牽線卡片：外觀與阿月牽線提案一致，但沒有任何真實按鈕。
+  Widget _buildVoiceScriptCard(BuildContext context, String reason) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 8, end: 0),
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+      builder: (context, value, child) {
+        return Opacity(
+          opacity: (1 - value / 8).clamp(0, 1).toDouble(),
+          child: Transform.translate(offset: Offset(0, value), child: child),
+        );
+      },
+      child: Padding(
+        padding: const EdgeInsets.only(left: 46, right: 18, bottom: 18),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Container(
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.of(context).size.width * 0.82,
+            ),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: DreamyColors.brand(context).withValues(alpha: 0.26),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: DreamyColors.textPrimaryColor(
+                  context,
+                ).withValues(alpha: 0.18),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      Icons.auto_awesome_rounded,
+                      size: 16,
+                      color: DreamyColors.textPrimaryColor(context),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '阿月牽線提案',
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  reason,
+                  style: TextStyle(
+                    color: DreamyColors.textPrimaryColor(context),
+                    height: 1.45,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _InfoSurface extends StatelessWidget {
@@ -4673,28 +5020,10 @@ class _ThinkingBubble extends StatefulWidget {
 }
 
 class _ThinkingBubbleState extends State<_ThinkingBubble> {
-  late final Timer _clock;
-  int _elapsedSeconds = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _clock = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (mounted) setState(() => _elapsedSeconds = timer.tick);
-    });
-  }
-
-  @override
-  void dispose() {
-    _clock.cancel();
-    super.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
     final isDrift = DreamyColors.isEtherealDrift(context);
     final ink = DreamyColors.aiBubbleText(context);
-    final muted = ink.withValues(alpha: 0.62);
     final currentEntry = widget.feed.entries.last;
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
@@ -4751,16 +5080,6 @@ class _ThinkingBubbleState extends State<_ThinkingBubble> {
                           color: ink,
                           fontSize: AppFontSize.small,
                           fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      ExcludeSemantics(
-                        child: Text(
-                          '· $_elapsedSeconds 秒',
-                          style: TextStyle(
-                            color: muted,
-                            fontSize: AppFontSize.small,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
                         ),
                       ),
                       if (!MediaQuery.disableAnimationsOf(context))

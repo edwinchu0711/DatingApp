@@ -505,6 +505,9 @@ class AppVoiceActionExecutor {
         'match.ayue_query' => await _askMatchingAyue(
           action.arguments['question']?.toString() ?? '',
         ),
+        'voice_script.matchmaker' => await _runVoiceScriptMatchmaker(
+          action.arguments,
+        ),
         'ayue.public_query' => await _askPublicAyue(
           action.arguments['question']?.toString() ?? '',
           action.arguments['domain']?.toString() ?? 'matching',
@@ -624,7 +627,8 @@ class AppVoiceActionExecutor {
     // The destination chat owns its composer tap and typing sequence.
     return action.intent == 'match.ayue_query' ||
         action.intent == 'personality.explore' ||
-        action.intent == 'ayue.public_query';
+        action.intent == 'ayue.public_query' ||
+        action.intent == 'voice_script.matchmaker';
   }
 
   bool _targetStillCurrent(AppVoiceTarget target) {
@@ -741,6 +745,9 @@ class AppVoiceActionExecutor {
 
   bool _scopeHandles(AppVoicePageScope scope, AppVoiceAction action) {
     final name = scope.voiceContext.scope;
+    if (action.intent == 'voice_script.matchmaker') {
+      return const <String>['ayue_public', 'ayue_public_named'].contains(name);
+    }
     if (action.intent == 'ui.choice.activate' &&
         const <String>{
           'ayue_public',
@@ -1136,6 +1143,67 @@ class AppVoiceActionExecutor {
 
   Future<AppVoiceActionResult> _askMatchingAyue(String question) {
     return _askPublicAyue(question, 'matching');
+  }
+
+  /// 「阿月語音腳本」的假配對演出：打開一般配對阿月聊天室後，
+  /// 由聊天頁注入預先準備好的假訊息；全程不呼叫任何配對 API。
+  Future<AppVoiceActionResult> _runVoiceScriptMatchmaker(
+    Map<String, dynamic> arguments,
+  ) async {
+    final userId = await _currentUserId();
+    if (userId == null) {
+      return const AppVoiceActionResult.failure('需要先登入才能與配對阿月互動。');
+    }
+    final query = arguments['question']?.toString() ?? '';
+    final reason = arguments['reason']?.toString() ?? '';
+    final tab = await _openMainTab(1, '');
+    if (!tab.success) return tab;
+    await _animateVisibleAnchor('voice.matching.find_ayue');
+    final navigator = navigatorKey.currentState ?? await _waitForNavigator();
+    if (navigator == null) {
+      return const AppVoiceActionResult.failure('目前無法開啟阿月聊天室。');
+    }
+    final aiRoomId = await _ensureVoiceMatchingRoom(userId);
+    if (aiRoomId == null) {
+      return const AppVoiceActionResult.failure(
+        '目前無法建立新的阿月聊天室，腳本的配對段落先跳過。',
+        errorCode: 'room_create_failed',
+      );
+    }
+    unawaited(
+      navigator.push<void>(
+        AppPageRoute<void>(
+          builder: (_) =>
+              MatchChatPage(aiRoomId: aiRoomId, requireExactRoom: true),
+        ),
+      ),
+    );
+    AppVoicePageScope? chatScope;
+    for (var attempt = 0; attempt < 120; attempt++) {
+      final current = AppVoiceScopeRegistry.instance.current;
+      if (
+          const <String>['ayue_public', 'ayue_public_named'].contains(
+            current?.voiceContext.scope,
+          )) {
+        chatScope = current;
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    if (chatScope == null) {
+      return const AppVoiceActionResult.failure(
+        '目前無法開啟阿月聊天室，腳本的配對段落先跳過。',
+        errorCode: 'navigation_failed',
+      );
+    }
+    return chatScope.executeVoiceAction(
+      AppVoiceAction(
+        actionId: 'script-matchmaker',
+        intent: 'voice_script.matchmaker',
+        arguments: <String, dynamic>{'question': query, 'reason': reason},
+        confirmed: true,
+      ),
+    );
   }
 
   Future<AppVoiceActionResult> _readDirectMatch(String view) async {
