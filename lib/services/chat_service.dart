@@ -665,6 +665,30 @@ class ChatService {
     limit: null,
   )).project(currentUserId, contactId);
 
+  Future<int> clearMessages({
+    required String currentUserId,
+    required String contactId,
+  }) async {
+    try {
+      final uri = Uri.parse(
+        '$_baseUrl/api/messages/$contactId',
+      ).replace(queryParameters: {'user_id': currentUserId});
+      final response = await _client
+          .delete(uri)
+          .timeout(const Duration(seconds: 45));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        _throwResponseError(response, 'Failed to clear messages');
+      }
+      final body = _decodeResponseMap(response);
+      return body['deleted'] is int
+          ? body['deleted'] as int
+          : int.tryParse('${body['deleted']}') ?? 0;
+    } catch (e) {
+      debugPrint('clearMessages Error: $e');
+      rethrow;
+    }
+  }
+
   Future<ChatHistoryPage> getMessagesPage({
     required String currentUserId,
     required String contactId,
