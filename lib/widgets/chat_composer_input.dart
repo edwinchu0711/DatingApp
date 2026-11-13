@@ -13,6 +13,7 @@ class ChatComposerInput extends StatelessWidget {
   final ValueChanged<String>? onSubmitted;
   final VoidCallback? onTap;
   final bool enabled;
+  final bool allowReadOnlyCompose;
   final String? hint;
   final double? fontSize;
   final EdgeInsetsGeometry? contentPadding;
@@ -27,7 +28,10 @@ class ChatComposerInput extends StatelessWidget {
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS);
 
-  static EdgeInsets adaptivePadding(BuildContext context, {bool isDrift = false}) {
+  static EdgeInsets adaptivePadding(
+    BuildContext context, {
+    bool isDrift = false,
+  }) {
     return EdgeInsets.symmetric(
       horizontal: 12,
       vertical: isDrift
@@ -43,6 +47,7 @@ class ChatComposerInput extends StatelessWidget {
     this.onSubmitted,
     this.onTap,
     this.enabled = true,
+    this.allowReadOnlyCompose = false,
     this.hint,
     this.fontSize,
     this.contentPadding,
@@ -52,10 +57,10 @@ class ChatComposerInput extends StatelessWidget {
     this.strutStyle,
     this.minHeight,
   });
+  bool get _readOnlyBlocked =>
+      AppSession.instance.readOnly && !allowReadOnlyCompose;
   bool get _canSend =>
-      enabled &&
-      !AppSession.instance.readOnly &&
-      controller.text.trim().isNotEmpty;
+      enabled && !_readOnlyBlocked && controller.text.trim().isNotEmpty;
   StrutStyle? get _effectiveStrutStyle {
     if (strutStyle != null) return strutStyle;
     if (!isNativeMobile) return null;
@@ -65,6 +70,7 @@ class ChatComposerInput extends StatelessWidget {
       forceStrutHeight: true,
     );
   }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: AppSession.instance,
@@ -89,13 +95,14 @@ class ChatComposerInput extends StatelessWidget {
       },
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          minHeight: minHeight ?? (DreamyColors.isEtherealDrift(context) ? 38 : 48),
+          minHeight:
+              minHeight ?? (DreamyColors.isEtherealDrift(context) ? 38 : 48),
         ),
         child: SystemInputField(
           controller: controller,
           focusNode: focusNode,
           onTap: onTap,
-          enabled: enabled && !AppSession.instance.readOnly,
+          enabled: enabled && !_readOnlyBlocked,
           minLines: 1,
           maxLines: 5,
           keyboardType: TextInputType.multiline,

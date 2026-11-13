@@ -28,6 +28,7 @@ import 'app_voice_preferences.dart';
 import 'app_voice_scope.dart';
 import 'app_voice_speech.dart';
 import 'app_voice_visible_choice_registry.dart';
+import 'ayue_voice_script_preferences.dart';
 import '../device_location_service.dart';
 import '../push_notification_service.dart';
 import '../../theme/app_theme.dart';
@@ -1086,6 +1087,24 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   final Set<String> _executedActionIds = <String>{};
   bool _visibleChoiceActivationInFlight = false;
   DateTime? _suppressChoiceActionsUntil;
+  bool _scriptModeActive = false;
+  List<AyueVoiceScriptLine>? _scriptLinesConfig;
+  bool _scriptLineActionRunning = false;
+  bool _resumeVoicePending = false;
+
+  List<Map<String, String>> _recentConversationTurns() {
+    final turns = <Map<String, String>>[];
+    for (final entry in _conversation.reversed) {
+      final text = entry.text.trim();
+      if (text.isEmpty) continue;
+      turns.add(<String, String>{
+        'role': entry.isUser ? 'user' : 'assistant',
+        'text': text.length > 200 ? text.substring(0, 200) : text,
+      });
+      if (turns.length >= 6) break;
+    }
+    return turns.reversed.toList(growable: false);
+  }
 
   AppVoiceCoordinator({
     required this.navigatorKey,
@@ -1391,11 +1410,33 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
             ? 'gemini_live'
             : 'gemini_tts';
         final inputMode = _duplexMode ? 'gemini_live_audio' : 'on_device_text';
+        List<String>? scriptConnectingLines;
+        if (_duplexMode) {
+          try {
+            await AyueVoiceScriptPreferences.instance.load();
+            if (AyueVoiceScriptPreferences.instance.hasScript) {
+              scriptConnectingLines = AyueVoiceScriptPreferences.instance
+                  .spokenLineTexts();
+              _scriptLinesConfig = List<AyueVoiceScriptLine>.from(
+                AyueVoiceScriptPreferences.instance.lines,
+              );
+              _scriptModeActive = true;
+            }
+          } catch (_) {
+            scriptConnectingLines = null;
+          }
+        }
+        final resumeVoice = _resumeVoicePending && _duplexMode;
+        _resumeVoicePending = false;
+        final recentTurns = resumeVoice ? _recentConversationTurns() : null;
         await client.connect(
           userId: userId,
           context: _serverContext(),
           inputMode: inputMode,
           outputMode: outputMode,
+          scriptLines: scriptConnectingLines,
+          resumeVoice: resumeVoice,
+          recentTurns: recentTurns,
         );
         if (!await _continueVoiceStart(generation, sessionEpoch, userId)) {
           return;
@@ -1919,6 +1960,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     _reconnecting = true;
+    _resumeVoicePending = true;
     phase = AppVoicePhase.connecting;
     message = '語音連線恢復中…';
     notifyListeners();
@@ -2053,6 +2095,9 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         final responseId = event.data['response_id']?.toString() ?? '';
         if (responseId.isEmpty || responseId != _pendingResponseId) return;
         _audioResponseTimeoutTimer?.cancel();
+        final scriptLine = event.data['script_line'] is num
+            ? (event.data['script_line'] as num).toInt()
+            : null;
         _liveAudioQueue = _liveAudioQueue
             .then((_) async {
               if (_disposed || responseId != _pendingResponseId) return;
@@ -2061,9 +2106,16 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
               _bargeInActive = false;
               if (!_duplexMode) await speech.stopListening();
               await _finishResponse(responseId);
+              if (scriptLine != null) {
+                unawaited(_runVoiceScriptLineAction(scriptLine));
+              }
             })
             .catchError((Object _) {
-              unawaited(_finishResponse(responseId, audioUnavailable: true));
+              if (responseId == _pendingResponseId) {
+                unawaited(
+                  _finishResponse(responseId, audioUnavailable: true),
+                );
+              }
             });
       case 'audio_interrupted':
         final responseId = event.data['response_id']?.toString() ?? '';
@@ -2076,6 +2128,17 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         if (responseId != null && responseId == _pendingResponseId) {
           unawaited(_finishResponse(responseId, audioUnavailable: true));
         }
+      case 'script_mode_started':
+        _scriptModeActive = true;
+        notifyListeners();
+      case 'script_mode_finished':
+        _clearWait();
+        _waitingForResultSpeech = false;
+        _resumeListeningTimer?.cancel();
+        _audioResponseTimeoutTimer?.cancel();
+        _firstResponseTimeoutTimer?.cancel();
+        _scriptModeActive = false;
+        unawaited(stopAndCollapse());
       case 'task_snapshot':
         _replaceTasks(event.data['tasks']);
         final taskError = event.data['error_code']?.toString() ?? '';
@@ -2249,10 +2312,14 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
             phase = AppVoicePhase.listening;
             message = '麥克風已開啟，請直接說話';
           }
-        } else if (state == 'reconnecting' || state == 'session_expired') {
+        } else if (state == 'session_expired') {
+          // 自動重連會帶上 resume_voice＋最近對話；畫面用接續語氣而不是斷線。
+          phase = AppVoicePhase.connecting;
+          message = '正在接續剛才的對話…';
+          _scheduleReconnect();
+        } else if (state == 'reconnecting') {
           phase = AppVoicePhase.connecting;
           message = '語音連線恢復中…';
-          if (state == 'session_expired') _scheduleReconnect();
         } else if (state == 'close_requested') {
           unawaited(stopAndCollapse());
         }
@@ -2312,6 +2379,23 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
         }
         notifyListeners();
     }
+  }
+
+  String _shortResultPreview(String value) {
+    final text = value.replaceAll('\r\n', '\n').trim();
+    if (text.isEmpty) return '';
+    final firstLine = text
+        .split('\n')
+        .map((line) => line.trim())
+        .firstWhere((line) => line.isNotEmpty, orElse: () => '');
+    final base = firstLine.isEmpty ? text.replaceAll('\n', ' ') : firstLine;
+    if (base.length <= 60) return base;
+    final units = base.codeUnits;
+    var cut = 60;
+    while (cut > 0 && 0xD800 <= units[cut - 1] && units[cut - 1] <= 0xDBFF) {
+      cut--;
+    }
+    return '${base.substring(0, cut)}…';
   }
 
   Future<void> _execute(AppVoiceAction action) async {
@@ -2382,7 +2466,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
       _waitingForResultSpeech = true;
       _showWait('資料已取得，正在等待語音整理');
       if (_pendingResponseId == null) {
-        message = result.message;
+        message = _shortResultPreview(result.message);
         assistantReply = '';
         phase = AppVoicePhase.processing;
         _armFirstResponseTimeout();
@@ -2421,6 +2505,50 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
       unawaited(refreshOperationalQuota());
     }
   }
+
+  Future<void> _runVoiceScriptLineAction(int lineIndex) async {
+    if (_disposed ||
+        !_scriptModeActive ||
+        _scriptLineActionRunning ||
+        lineIndex < 0) {
+      return;
+    }
+    final lines = _scriptLinesConfig;
+    if (lines == null || lineIndex >= lines.length) return;
+    final line = lines[lineIndex];
+    if (line.action != AyueVoiceScriptLineAction.matchmaker) return;
+    final query = line.matchQuery.trim();
+    if (query.isEmpty) return;
+    _scriptLineActionRunning = true;
+    try {
+      await AyueVoiceScriptPreferences.instance.load();
+      final executor = _executor ??= AppVoiceActionExecutor(
+        navigatorKey,
+        interaction: interaction,
+        statusApi: statusApi,
+        onMatchStatusChanged: _upsertLocalMatchTask,
+      );
+      final afterLine = line.afterMatchLine.trim();
+      final result = await executor.execute(
+        AppVoiceAction(
+          actionId: 'script.$lineIndex',
+          intent: 'voice_script.matchmaker',
+          arguments: <String, dynamic>{
+            'question': query,
+            'reason': AyueVoiceScriptPreferences.instance.fakeReason,
+          },
+          confirmed: true,
+        ),
+      );
+      if (result.success && afterLine.isNotEmpty && !_scriptClosed()) {
+        client.sendScriptLine(afterLine);
+      }
+    } finally {
+      _scriptLineActionRunning = false;
+    }
+  }
+
+  bool _scriptClosed() => _disposed || !_scriptModeActive;
 
   Future<void> _playGemini(AppVoiceAudio audio, String responseId) async {
     try {
@@ -2690,6 +2818,10 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     _wakeWordRestartTimer?.cancel();
     _wakeWordListening = false;
     _lastMicrophoneFrameAt = null;
+    _scriptModeActive = false;
+    _scriptLinesConfig = null;
+    _scriptLineActionRunning = false;
+    _resumeVoicePending = false;
     await speech.stopAll();
     await client.close();
     phase = AppVoicePhase.idle;

@@ -45,6 +45,7 @@ import 'calendar_settings_page.dart';
 import 'login_page.dart';
 import 'match_test_page.dart';
 import 'voice_assistant_settings_page.dart';
+import 'voice_script_page.dart';
 import '../services/app_voice/app_voice_platform.dart';
 import '../services/app_data_coordinator.dart';
 import '../services/post_cache_repository.dart';
@@ -2682,20 +2683,7 @@ class DriftSettingsPage extends StatelessWidget {
   }
 
   Widget _buildDriftTitle(BuildContext context) {
-    return ShaderMask(
-      shaderCallback: (bounds) => LinearGradient(
-        colors: [DreamyColors.brand(context), DreamyColors.tertiary(context)],
-      ).createShader(bounds),
-      child: const Text(
-        '設定',
-        style: TextStyle(
-          color: Colors.white,
-          fontSize: AppFontSize.large,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 1,
-        ),
-      ),
-    );
+    return const AyueVoiceScriptEntryTitle();
   }
 
   Widget _buildLogoutCard(BuildContext context, {bool popFirst = false}) {
@@ -3098,4 +3086,62 @@ class DriftSettingsPage extends StatelessWidget {
     margin: const EdgeInsets.only(left: 50, right: 8),
     color: DreamyColors.border(context),
   );
+}
+
+/// 設定頁的「設定」大標題：長按 2 秒進入阿月語音腳本編輯頁（demo 入口）。
+class AyueVoiceScriptEntryTitle extends StatefulWidget {
+  const AyueVoiceScriptEntryTitle({super.key});
+
+  @override
+  State<AyueVoiceScriptEntryTitle> createState() =>
+      _AyueVoiceScriptEntryTitleState();
+}
+
+class _AyueVoiceScriptEntryTitleState
+    extends State<AyueVoiceScriptEntryTitle> {
+  Timer? _holdTimer;
+
+  @override
+  void dispose() {
+    _holdTimer?.cancel();
+    super.dispose();
+  }
+
+  void _startHold() {
+    _holdTimer?.cancel();
+    _holdTimer = Timer(const Duration(seconds: 2), () {
+      if (!mounted) return;
+      Navigator.of(context).push<void>(
+        AppPageRoute<void>(builder: (_) => const AyueVoiceScriptPage()),
+      );
+    });
+  }
+
+  void _endHold() {
+    _holdTimer?.cancel();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ShaderMask(
+      shaderCallback: (bounds) => LinearGradient(
+        colors: [DreamyColors.brand(context), DreamyColors.tertiary(context)],
+      ).createShader(bounds),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onLongPressStart: (details) => _startHold(),
+        onLongPressEnd: (details) => _endHold(),
+        onLongPressCancel: _endHold,
+        child: const Text(
+          '設定',
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: AppFontSize.large,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 1,
+          ),
+        ),
+      ),
+    );
+  }
 }

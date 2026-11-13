@@ -560,7 +560,7 @@ class _CompactVoiceBubble extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6),
                 child: Text(
-                  '${coordinator.waitLabel} · ${coordinator.waitSeconds} 秒${coordinator.waitSeconds >= 30 ? '\n等待較久，請先不要重複操作。' : ''}',
+                  '${coordinator.waitLabel}${coordinator.waitSeconds >= 30 ? '\n等待較久，請先不要重複操作。' : ''}',
                   key: const Key('app_voice_wait_detail'),
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
@@ -1011,9 +1011,9 @@ class _VoiceConversationSheetState extends State<_VoiceConversationSheet> {
                                 child: Text(
                                   coordinator.statusOnlyMode
                                       ? '點麥克風可詢問額度與傳送狀態'
-                                      : coordinator.waitSeconds >= 3 &&
-                                            coordinator.waitLabel.isNotEmpty
-                                      ? '${coordinator.waitLabel} · ${coordinator.waitSeconds} 秒'
+                                  : coordinator.waitSeconds >= 3 &&
+                                        coordinator.waitLabel.isNotEmpty
+                                  ? coordinator.waitLabel
                                       : coordinator.microphoneActive
                                       ? (coordinator.serverHearing
                                             ? '正在聽你說…'

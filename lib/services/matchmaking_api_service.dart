@@ -810,6 +810,16 @@ class MatchmakingApiService {
     return MediatorPrivateChatResponse.fromJson(json);
   }
 
+  Future<int> clearMediatorPrivateMessages({
+    required String userId,
+    required String otherId,
+  }) async {
+    final json = await _delete('/api/mediator/private/$otherId', {
+      'user_id': userId,
+    });
+    return _intFromJson(json['deleted']);
+  }
+
   Future<RelationshipFunState> getRelationshipFunState({
     required String userId,
     required String otherId,
@@ -1099,6 +1109,33 @@ class MatchmakingApiService {
       ).replace(queryParameters: parameters);
       final response = await _client
           .get(uri)
+          .timeout(const Duration(seconds: 45));
+      final json = response.body.isEmpty
+          ? <String, dynamic>{}
+          : jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw MatchmakingApiException(
+          json['detail']?.toString() ?? '後端請求失敗 (${response.statusCode})。',
+        );
+      }
+      return json;
+    } on MatchmakingApiException {
+      rethrow;
+    } catch (e) {
+      throw MatchmakingApiException('無法連線至 Match Maker 後端：$e');
+    }
+  }
+
+  Future<Map<String, dynamic>> _delete(
+    String path,
+    Map<String, String> parameters,
+  ) async {
+    try {
+      final uri = Uri.parse(
+        '$baseUrl$path',
+      ).replace(queryParameters: parameters);
+      final response = await _client
+          .delete(uri)
           .timeout(const Duration(seconds: 45));
       final json = response.body.isEmpty
           ? <String, dynamic>{}

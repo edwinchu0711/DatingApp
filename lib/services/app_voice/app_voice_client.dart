@@ -29,11 +29,15 @@ abstract interface class AppVoiceClient {
     required AppVoicePageContext context,
     required String inputMode,
     required String outputMode,
+    List<String>? scriptLines,
+    bool resumeVoice = false,
+    List<Map<String, String>>? recentTurns,
   });
 
   void updateContext(AppVoicePageContext context);
   void sendUtterance(String text);
   void sendInterrupt();
+  void sendScriptLine(String text);
   void sendConfirmationResponse({
     required String confirmationId,
     required String spokenPhrase,
@@ -183,6 +187,9 @@ class AppVoiceSocketClient
     required AppVoicePageContext context,
     required String inputMode,
     required String outputMode,
+    List<String>? scriptLines,
+    bool resumeVoice = false,
+    List<Map<String, String>>? recentTurns,
   }) async {
     if (_disposed || connected) return;
     await prepare();
@@ -265,16 +272,22 @@ class AppVoiceSocketClient
         _emit(const AppVoiceEvent('closed'));
       },
     );
-    channel.sink.add(
-      jsonEncode(<String, dynamic>{
-        'type': 'hello',
-        'ticket': ticket,
-        'input_mode': inputMode,
-        'output_mode': outputMode,
-        'client_protocol_version': protocolVersion,
-        'context': context.toJson(),
-      }),
-    );
+    final connectHello = <String, dynamic>{
+      'type': 'hello',
+      'ticket': ticket,
+      'input_mode': inputMode,
+      'output_mode': outputMode,
+      'client_protocol_version': protocolVersion,
+      'context': context.toJson(),
+      if (resumeVoice) 'resume_voice': true,
+      if (recentTurns != null && recentTurns.isNotEmpty)
+        'recent_turns': <Map<String, String>>[
+          for (final item in recentTurns) Map<String, String>.from(item),
+        ],
+      if (scriptLines != null && scriptLines.isNotEmpty)
+        'script_lines': List<String>.unmodifiable(scriptLines),
+    };
+    channel.sink.add(jsonEncode(connectHello));
     try {
       await ready.future.timeout(const Duration(seconds: 10));
       if (duplexReady != null) {
@@ -345,6 +358,11 @@ class AppVoiceSocketClient
   @override
   void sendInterrupt() {
     _send(const <String, dynamic>{'type': 'interrupt'});
+  }
+
+  @override
+  void sendScriptLine(String text) {
+    _send(<String, dynamic>{'type': 'script_line_request', 'text': text});
   }
 
   @override

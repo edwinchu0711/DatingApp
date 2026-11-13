@@ -5,6 +5,8 @@ import 'package:dating_app/theme/app_typography.dart';
 import '../navigation/app_page_route.dart';
 import '../services/chat_image_prefetcher.dart';
 import '../services/pair_history_controller.dart';
+import '../services/pair_script/pair_script_history.dart';
+import '../services/pair_script/pair_script_preferences.dart';
 import '../services/visible_refresh_controller.dart';
 import '../widgets/chat_composer_input.dart';
 import '../services/app_session.dart';
@@ -45,6 +47,7 @@ import '../widgets/report_user_sheet.dart';
 import '../widgets/relationship_date_coordination_card.dart';
 import 'ayue_calendar_page.dart';
 import 'mediator_private_chat_page.dart';
+import 'pair_script_page.dart';
 import 'public_profile_page.dart';
 
 const String kBlockedNoticeReceiverText = '系統已攔截一則可能讓你不適的訊息。';
@@ -215,6 +218,20 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   bool _cooldownCacheReady = false;
   ChatSendOutcome? _lastVoiceOutcome;
 
+  static const Duration _pairScriptHoldDuration = Duration(seconds: 3);
+  static const Duration _pairScriptReplyDelay = Duration(seconds: 3);
+  static const Duration _pairScriptWarningDelay = Duration(seconds: 3);
+
+  Timer? _pairScriptHoldTimer;
+  bool _pairScriptPageOpen = false;
+  bool _pairScriptReplyInFlight = false;
+  final Set<String> _pairScriptRevealIds = <String>{};
+  PairScriptRoomState _pairScriptState = const PairScriptRoomState();
+  InterventionDirective? _pairScriptBannerDirective;
+  final SenderCooldownController _pairScriptCooldown =
+      SenderCooldownController();
+  DateTime? _pairScriptBlockedUntil;
+
   // 收件方介入狀態（指令驅動）
   // 初次載入只建立歷史基線；停留期間才顯示新收到的 receiver directive。
   // 同段對話、同 action 的前端節流：display_throttle_seconds 內不重複顯示同級介入。
@@ -249,6 +266,8 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     unawaited(_activatePairChat());
     unawaited(_loadNotificationPreference());
     _hasMediatorUnread = widget.mediatorUnreadCount > 0;
+    _pairScriptCooldown.addListener(_handlePairScriptCooldownChanged);
+    unawaited(_loadPairScriptState());
     _scrollController.addListener(_onScrollChanged);
     _messageController.addListener(_queueDraftSave);
     _openCachedConversation();
@@ -354,7 +373,12 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       ? null
       : {
           'messages': _messages.reversed
-              .where((m) => !m.isPending && !m.isFailed)
+              .where(
+                (m) =>
+                    !m.isPending &&
+                    !m.isFailed &&
+                    m.metadata['pair_script'] != true,
+              )
               .map(
                 (m) => <String, dynamic>{
                   'message_id': m.id,
@@ -371,7 +395,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         };
   @override
   void applyRoomSnapshot(Map<String, dynamic> snapshot) {
-    _messages = (snapshot['messages'] as List? ?? [])
+    final snapshotMessages = (snapshot['messages'] as List? ?? [])
         .whereType<Map>()
         .map(
           (m) => ChatMessage.fromApiJson(
@@ -383,6 +407,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         .toList()
         .reversed
         .toList();
+    _messages = _mergePairScriptMessagesInto(snapshotMessages);
     _isLoading = false;
     // Cached history is display-only. Only the first authoritative server
     // response may establish the safety-card baseline; otherwise a stale room
@@ -407,6 +432,20 @@ class _ChatRoomPageState extends State<ChatRoomPage>
 
   String get _conversationId =>
       _chatService.getRoomId(widget.currentUserId, widget.otherUserId);
+
+  bool get _isPairScriptRoom => widget.otherUserId == kPairScriptTargetUserId;
+
+  bool get _pairScriptActive =>
+      _isPairScriptRoom &&
+      _pairScriptState.hasScript &&
+      !_pairScriptState.isFinished;
+
+  bool get _pairScriptComposeEnabled => roomActionsEnabled || _pairScriptActive;
+
+  String get _pairRoomKey => PairScriptPreferences.roomKey(
+    userId: widget.currentUserId,
+    otherUserId: widget.otherUserId,
+  );
 
   Future<void> _activatePairChat() {
     return PushNotificationService.instance.activateChat(
@@ -637,6 +676,334 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     }
   }
 
+  void _handlePairScriptCooldownChanged() {
+    if (!_isPairScriptRoom) return;
+    if (_pairScriptCooldown.isCooling || _pairScriptBlockedUntil == null) {
+      return;
+    }
+    _pairScriptBlockedUntil = null;
+    unawaited(PairScriptPreferences.instance.clearBlockedUntil(_pairRoomKey));
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadPairScriptState() async {
+    if (!_isPairScriptRoom) return;
+    final preferences = PairScriptPreferences.instance;
+    await preferences.load();
+    await PairScriptHistory.instance.load();
+    if (!mounted || !_currentSession) return;
+    final state = preferences.stateFor(_pairRoomKey);
+    final remaining = state.remainingBlockSeconds;
+    if (remaining > 0) {
+      _pairScriptBlockedUntil = state.blockedUntil;
+      _pairScriptCooldown.start(remaining);
+    } else {
+      _pairScriptBlockedUntil = null;
+      if (state.blockedUntil != null) {
+        await preferences.clearBlockedUntil(_pairRoomKey);
+      }
+      _pairScriptCooldown.stop();
+    }
+    if (!mounted) return;
+    setState(() {
+      _pairScriptState = state;
+      if (!state.enabled || !state.hasScript || state.isFinished) {
+        _pairScriptBannerDirective = null;
+      }
+      _messages = _mergePairScriptMessagesInto(_messages);
+    });
+  }
+
+  List<ChatMessage> _mergePairScriptMessagesInto(List<ChatMessage> base) {
+    if (!_isPairScriptRoom) return base;
+    final pending = _pairScriptReplyInFlight
+        ? <String, ChatMessage>{
+            for (final message in _messages)
+              if (message.metadata['pair_script'] == true) message.id: message,
+          }
+        : const <String, ChatMessage>{};
+    final merged = <String, ChatMessage>{
+      for (final message in base)
+        if (message.metadata['pair_script'] != true) message.id: message,
+    };
+    for (final record in PairScriptHistory.instance.recordsFor(_pairRoomKey)) {
+      final sentAt = DateTime.fromMillisecondsSinceEpoch(
+        (record.timestamp * 1000).round(),
+      );
+      final userMessage = ChatMessage(
+        id: 'pair-script:${record.id}:me',
+        senderId: widget.currentUserId,
+        receiverId: widget.otherUserId,
+        roomId: _conversationId,
+        content: record.userText,
+        timestamp: sentAt,
+        metadata: <String, dynamic>{
+          'pair_script': true,
+          'step_index': record.stepIndex,
+        },
+      );
+      merged[userMessage.id] = userMessage;
+      if (record.replyText.trim().isNotEmpty) {
+        final replyMessage = ChatMessage(
+          id: 'pair-script:${record.id}:reply',
+          senderId: widget.otherUserId,
+          receiverId: widget.currentUserId,
+          roomId: _conversationId,
+          content: record.replyText,
+          timestamp: sentAt.add(const Duration(milliseconds: 1)),
+          metadata: <String, dynamic>{
+            'pair_script': true,
+            'step_index': record.stepIndex,
+          },
+        );
+        merged[replyMessage.id] = replyMessage;
+      }
+    }
+    for (final message in pending.values) {
+      merged[message.id] = message;
+    }
+    final result = merged.values.toList();
+    result.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    return result;
+  }
+
+  void _startPairScriptHold() {
+    if (!_isPairScriptRoom) return;
+    _pairScriptHoldTimer?.cancel();
+    _pairScriptHoldTimer = Timer(_pairScriptHoldDuration, () {
+      _pairScriptHoldTimer = null;
+      if (!mounted) return;
+      HapticFeedback.mediumImpact();
+      unawaited(_openPairScriptPage());
+    });
+  }
+
+  void _cancelPairScriptHold() {
+    _pairScriptHoldTimer?.cancel();
+    _pairScriptHoldTimer = null;
+  }
+
+  Future<void> _openPairScriptPage() async {
+    if (_pairScriptPageOpen || !_isPairScriptRoom) return;
+    _pairScriptPageOpen = true;
+    try {
+      final cleared = await Navigator.of(context).push<bool>(
+        _dreamRoute<bool>(
+          PairScriptPage(
+            currentUserId: widget.currentUserId,
+            otherUserId: widget.otherUserId,
+            otherUserName: widget.otherUserName,
+            roomId: _conversationId,
+            clearServerHistory: () => _chatService.clearMessages(
+              currentUserId: widget.currentUserId,
+              contactId: widget.otherUserId,
+            ),
+          ),
+        ),
+      );
+      if (!mounted) return;
+      if (cleared == true) {
+        setState(() => _messages = <ChatMessage>[]);
+      }
+      await _loadPairScriptState();
+      if (!AppSession.instance.readOnly) unawaited(_loadMessages());
+    } finally {
+      _pairScriptPageOpen = false;
+    }
+  }
+
+  Future<bool?> _trySendPairScriptMessage({required String text}) async {
+    if (!_currentSession ||
+        !_isPairScriptRoom ||
+        !_pairScriptState.enabled ||
+        _pairScriptState.isFinished) {
+      return null;
+    }
+    if (!_draftReady) return false;
+    if (_pairScriptReplyInFlight) return false;
+    if (_pairScriptCooldown.isCooling) {
+      _showInlineNotice('冷卻中，請稍後再送出。');
+      return false;
+    }
+    final step = _pairScriptState.nextStep;
+    if (step == null) return null;
+    final content = text.trim();
+    if (content.isEmpty) return false;
+    if (_messageController.text.trim() == content) _messageController.clear();
+    await _saveDraft();
+    final recordId =
+        '${DateTime.now().microsecondsSinceEpoch}-${_pairScriptState.progress}';
+    final timestamp = _now().millisecondsSinceEpoch / 1000;
+    final sentAt = DateTime.fromMillisecondsSinceEpoch(
+      (timestamp * 1000).round(),
+    );
+    final userMessage = ChatMessage(
+      id: 'pair-script:$recordId:me',
+      senderId: widget.currentUserId,
+      receiverId: widget.otherUserId,
+      roomId: _conversationId,
+      content: content,
+      timestamp: sentAt,
+      metadata: <String, dynamic>{
+        'pair_script': true,
+        'step_index': _pairScriptState.progress,
+      },
+    );
+    setState(() {
+      _pairScriptBannerDirective = null;
+      _pairScriptReplyInFlight = true;
+      _pairScriptRevealIds.add(userMessage.id);
+      _messages.removeWhere((message) => message.id == userMessage.id);
+      _messages.insert(0, userMessage);
+      _messages.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+      _userScrolledAway = false;
+    });
+    _scrollToBottomIfNear();
+    try {
+      final hasReply = step.hasReply;
+      if (hasReply) {
+        await Future<void>.delayed(_pairScriptReplyDelay);
+        if (!mounted || !_currentSession) return false;
+      }
+      final replyMessage = hasReply
+          ? ChatMessage(
+              id: 'pair-script:$recordId:reply',
+              senderId: widget.otherUserId,
+              receiverId: widget.currentUserId,
+              roomId: _conversationId,
+              content: step.replyText,
+              timestamp: sentAt.add(const Duration(milliseconds: 1)),
+              metadata: <String, dynamic>{
+                'pair_script': true,
+                'step_index': _pairScriptState.progress,
+              },
+            )
+          : null;
+      if (!mounted || !_currentSession) return false;
+      await PairScriptHistory.instance.append(
+        PairScriptHistoryRecord(
+          id: recordId,
+          userText: content,
+          replyText: step.replyText,
+          warningLevel: step.warningLevel,
+          warningText: step.warningText,
+          blockSeconds: step.effectiveBlockSeconds,
+          blockText: step.blockText,
+          stepIndex: _pairScriptState.progress,
+          timestamp: timestamp,
+        ),
+        roomKeyValue: _pairRoomKey,
+      );
+      await PairScriptPreferences.instance.advanceProgress(_pairRoomKey);
+      final nextState = PairScriptPreferences.instance.stateFor(_pairRoomKey);
+      if (!mounted) return false;
+      setState(() {
+        if (replyMessage != null) {
+          _pairScriptRevealIds.add(replyMessage.id);
+          _messages.removeWhere((message) => message.id == replyMessage.id);
+          _messages.insert(0, replyMessage);
+          _messages.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+        }
+        _pairScriptState = nextState;
+      });
+      _scrollToBottomIfNear();
+      if (step.showsWarningBanner || step.showsBlockingModal) {
+        await Future<void>.delayed(_pairScriptWarningDelay);
+        if (!mounted || !_currentSession) return false;
+      }
+      await _presentPairScriptEvent(step);
+      return true;
+    } catch (error) {
+      debugPrint('Pair script send failed: $error');
+      if (mounted) {
+        setState(() {
+          _messages.removeWhere((message) => message.id == userMessage.id);
+        });
+        _showInlineNotice('腳本訊息失敗，請再試一次。', isError: true);
+      }
+      return false;
+    } finally {
+      if (mounted && _pairScriptReplyInFlight) {
+        setState(() => _pairScriptReplyInFlight = false);
+      }
+    }
+  }
+
+  Future<void> _presentPairScriptEvent(PairScriptStep step) async {
+    if (!mounted) return;
+    if (step.showsWarningBanner) {
+      final directive = InterventionDirective(
+        action: 'show_reflection_banner',
+        body: step.effectiveWarningText,
+        primaryRiskType: 'any',
+        mascot: 'warning_sign',
+        targetUserId: widget.currentUserId,
+      );
+      setState(() => _pairScriptBannerDirective = directive);
+      if (step.effectiveBlockSeconds > 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+    }
+    if (!mounted) return;
+    if (step.warningLevel == PairScriptWarningLevel.restricted) {
+      await _showPairScriptBlockingModal(
+        action: 'show_modal_warning',
+        title: kPairScriptRestrictedTitle,
+        body: step.effectiveWarningText,
+        mascot: 'danger',
+        seconds: kPairScriptDefaultBlockSeconds,
+      );
+      return;
+    }
+    if (step.effectiveBlockSeconds > 0) {
+      await _showPairScriptBlockingModal(
+        action: 'block_message',
+        title: kPairScriptBlockedTitle,
+        body: step.effectiveBlockText,
+        mascot: null,
+        seconds: step.effectiveBlockSeconds,
+      );
+    }
+  }
+
+  Future<void> _showPairScriptBlockingModal({
+    required String action,
+    required String title,
+    required String body,
+    required String? mascot,
+    required int seconds,
+  }) async {
+    if (!mounted) return;
+    if (_showImagePicker) setState(() => _showImagePicker = false);
+    final blockedUntil = _now().add(Duration(seconds: seconds));
+    _pairScriptBlockedUntil = blockedUntil;
+    _pairScriptCooldown.start(seconds);
+    await PairScriptPreferences.instance.setBlockedUntil(
+      _pairRoomKey,
+      blockedUntil,
+    );
+    if (!mounted) return;
+    final directive = InterventionDirective(
+      action: action,
+      title: title,
+      body: body,
+      primaryRiskType: 'any',
+      mascot: mascot,
+      cooldownSeconds: seconds,
+      requireAcknowledgment: true,
+      allowReportText: true,
+      targetUserId: widget.currentUserId,
+    );
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => SenderInterventionModal(
+        directive: directive,
+        onSubmitAppeal: (_) async {},
+      ),
+    );
+  }
+
   Future<void> _handleReceiverAction(InterventionActionOption option) async {
     switch (option.action) {
       case 'dismiss':
@@ -788,14 +1155,15 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         );
       }
       if (!roomActionsEnabled) setState(markRoomSynced);
-      final reconciled = reconcileChatMessages(_messages, messages);
+      final serverReconciled = reconcileChatMessages(_messages, messages);
       final firstLiveHistory = !_receiverInterventions.historySeeded;
       if (firstLiveHistory) {
         _receiverInterventions.ingest(
-          reconciled,
+          serverReconciled,
           otherUserId: widget.otherUserId,
         );
       }
+      final reconciled = _mergePairScriptMessagesInto(serverReconciled);
       final changed =
           _isLoading ||
           _historyError != null ||
@@ -814,13 +1182,13 @@ class _ChatRoomPageState extends State<ChatRoomPage>
             final previous = previousById[message.id];
             return previous == null || !_sameMessages([previous], [message]);
           });
-      unawaited(_prefetchRemoteImages(reconciled));
+      unawaited(_prefetchRemoteImages(serverReconciled));
       setState(() {
         _messages = reconciled;
         _isLoading = false;
         _historyError = null;
       });
-      await _syncReceiverFeedbackState(reconciled);
+      await _syncReceiverFeedbackState(serverReconciled);
       if (!mounted) return;
       final candidate = firstLiveHistory ? null : _nextReceiverCandidate();
       if (candidate != null) {
@@ -891,7 +1259,11 @@ class _ChatRoomPageState extends State<ChatRoomPage>
             .where((m) => !previousIds.contains(m.id))
             .map((m) => m.triggeredByMsgId),
       );
-      setState(() => _messages = reconcileChatMessages(_messages, messages));
+      setState(() {
+        _messages = _mergePairScriptMessagesInto(
+          reconcileChatMessages(_messages, messages),
+        );
+      });
       // A reversed list appends older rows at its far end: its pixel offset
       // stays unchanged. No jump by maxScrollExtent (that would skip history).
     } catch (_) {
@@ -1057,14 +1429,17 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   }
 
   Future<bool> _sendManualMessage({ManualChatAttempt? retry}) async {
-    if (!roomActionsEnabled ||
-        _senderCooldown.isCooling ||
-        !_draftReady ||
-        _manualPreparing) {
-      return false;
-    }
+    if (!_draftReady || _manualPreparing) return false;
     final text = retry?.text ?? _messageController.text.trim();
     if (text.isEmpty) return false;
+    if (retry == null) {
+      final scriptResult = await _trySendPairScriptMessage(text: text);
+      if (scriptResult != null) return scriptResult;
+    } else if (_pairScriptActive) {
+      return false;
+    }
+    if (_pairScriptCooldown.isCooling) return false;
+    if (!roomActionsEnabled || _senderCooldown.isCooling) return false;
     final previous = _manualAttempts.values
         .where((a) => a.text == text)
         .lastOrNull;
@@ -1386,11 +1761,12 @@ class _ChatRoomPageState extends State<ChatRoomPage>
 
   Future<bool> _sendMessage({bool voice = false}) async {
     if (!voice) return _sendManualMessage();
-    if (!roomActionsEnabled || (!voice && _senderCooldown.isCooling)) {
-      return false;
-    }
     final text = _messageController.text.trim();
     if (text.isEmpty) return false;
+    final scriptResult = await _trySendPairScriptMessage(text: text);
+    if (scriptResult != null) return scriptResult;
+    if (_pairScriptCooldown.isCooling) return false;
+    if (!roomActionsEnabled || _senderCooldown.isCooling) return false;
     final sender = widget.currentUserId;
     final recipient = widget.otherUserId;
     // Clear before the first await, preserving the original double-tap guard.
@@ -1639,6 +2015,10 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   }
 
   void _toggleImagePicker() {
+    if (_pairScriptActive || _pairScriptCooldown.isCooling) {
+      _showInlineNotice('腳本模式或冷卻期間無法傳送圖片。');
+      return;
+    }
     if (!roomActionsEnabled || _isSendingImage) return;
     if (kIsWeb) {
       // Browser file inputs must be opened during the original click gesture.
@@ -1678,6 +2058,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   }
 
   Future<void> _uploadAndSendImage(XFile picked) async {
+    if (_pairScriptActive || _pairScriptCooldown.isCooling) return;
     if (!roomActionsEnabled || _isSendingImage || _senderCooldown.isCooling) {
       return;
     }
@@ -1928,11 +2309,10 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                               children: [
                                 if (showDateDivider)
                                   _buildDateDivider(msg.timestamp),
-                                _buildChatBubble(
+                                _buildScriptMessage(
                                   msg,
                                   isMe,
                                   isNextSameSender: isNextSameSender,
-                                  key: ValueKey(msg.id),
                                 ),
                               ],
                             );
@@ -1978,6 +2358,31 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         ),
       ),
     );
+  }
+
+  Widget _buildScriptMessage(
+    ChatMessage message,
+    bool isMe, {
+    bool? isNextSameSender,
+  }) {
+    final bubble = _buildChatBubble(
+      message,
+      isMe,
+      isNextSameSender: isNextSameSender,
+      key: ValueKey(message.id),
+    );
+    if (message.metadata['pair_script'] != true) return bubble;
+    return _PairScriptMessageReveal(
+      key: ValueKey('pair-script-reveal-${message.id}'),
+      animate: _pairScriptRevealIds.contains(message.id),
+      onEnd: () => _clearPairScriptReveal(message.id),
+      child: bubble,
+    );
+  }
+
+  void _clearPairScriptReveal(String messageId) {
+    if (!_pairScriptRevealIds.remove(messageId)) return;
+    if (mounted) setState(() {});
   }
 
   Future<void> _openMediatorPrivateChat() async {
@@ -2118,34 +2523,47 @@ class _ChatRoomPageState extends State<ChatRoomPage>
             ),
           ),
         ),
-        OtterActionMenu(
-          tooltip: '聊天安全選項',
-          icon: Icons.more_vert_rounded,
-          iconColor: DreamyColors.textSubColor(context),
-          iconSize: 22,
-          actions: [
-            OtterActionMenuAction(
-              value: 'notifications',
-              label: _notificationsEnabled ? '關閉通知' : '開啟通知',
-              icon: _notificationsEnabled
-                  ? Icons.notifications_off_outlined
-                  : Icons.notifications_active_outlined,
-              onTap: () => unawaited(_toggleNotifications()),
-            ),
-            OtterActionMenuAction(
-              value: 'block',
-              label: '封鎖',
-              icon: Icons.block_rounded,
-              destructive: true,
-              onTap: () => unawaited(_blockOtherUser()),
-            ),
-            OtterActionMenuAction(
-              value: 'report',
-              label: '檢舉',
-              icon: Icons.flag_outlined,
-              onTap: () => unawaited(_reportOtherUser()),
-            ),
-          ],
+        if (_isPairScriptRoom)
+          GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onLongPressDown: (_) => _startPairScriptHold(),
+            onLongPressEnd: (_) => _cancelPairScriptHold(),
+            onLongPressCancel: _cancelPairScriptHold,
+            child: _buildRoomActionsMenu(tooltip: null),
+          )
+        else
+          _buildRoomActionsMenu(tooltip: '聊天安全選項'),
+      ],
+    );
+  }
+
+  Widget _buildRoomActionsMenu({String? tooltip}) {
+    return OtterActionMenu(
+      tooltip: tooltip,
+      icon: Icons.more_vert_rounded,
+      iconColor: DreamyColors.textSubColor(context),
+      iconSize: 22,
+      actions: [
+        OtterActionMenuAction(
+          value: 'notifications',
+          label: _notificationsEnabled ? '關閉通知' : '開啟通知',
+          icon: _notificationsEnabled
+              ? Icons.notifications_off_outlined
+              : Icons.notifications_active_outlined,
+          onTap: () => unawaited(_toggleNotifications()),
+        ),
+        OtterActionMenuAction(
+          value: 'block',
+          label: '封鎖',
+          icon: Icons.block_rounded,
+          destructive: true,
+          onTap: () => unawaited(_blockOtherUser()),
+        ),
+        OtterActionMenuAction(
+          value: 'report',
+          label: '檢舉',
+          icon: Icons.flag_outlined,
+          onTap: () => unawaited(_reportOtherUser()),
         ),
       ],
     );
@@ -2611,7 +3029,14 @@ class _ChatRoomPageState extends State<ChatRoomPage>
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (_senderBannerDirective != null)
+                if (_pairScriptBannerDirective != null)
+                  SenderReflectionBanner(
+                    directive: _pairScriptBannerDirective!,
+                    onDismiss: () {
+                      setState(() => _pairScriptBannerDirective = null);
+                    },
+                  )
+                else if (_senderBannerDirective != null)
                   SenderReflectionBanner(
                     directive: _senderBannerDirective!,
                     onDismiss: () {
@@ -2619,10 +3044,16 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                     },
                   ),
                 ListenableBuilder(
-                  listenable: _senderCooldown,
+                  listenable: Listenable.merge(<Listenable>[
+                    _senderCooldown,
+                    _pairScriptCooldown,
+                  ]),
                   builder: (context, _) {
-                    final cooling = _senderCooldown.isCooling;
-                    final controlsLocked = cooling || !_cooldownCacheReady;
+                    final cooling =
+                        _pairScriptCooldown.isCooling ||
+                        (!_pairScriptActive && _senderCooldown.isCooling);
+                    final controlsLocked =
+                        cooling || (!_pairScriptActive && !_cooldownCacheReady);
                     return Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -2638,7 +3069,9 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                                 ),
                                 const SizedBox(width: 6),
                                 Text(
-                                  _senderCooldown.label,
+                                  _pairScriptCooldown.isCooling
+                                      ? _pairScriptCooldown.label
+                                      : _senderCooldown.label,
                                   style: TextStyle(
                                     fontSize: AppFontSize.small,
                                     color: DreamyColors.textSubColor(context),
@@ -2648,8 +3081,9 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                                   ),
                                 ),
                                 if (RiskTestControls.canSkipFor(
-                                  widget.currentUserId,
-                                )) ...[
+                                      widget.currentUserId,
+                                    ) &&
+                                    !_pairScriptCooldown.isCooling) ...[
                                   const Spacer(),
                                   TextButton(
                                     key: const ValueKey<String>(
@@ -2668,7 +3102,10 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                             Tooltip(
                               message: '傳送圖片',
                               child: GlowButton(
-                                onPressed: _isSendingImage || controlsLocked
+                                onPressed:
+                                    _isSendingImage ||
+                                        _pairScriptActive ||
+                                        controlsLocked
                                     ? null
                                     : _toggleImagePicker,
                                 outlined: true,
@@ -2700,7 +3137,9 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                                   controller: _messageController,
                                   focusNode: _messageFocusNode,
                                   enabled:
-                                      roomActionsEnabled && !controlsLocked,
+                                      _pairScriptComposeEnabled &&
+                                      !controlsLocked,
+                                  allowReadOnlyCompose: _pairScriptActive,
                                   onTap: () {
                                     if (_showImagePicker) {
                                       setState(() {
@@ -2731,7 +3170,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                               anchorIds: const <String>['voice.chat.send'],
                               child: GlowButton(
                                 onPressed:
-                                    !roomActionsEnabled ||
+                                    !_pairScriptComposeEnabled ||
                                         controlsLocked ||
                                         _manualPreparing ||
                                         !_draftReady
@@ -2786,6 +3225,9 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     _messageController.dispose();
     _messageFocusNode.dispose();
     _senderCooldown.dispose();
+    _pairScriptHoldTimer?.cancel();
+    _pairScriptCooldown.removeListener(_handlePairScriptCooldownChanged);
+    _pairScriptCooldown.dispose();
     _scrollController.removeListener(_onScrollChanged);
     _scrollController.dispose();
     super.dispose();
@@ -2793,5 +3235,36 @@ class _ChatRoomPageState extends State<ChatRoomPage>
 
   Route<T> _dreamRoute<T>(Widget page) {
     return AppPageRoute<T>(builder: (_) => page);
+  }
+}
+
+class _PairScriptMessageReveal extends StatelessWidget {
+  const _PairScriptMessageReveal({
+    super.key,
+    required this.animate,
+    required this.onEnd,
+    required this.child,
+  });
+
+  final bool animate;
+  final VoidCallback onEnd;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: animate ? 0 : 1, end: 1),
+      duration: animate ? const Duration(milliseconds: 320) : Duration.zero,
+      curve: Curves.easeOutCubic,
+      onEnd: animate ? onEnd : null,
+      builder: (context, value, child) => Opacity(
+        opacity: value,
+        child: Transform.translate(
+          offset: Offset(0, (1 - value) * 10),
+          child: child,
+        ),
+      ),
+      child: child,
+    );
   }
 }

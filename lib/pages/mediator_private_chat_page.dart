@@ -7,12 +7,15 @@ import '../services/app_voice/app_voice_interaction.dart';
 import '../services/app_voice/app_voice_models.dart';
 import '../services/app_voice/app_voice_scope.dart';
 import '../services/app_voice/app_voice_visible_choice_registry.dart';
+import '../services/app_voice/ayue_whisper_script_history.dart';
+import '../services/app_voice/ayue_whisper_script_preferences.dart';
 import '../services/cache/room_cache_mixin.dart';
 import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/chat_media.dart';
 import '../services/agent_activity_feed.dart';
@@ -26,6 +29,7 @@ import '../widgets/chat_choice_controls.dart';
 import '../widgets/custom_widgets.dart';
 import 'ayue_calendar_page.dart';
 import 'ayue_memory_page.dart';
+import 'whisper_script_page.dart';
 
 const String kMediatorDateCoordinationQuickAction = '幫我問對方要不要一起安排約會';
 const Duration kPrivateToolProgressMinimumVisibility = Duration(
@@ -123,6 +127,16 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     '你看完我們最近聊天，有什麼觀察？',
   ];
 
+  static const Duration _whisperScriptHoldDuration = Duration(seconds: 3);
+  static const Duration _whisperScriptThinkingDelay = Duration(
+    milliseconds: 650,
+  );
+
+  Timer? _whisperTitleHoldTimer;
+  bool _whisperScriptPageOpen = false;
+  AyueWhisperScriptRoomState _whisperScriptState =
+      const AyueWhisperScriptRoomState();
+
   late final StreamingTextPacer _streamingTextPacer;
   int? _streamingPendingIndex;
   bool _showProgress = false;
@@ -187,6 +201,8 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     _voiceUpdateSubscription = AppVoiceConversationUpdates.instance.stream
         .listen(_handleVoiceConversationUpdate);
     unawaited(_activatePrivateChat());
+    unawaited(_refreshWhisperScriptMode());
+    unawaited(_loadWhisperScriptHistory());
     unawaited(_loadNotificationPreference());
     unawaited(
       _openCachedConversation().then((_) => _sendInitialVoiceMessage()),
@@ -206,6 +222,58 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
 
   String get _conversationId =>
       'mediator_private::${widget.currentUserId}::${widget.otherUserId}';
+
+  String get _whisperRoomKey => AyueWhisperScriptPreferences.roomKey(
+    userId: widget.currentUserId,
+    otherUserId: widget.otherUserId,
+  );
+
+  bool get _canCompose => roomActionsEnabled || _whisperScriptState.hasScript;
+
+  Future<void> _refreshWhisperScriptMode() async {
+    final preferences = AyueWhisperScriptPreferences.instance;
+    await preferences.load();
+    if (!mounted) return;
+    setState(() {
+      _whisperScriptState = preferences.stateFor(_whisperRoomKey);
+    });
+  }
+
+  void _startWhisperTitleHold() {
+    _whisperTitleHoldTimer?.cancel();
+    _whisperTitleHoldTimer = Timer(_whisperScriptHoldDuration, () {
+      _whisperTitleHoldTimer = null;
+      if (!mounted) return;
+      HapticFeedback.mediumImpact();
+      unawaited(_openWhisperScriptPage());
+    });
+  }
+
+  void _cancelWhisperTitleHold() {
+    _whisperTitleHoldTimer?.cancel();
+    _whisperTitleHoldTimer = null;
+  }
+
+  Future<void> _openWhisperScriptPage() async {
+    if (_whisperScriptPageOpen) return;
+    _whisperScriptPageOpen = true;
+    try {
+      await Navigator.of(context).push<void>(
+        AppPageRoute<void>(
+          builder: (_) => WhisperScriptPage(
+            currentUserId: widget.currentUserId,
+            otherUserId: widget.otherUserId,
+            otherUserName: widget.otherUserName,
+          ),
+        ),
+      );
+      if (!mounted) return;
+      await _refreshWhisperScriptMode();
+      await _loadMessages(silent: true);
+    } finally {
+      _whisperScriptPageOpen = false;
+    }
+  }
 
   Future<void> _activatePrivateChat() {
     return PushNotificationService.instance.activateChat(
@@ -305,10 +373,6 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     );
     if (mounted && restored) _scrollToEnd();
     if (!mounted) return;
-    if (AppSession.instance.readOnly) {
-      setState(() => _isLoading = false);
-      return;
-    }
     await _loadMessages(silent: restored);
   }
 
@@ -324,7 +388,29 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
   }
 
   Future<void> _loadMessages({bool silent = false}) async {
-    if (AppSession.instance.readOnly || _isSending) return;
+    if (_isSending) return;
+    final localEntries = _loadWhisperScriptEntries();
+    if (AppSession.instance.readOnly) {
+      final currentConfirmed = _messages
+          .where((message) => !message.isPending)
+          .toList();
+      final pendingLocals = _messages
+          .where((message) => message.isPending)
+          .toList();
+      setState(() {
+        _messages
+          ..clear()
+          ..addAll(
+            _mergeConfirmedEntries(
+              serverEntries: currentConfirmed,
+              localEntries: localEntries,
+            ),
+          )
+          ..addAll(pendingLocals);
+        _isLoading = false;
+      });
+      return;
+    }
     try {
       final messages = await _matchmakingService.getMediatorPrivateMessages(
         userId: widget.currentUserId,
@@ -346,19 +432,22 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       }
 
       setState(markRoomSynced);
-      final newEntries = _retainHistoryPresentationIdentities(
-        messages
-            .map(
-              (message) => _PrivateChatEntry(
-                id: message.id,
-                timestamp: message.timestamp,
-                text: message.content,
-                isMe: message.senderId == widget.currentUserId,
-                media: message.media,
-                metadata: Map<String, dynamic>.from(message.metadata),
-              ),
-            )
-            .toList(),
+      final newEntries = _mergeConfirmedEntries(
+        serverEntries: _retainHistoryPresentationIdentities(
+          messages
+              .map(
+                (message) => _PrivateChatEntry(
+                  id: message.id,
+                  timestamp: message.timestamp,
+                  text: message.content,
+                  isMe: message.senderId == widget.currentUserId,
+                  media: message.media,
+                  metadata: Map<String, dynamic>.from(message.metadata),
+                ),
+              )
+              .toList(),
+        ),
+        localEntries: localEntries,
       );
       final wasNearBottom = _isNearBottom;
       final restoreScroll = preserveChatScroll(
@@ -401,9 +490,101 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
       }
     } catch (e) {
       if (!mounted) return;
-      setState(() => _isLoading = false);
+      final currentConfirmed = _messages
+          .where((message) => !message.isPending)
+          .toList();
+      final pendingLocals = _messages
+          .where((message) => message.isPending)
+          .toList();
+      setState(() {
+        _messages
+          ..clear()
+          ..addAll(
+            _mergeConfirmedEntries(
+              serverEntries: currentConfirmed,
+              localEntries: localEntries,
+            ),
+          )
+          ..addAll(pendingLocals);
+        _isLoading = false;
+      });
       if (!silent) _showError(e.toString());
     }
+  }
+
+  Future<void> _loadWhisperScriptHistory() async {
+    await AyueWhisperScriptHistory.instance.load();
+    if (!mounted || _isSending) return;
+    final localEntries = _loadWhisperScriptEntries();
+    if (localEntries.isEmpty) return;
+    final currentConfirmed = _messages
+        .where((message) => !message.isPending)
+        .toList();
+    final pendingLocals = _messages
+        .where((message) => message.isPending)
+        .toList();
+    setState(() {
+      _messages
+        ..clear()
+        ..addAll(
+          _mergeConfirmedEntries(
+            serverEntries: currentConfirmed,
+            localEntries: localEntries,
+          ),
+        )
+        ..addAll(pendingLocals);
+    });
+  }
+
+  List<_PrivateChatEntry> _loadWhisperScriptEntries() {
+    final history = AyueWhisperScriptHistory.instance;
+    final entries = <_PrivateChatEntry>[];
+    for (final record in history.recordsFor(_whisperRoomKey)) {
+      if (record.userText.trim().isNotEmpty) {
+        entries.add(
+          _PrivateChatEntry(
+            id: 'whisper-script:${record.id}:me',
+            timestamp: record.timestamp,
+            text: record.userText,
+            isMe: true,
+            metadata: const <String, dynamic>{'whisper_script': true},
+          ),
+        );
+      }
+      if (record.ayueText.trim().isNotEmpty) {
+        entries.add(
+          _PrivateChatEntry(
+            id: 'whisper-script:${record.id}:ayue',
+            timestamp: record.timestamp + 0.001,
+            text: record.ayueText,
+            isMe: false,
+            metadata: const <String, dynamic>{'whisper_script': true},
+          ),
+        );
+      }
+    }
+    return entries;
+  }
+
+  List<_PrivateChatEntry> _mergeConfirmedEntries({
+    required List<_PrivateChatEntry> serverEntries,
+    required List<_PrivateChatEntry> localEntries,
+  }) {
+    final merged = <_PrivateChatEntry>[];
+    final seenIds = <String>{};
+    for (final entry in <_PrivateChatEntry>[
+      ...serverEntries,
+      ...localEntries,
+    ]) {
+      if (entry.id.isNotEmpty && !seenIds.add(entry.id)) continue;
+      merged.add(entry);
+    }
+    merged.sort((a, b) {
+      final byTimestamp = a.timestamp.compareTo(b.timestamp);
+      if (byTimestamp != 0) return byTimestamp;
+      return a.id.compareTo(b.id);
+    });
+    return merged;
   }
 
   Future<void> _sendInitialVoiceMessage() async {
@@ -590,6 +771,125 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
         .toList();
   }
 
+  Future<void> _sendWhisperScriptMessage({
+    required String text,
+    required String line,
+    required int lineIndex,
+    ValueChanged<String>? onReply,
+    ValueChanged<String>? onError,
+    ValueChanged<AyueV3FinalResponse>? onResponse,
+  }) async {
+    final recordId = '${DateTime.now().microsecondsSinceEpoch}-$lineIndex';
+    final timestamp = DateTime.now().millisecondsSinceEpoch / 1000;
+    final userEntryId = 'whisper-script:$recordId:me';
+    final pendingIndex = _messages.length + 1;
+    setState(() {
+      _messages.add(
+        _PrivateChatEntry(
+          id: userEntryId,
+          timestamp: timestamp,
+          text: text,
+          isMe: true,
+          metadata: const <String, dynamic>{'whisper_script': true},
+        ),
+      );
+      _messages.add(
+        _PrivateChatEntry(
+          text: '阿月看一下...',
+          isMe: false,
+          isPending: true,
+          presentationIdentity: Object(),
+        ),
+      );
+      _isSending = true;
+      _processingChoiceId = null;
+      _showProgress = false;
+      _activityStarted = false;
+      _activityFeed = AgentActivityFeed.start();
+      _streamingVisibleText = '';
+    });
+    _progressTimer?.cancel();
+    _progressTimer = null;
+    _toolProgressStopwatch = null;
+    _scrollToEnd(animated: true);
+    _streamingPendingIndex = pendingIndex;
+    _streamingTextPacer.reset();
+
+    try {
+      await Future<void>.delayed(_whisperScriptThinkingDelay);
+      if (!mounted) return;
+      _streamingTextPacer.add(line);
+      await _streamingTextPacer.drain();
+      if (!mounted) return;
+      final response = AyueV3FinalResponse.scripted(line);
+      await AyueWhisperScriptHistory.instance.append(
+        AyueWhisperScriptHistoryRecord(
+          id: recordId,
+          userText: text,
+          ayueText: line,
+          lineIndex: lineIndex,
+          timestamp: timestamp,
+        ),
+        roomKeyValue: _whisperRoomKey,
+      );
+      await AyueWhisperScriptPreferences.instance.advanceProgress(
+        _whisperRoomKey,
+      );
+      final nextState = AyueWhisperScriptPreferences.instance.stateFor(
+        _whisperRoomKey,
+      );
+      if (!mounted) return;
+      setState(() {
+        if (pendingIndex < _messages.length &&
+            _messages[pendingIndex].isPending) {
+          _messages[pendingIndex] = _PrivateChatEntry(
+            id: 'whisper-script:$recordId:ayue',
+            timestamp: timestamp + 0.001,
+            text: line,
+            isMe: false,
+            metadata: const <String, dynamic>{'whisper_script': true},
+          );
+        }
+        _whisperScriptState = nextState;
+        _streamingPendingIndex = null;
+        _streamingVisibleText = '';
+      });
+      _streamingTextPacer.reset();
+      AppVoiceScopeRegistry.instance.changed(this);
+      onResponse?.call(response);
+      onReply?.call(line);
+    } catch (error) {
+      await _streamingTextPacer.drain();
+      _streamingTextPacer.reset();
+      _streamingPendingIndex = null;
+      _streamingVisibleText = '';
+      if (mounted) {
+        setState(() {
+          if (pendingIndex < _messages.length &&
+              _messages[pendingIndex].isPending) {
+            _messages.removeAt(pendingIndex);
+          }
+          final userIndex = _messages.indexWhere(
+            (message) => message.id == userEntryId,
+          );
+          if (userIndex >= 0) _messages.removeAt(userIndex);
+        });
+        _showError('腳本回覆失敗：$error');
+      }
+      onError?.call(error.toString());
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isSending = false;
+          _processingChoiceId = null;
+          _showProgress = false;
+          _activityStarted = false;
+          _toolProgressStopwatch = null;
+        });
+      }
+    }
+  }
+
   Future<void> _sendMessage({
     String? overrideText,
     String? choiceId,
@@ -598,11 +898,6 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     ValueChanged<String>? onError,
     ValueChanged<AyueV3FinalResponse>? onResponse,
   }) async {
-    if (!roomActionsEnabled) {
-      _completeVoiceChoice(null, '目前這個悄悄話房間無法送出訊息。');
-      onError?.call('目前這個悄悄話房間無法送出訊息。');
-      return;
-    }
     final text = (overrideText ?? _messageController.text).trim();
     var effectiveChoiceId = choiceId;
     var effectiveChoiceAction = choiceAction;
@@ -621,6 +916,28 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     if ((!isChoiceAction && text.isEmpty) || _isSending) {
       _completeVoiceChoice(null, '阿月正忙碌或悄悄話問題是空的。');
       onError?.call('阿月正忙碌或悄悄話問題是空的。');
+      return;
+    }
+    if (!isChoiceAction && _whisperScriptState.hasScript) {
+      if (_whisperScriptState.isFinished) {
+        const message = '劇本已演完，請到「悄悄話腳本」頁重設進度。';
+        _showError(message);
+        onError?.call(message);
+        return;
+      }
+      _messageController.clear();
+      return _sendWhisperScriptMessage(
+        text: text,
+        line: _whisperScriptState.nextLine!,
+        lineIndex: _whisperScriptState.progress,
+        onReply: onReply,
+        onError: onError,
+        onResponse: onResponse,
+      );
+    }
+    if (!roomActionsEnabled) {
+      _completeVoiceChoice(null, '目前這個悄悄話房間無法送出訊息。');
+      onError?.call('目前這個悄悄話房間無法送出訊息。');
       return;
     }
     if (!isChoiceAction) _messageController.clear();
@@ -980,11 +1297,17 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Text(
-                        '阿月悄悄話',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleMedium,
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onLongPressStart: (_) => _startWhisperTitleHold(),
+                        onLongPressEnd: (_) => _cancelWhisperTitleHold(),
+                        onLongPressCancel: _cancelWhisperTitleHold,
+                        child: Text(
+                          '阿月悄悄話',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
                       ),
                       Text(
                         '關於 ${widget.otherUserName}，只有你看得到',
@@ -1387,8 +1710,9 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
                     child: ChatComposerInput(
                       controller: _messageController,
                       enabled:
-                          roomActionsEnabled &&
+                          _canCompose &&
                           (!_isSending || _processingChoiceId != null),
+                      allowReadOnlyCompose: _whisperScriptState.hasScript,
                       onSubmitted: (_) => _sendMessage(),
                       hint: '問阿月關於這個人...',
                       fontSize: AppFontSize.medium,
@@ -1405,7 +1729,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
                 ),
                 const SizedBox(width: 8),
                 GlowButton(
-                  onPressed: !roomActionsEnabled || _isSending
+                  onPressed: !_canCompose || _isSending
                       ? null
                       : () => _sendMessage(),
                   height: isDrift ? 38 : 48,
@@ -1443,6 +1767,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
     );
     _pollingTimer?.cancel();
     _progressTimer?.cancel();
+    _whisperTitleHoldTimer?.cancel();
     unawaited(_voiceUpdateSubscription?.cancel());
     _streamingTextPacer.dispose();
     _matchmakingService.dispose();
@@ -1468,28 +1793,10 @@ class _PrivateThinkingBubble extends StatefulWidget {
 }
 
 class _PrivateThinkingBubbleState extends State<_PrivateThinkingBubble> {
-  late final Timer _clock;
-  int _elapsedSeconds = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _clock = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (mounted) setState(() => _elapsedSeconds = timer.tick);
-    });
-  }
-
-  @override
-  void dispose() {
-    _clock.cancel();
-    super.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
     final isDrift = DreamyColors.isEtherealDrift(context);
     final ink = DreamyColors.aiBubbleText(context);
-    final muted = ink.withValues(alpha: 0.62);
     final currentEntry = widget.feed.entries.last;
     return Padding(
       key: const ValueKey<String>('private_ayue_activity_log'),
@@ -1547,16 +1854,6 @@ class _PrivateThinkingBubbleState extends State<_PrivateThinkingBubble> {
                           color: ink,
                           fontSize: AppFontSize.small,
                           fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      ExcludeSemantics(
-                        child: Text(
-                          '· $_elapsedSeconds 秒',
-                          style: TextStyle(
-                            color: muted,
-                            fontSize: AppFontSize.small,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
                         ),
                       ),
                       if (!MediaQuery.disableAnimationsOf(context))

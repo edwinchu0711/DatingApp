@@ -97,6 +97,9 @@ class StatusClient implements AppVoiceClient, AppVoiceStatusCapability {
     required AppVoicePageContext context,
     required String inputMode,
     required String outputMode,
+    List<String>? scriptLines,
+    bool resumeVoice = false,
+    List<Map<String, String>>? recentTurns,
   }) async {
     connections++;
   }

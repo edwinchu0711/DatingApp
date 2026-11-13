@@ -48,6 +48,9 @@ class _NoopClient implements AppVoiceClient {
     required AppVoicePageContext context,
     required String inputMode,
     required String outputMode,
+    List<String>? scriptLines,
+    bool resumeVoice = false,
+    List<Map<String, String>>? recentTurns,
   }) async {}
 
   @override
@@ -58,6 +61,9 @@ class _NoopClient implements AppVoiceClient {
 
   @override
   void sendInterrupt() {}
+
+  @override
+  void sendScriptLine(String text) {}
 
   @override
   void sendConfirmationResponse({

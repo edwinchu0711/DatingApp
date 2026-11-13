@@ -129,6 +129,32 @@ class AyueV3FinalResponse {
     this.choiceResolution,
   });
 
+  factory AyueV3FinalResponse.scripted(String reply) {
+    return AyueV3FinalResponse(
+      reply: reply,
+      messages: <String>[reply],
+      presentationBlocks: const <Map<String, dynamic>>[],
+      placeCards: const <Map<String, dynamic>>[],
+      sources: const <Map<String, dynamic>>[],
+      mediatorCard: null,
+      assessmentState: '',
+      assessmentKind: '',
+      assessmentRevision: null,
+      contextConfirmationNeeded: false,
+      profileUpdatePending: false,
+      profileProcessRunKey: null,
+      calendarStateChanged: false,
+      matchStateChanged: false,
+      matchReadinessState: '',
+      matchReadinessScore: null,
+      agentVersion: 'whisper-script',
+      interactionBlocksV1: const <Map<String, dynamic>>[],
+      relationshipMemoryEntry: null,
+      choicePrompt: null,
+      choiceResolution: null,
+    );
+  }
+
   factory AyueV3FinalResponse.fromJson(Map<String, dynamic> json) {
     final parsedMessages = _stringList(json['messages']);
     final reply = json['reply']?.toString() ?? '';

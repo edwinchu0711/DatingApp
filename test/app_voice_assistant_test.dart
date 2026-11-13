@@ -47,6 +47,7 @@ class _FakeClient implements AppVoiceClient {
   int closeCount = 0;
   String? lastInputMode;
   String? lastOutputMode;
+  final List<String> scriptLines = <String>[];
   bool liveAudio = false;
   bool fullDuplex = false;
   bool structuredConfirmation = false;
@@ -90,6 +91,9 @@ class _FakeClient implements AppVoiceClient {
     required AppVoicePageContext context,
     required String inputMode,
     required String outputMode,
+    List<String>? scriptLines,
+    bool resumeVoice = false,
+    List<Map<String, String>>? recentTurns,
   }) async {
     connectCount++;
     lastContext = context;
@@ -141,6 +145,11 @@ class _FakeClient implements AppVoiceClient {
   void sendInterrupt() => interruptCount++;
 
   @override
+  void sendScriptLine(String text) {
+    scriptLines.add(text);
+  }
+
+  @override
   void sendConfirmationResponse({
     required String confirmationId,
     required String spokenPhrase,
@@ -177,6 +186,9 @@ class _BlockingConnectClient extends _FakeClient {
     required AppVoicePageContext context,
     required String inputMode,
     required String outputMode,
+    List<String>? scriptLines,
+    bool resumeVoice = false,
+    List<Map<String, String>>? recentTurns,
   }) async {
     connectCount++;
     lastContext = context;
