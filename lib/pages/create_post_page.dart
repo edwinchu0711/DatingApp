@@ -310,6 +310,9 @@ class _CreatePostPageState extends State<CreatePostPage>
       if (value.contains('photo_permission_denied')) {
         return const AppVoiceActionResult.failure('需要先在系統視窗允許相簿照片權限。');
       }
+      if (value.contains('recent_photos_not_supported')) {
+        return const AppVoiceActionResult.failure('為遵守相簿隱私政策，請直接點擊「選擇照片」挑選。');
+      }
       if (value.contains('photo_position_unavailable')) {
         return const AppVoiceActionResult.failure('相簿中沒有這個序號的照片。');
       }

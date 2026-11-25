@@ -1,0 +1,166 @@
+name: DatingApp-iOS-IPA-Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: '更新日誌（選填）'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: datingapp-ios-release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: '3.44.6'
+
+jobs:
+  build-ios:
+    name: Build iOS IPA
+    runs-on: macos-latest
+    outputs:
+      full_version: ${{ steps.get_version.outputs.full_version }}
+      tag: ${{ steps.get_version.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Install Dart dependencies
+        run: flutter pub get
+
+      - name: Read version from pubspec.yaml
+        id: get_version
+        shell: bash
+        run: |
+          set -euo pipefail
+          full_version="$(awk '$1 == "version:" { gsub(/\r$/, "", $2); print $2; exit }' pubspec.yaml)"
+          if [[ ! "$full_version" =~ ^[0-9]+[.][0-9]+[.][0-9]+([+][0-9]+)?$ ]]; then
+            echo "::error::Invalid version in pubspec.yaml: $full_version"
+            exit 1
+          fi
+          tag="v$full_version"
+          {
+            echo "full_version=$full_version"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+          echo "Building iOS IPA for DatingApp $full_version (Release tag: $tag)"
+
+      - name: Install CocoaPods dependencies when a Podfile exists
+        if: ${{ hashFiles('ios/Podfile') != '' }}
+        working-directory: ios
+        run: pod install --repo-update
+
+      - name: Build iOS without codesign
+        run: flutter build ios --release --no-codesign
+
+      - name: Package IPA
+        shell: bash
+        env:
+          FULL_VERSION: ${{ steps.get_version.outputs.full_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/ios/Payload
+          cp -R build/ios/iphoneos/Runner.app dist/ios/Payload/Runner.app
+          (
+            cd dist/ios
+            zip -qq -r -9 "DatingApp-v${FULL_VERSION}.ipa" Payload
+          )
+          rm -rf dist/ios/Payload
+          test -s "dist/ios/DatingApp-v${FULL_VERSION}.ipa"
+          ls -lh "dist/ios/DatingApp-v${FULL_VERSION}.ipa"
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: dist/ios/DatingApp-v*.ipa
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Publish iOS IPA to GitHub Release
+    needs: build-ios
+    if: success()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      FULL_VERSION: ${{ needs.build-ios.outputs.full_version }}
+      TAG: ${{ needs.build-ios.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_NOTES_INPUT: ${{ inputs.release_notes }}
+    steps:
+      - name: Download IPA Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-ipa
+          path: dist/ios
+
+      - name: Verify IPA Artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          ipa_path="dist/ios/DatingApp-v${FULL_VERSION}.ipa"
+          test -s "$ipa_path" || {
+            echo "::error::Missing IPA artifact: $ipa_path"
+            exit 1
+          }
+          ls -lh "$ipa_path"
+
+      - name: Prepare Release Notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_notes_file="$RUNNER_TEMP/datingapp-ios-release-notes.md"
+          build_time="$(TZ='Asia/Taipei' date '+%Y-%m-%d %H:%M:%S') (UTC+8)"
+          commit_sha="${GITHUB_SHA:0:7}"
+
+          {
+            printf '#### 版本資訊\n'
+            printf -- '- 建立時間: %s\n' "$build_time"
+            printf -- '- 專案版本: %s (%s)\n\n' "$TAG" "$commit_sha"
+            printf '#### 安裝檔案說明\n'
+            printf -- '- **`DatingApp-v%s.ipa`**: 適用於 iOS 裝置（此版本未簽名，需自行簽署或透過 sideload 安裝）。\n' "$FULL_VERSION"
+          } > "$release_notes_file"
+
+          if [[ -n "${RELEASE_NOTES_INPUT:-}" ]]; then
+            printf '\n#### 更新說明\n%s\n' "$RELEASE_NOTES_INPUT" >> "$release_notes_file"
+          fi
+
+          echo "RELEASE_NOTES_FILE=$release_notes_file" >> "$GITHUB_ENV"
+
+      - name: Create Release and Upload IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          ipa_path="dist/ios/DatingApp-v${FULL_VERSION}.ipa"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if [[ -n "${RELEASE_NOTES_INPUT:-}" ]]; then
+              gh release edit "$TAG" \
+                --repo "$GITHUB_REPOSITORY" \
+                --title "DatingApp $TAG" \
+                --notes-file "$RELEASE_NOTES_FILE"
+            fi
+          else
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "DatingApp $TAG" \
+              --notes-file "$RELEASE_NOTES_FILE"
+          fi
+
+          gh release upload "$TAG" "$ipa_path" \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
