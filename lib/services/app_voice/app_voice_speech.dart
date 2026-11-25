@@ -364,7 +364,23 @@ class AppVoiceSpeech implements AppVoiceSpeechDriver {
   bool get usingDuplex => _usingDuplex;
   @override
   bool get supportsDuplexInput =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
+
+  IosRecordConfig _iosRecordConfig() {
+    return IosRecordConfig(
+      categoryOptions: AppVoicePreferences.instance.speakerphoneEnabled
+          ? const <IosAudioCategoryOption>[
+              IosAudioCategoryOption.defaultToSpeaker,
+              IosAudioCategoryOption.allowBluetooth,
+              IosAudioCategoryOption.allowBluetoothA2DP,
+            ]
+          : const <IosAudioCategoryOption>[
+              IosAudioCategoryOption.allowBluetooth,
+            ],
+    );
+  }
 
   Future<dynamic> _handleWakeWordMethod(MethodCall call) async {
     if (!_usingWakeWord) return;
@@ -430,7 +446,9 @@ class AppVoiceSpeech implements AppVoiceSpeechDriver {
     required ValueChanged<String> onError,
     VoidCallback? onListeningEnded,
   }) async {
-    if (!kIsWeb && defaultTargetPlatform != TargetPlatform.android) {
+    if (!kIsWeb &&
+        defaultTargetPlatform != TargetPlatform.android &&
+        defaultTargetPlatform != TargetPlatform.iOS) {
       return false;
     }
     await stopAll();
@@ -490,7 +508,7 @@ class AppVoiceSpeech implements AppVoiceSpeechDriver {
     final recorder = _recorder ??= AudioRecorder();
     if (!await recorder.hasPermission()) return false;
     final stream = await recorder.startStream(
-      const RecordConfig(
+      RecordConfig(
         encoder: AudioEncoder.pcm16bits,
         sampleRate: 16000,
         numChannels: 1,
@@ -498,9 +516,10 @@ class AppVoiceSpeech implements AppVoiceSpeechDriver {
         echoCancel: true,
         noiseSuppress: true,
         streamBufferSize: 1280,
-        androidConfig: AndroidRecordConfig(
+        androidConfig: const AndroidRecordConfig(
           audioSource: AndroidAudioSource.voiceCommunication,
         ),
+        iosConfig: _iosRecordConfig(),
       ),
     );
     _usingFallback = true;
@@ -528,7 +547,9 @@ class AppVoiceSpeech implements AppVoiceSpeechDriver {
     required ValueChanged<String> onError,
     VoidCallback? onListeningEnded,
   }) async {
-    if (!kIsWeb && defaultTargetPlatform != TargetPlatform.android) {
+    if (!kIsWeb &&
+        defaultTargetPlatform != TargetPlatform.android &&
+        defaultTargetPlatform != TargetPlatform.iOS) {
       return false;
     }
     await stopListening();
@@ -584,7 +605,7 @@ class AppVoiceSpeech implements AppVoiceSpeechDriver {
     final recorder = _recorder ??= AudioRecorder();
     if (!await recorder.hasPermission()) return false;
     final stream = await recorder.startStream(
-      const RecordConfig(
+      RecordConfig(
         encoder: AudioEncoder.pcm16bits,
         sampleRate: 16000,
         numChannels: 1,
@@ -592,9 +613,10 @@ class AppVoiceSpeech implements AppVoiceSpeechDriver {
         echoCancel: true,
         noiseSuppress: true,
         streamBufferSize: 1280,
-        androidConfig: AndroidRecordConfig(
+        androidConfig: const AndroidRecordConfig(
           audioSource: AndroidAudioSource.voiceCommunication,
         ),
+        iosConfig: _iosRecordConfig(),
       ),
     );
     _duplexChunker = Pcm16LiveChunker();

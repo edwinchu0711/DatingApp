@@ -4,6 +4,8 @@
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Folks 需要使用麥克風，將您主動說出的註冊資料填入表單。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Folks 需要使用語音辨識，讓您可以用語音與阿月對話及操作功能。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Folks 會在您使用 App 時取得目前位置，以提供附近資訊查詢。</string>
 	<key>NSPhotoLibraryUsageDescription</key>

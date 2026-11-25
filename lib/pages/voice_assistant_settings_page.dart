@@ -57,7 +57,7 @@ class _VoiceAssistantSettingsPageState
     if (!appVoicePlatformSupported()) {
       return Scaffold(
         appBar: AppBar(title: const Text('阿月語音助理')),
-        body: const Center(child: Text('阿月語音助理僅支援 Android App。')),
+        body: const Center(child: Text('阿月語音助理僅支援 Android 與 iOS App。')),
       );
     }
     final theme = Provider.of<ThemeProvider>(context);
@@ -107,33 +107,35 @@ class _VoiceAssistantSettingsPageState
                       value: _preferences.assistantEnabled,
                       onChanged: _preferences.setAssistantEnabled,
                     ),
-                    SwitchListTile.adaptive(
-                      key: const Key('voice_assistant_wake_word_switch'),
-                      secondary: const Icon(Icons.hearing_rounded),
-                      title: const Text('「嘿！阿月！」喊醒'),
-                      subtitle: Text(_wakeStatusText()),
-                      value:
-                          _preferences.assistantEnabled &&
-                          _preferences.wakeWordEnabled,
-                      onChanged: !_preferences.assistantEnabled
-                          ? null
-                          : _preferences.setWakeWordEnabled,
-                    ),
-                    if (_preferences.assistantEnabled &&
-                        _preferences.wakeWordEnabled)
-                      ListTile(
-                        leading: const Icon(Icons.troubleshoot_rounded),
-                        title: const Text('喊醒測試'),
-                        subtitle: Text(
-                          _preferences.lastWakeWordHeard.isEmpty
-                              ? '說「嘿！阿月！」，這裡會顯示手機辨識結果'
-                              : '最近聽到：${_preferences.lastWakeWordHeard}',
-                        ),
-                        trailing: TextButton(
-                          onPressed: _restartWakeWord,
-                          child: const Text('重新啟動'),
-                        ),
+                    if (appVoiceWakeWordSupported()) ...[
+                      SwitchListTile.adaptive(
+                        key: const Key('voice_assistant_wake_word_switch'),
+                        secondary: const Icon(Icons.hearing_rounded),
+                        title: const Text('「嘿！阿月！」喊醒'),
+                        subtitle: Text(_wakeStatusText()),
+                        value:
+                            _preferences.assistantEnabled &&
+                            _preferences.wakeWordEnabled,
+                        onChanged: !_preferences.assistantEnabled
+                            ? null
+                            : _preferences.setWakeWordEnabled,
                       ),
+                      if (_preferences.assistantEnabled &&
+                          _preferences.wakeWordEnabled)
+                        ListTile(
+                          leading: const Icon(Icons.troubleshoot_rounded),
+                          title: const Text('喊醒測試'),
+                          subtitle: Text(
+                            _preferences.lastWakeWordHeard.isEmpty
+                                ? '說「嘿！阿月！」，這裡會顯示手機辨識結果'
+                                : '最近聽到：${_preferences.lastWakeWordHeard}',
+                          ),
+                          trailing: TextButton(
+                            onPressed: _restartWakeWord,
+                            child: const Text('重新啟動'),
+                          ),
+                        ),
+                    ],
                   ],
                 ),
                 _section(
