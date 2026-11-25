@@ -1537,7 +1537,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _syncWakeWord() {
-    if (!appVoicePlatformSupported() ||
+    if (!appVoiceWakeWordSupported() ||
         _disposed ||
         !_appForeground ||
         !preferences.assistantEnabled ||
@@ -1551,7 +1551,9 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
       }
       _wakeWordRestartTimer?.cancel();
       preferences.updateWakeWordStatus(
-        !preferences.assistantEnabled || !preferences.wakeWordEnabled
+        !appVoiceWakeWordSupported() ||
+                !preferences.assistantEnabled ||
+                !preferences.wakeWordEnabled
             ? 'disabled'
             : _voiceModeActive
             ? 'voice_active'
@@ -1566,7 +1568,7 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
     Duration delay = const Duration(milliseconds: 350),
   ]) {
     _wakeWordRestartTimer?.cancel();
-    if (!appVoicePlatformSupported() ||
+    if (!appVoiceWakeWordSupported() ||
         _wakeWordListening ||
         _voiceModeActive ||
         !_appForeground ||
@@ -1582,7 +1584,8 @@ class AppVoiceCoordinator extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _startWakeWordListening() async {
-    if (_wakeWordListening ||
+    if (!appVoiceWakeWordSupported() ||
+        _wakeWordListening ||
         _voiceModeActive ||
         !_appForeground ||
         !preferences.assistantEnabled ||

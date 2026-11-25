@@ -616,7 +616,7 @@ void main() {
       expect(restored.recognitionLocale, 'zh-TW');
     },
   );
-  test('voice is disabled on every browser and native desktop', () {
+  test('voice is enabled on native Android/iOS; wake word is Android-only', () {
     for (final platform in TargetPlatform.values) {
       expect(
         appVoicePlatformSupported(isWeb: true, platform: platform),
@@ -624,9 +624,36 @@ void main() {
       );
       expect(
         appVoicePlatformSupported(isWeb: false, platform: platform),
+        platform == TargetPlatform.android || platform == TargetPlatform.iOS,
+      );
+      expect(
+        appVoiceWakeWordSupported(isWeb: true, platform: platform),
+        isFalse,
+      );
+      expect(
+        appVoiceWakeWordSupported(isWeb: false, platform: platform),
         platform == TargetPlatform.android,
       );
     }
+  });
+  test('iOS Live voice registers PCM and status channels without wake word', () {
+    final appDelegate = File('ios/Runner/AppDelegate.swift').readAsStringSync();
+    final voiceAudio = File('ios/Runner/AppVoiceAudio.swift').readAsStringSync();
+    final pbxproj = File(
+      'ios/Runner.xcodeproj/project.pbxproj',
+    ).readAsStringSync();
+    final infoPlist = File('ios/Runner/Info.plist').readAsStringSync();
+
+    expect(appDelegate, contains('folks/app_voice_pcm'));
+    expect(appDelegate, contains('folks/app_voice_status'));
+    expect(appDelegate, isNot(contains('folks/app_voice_wake')));
+    expect(voiceAudio, contains('AVAudioEngine'));
+    expect(voiceAudio, contains('AVAudioPlayerNode'));
+    expect(voiceAudio, contains('.voiceChat'));
+    expect(voiceAudio, contains('requiresOnDeviceRecognition = true'));
+    expect(pbxproj, contains('AppVoiceAudio.swift'));
+    expect(infoPlist, contains('NSMicrophoneUsageDescription'));
+    expect(infoPlist, contains('NSSpeechRecognitionUsageDescription'));
   });
   test('Android Live playback stays on the voice-call audio route', () {
     final source = File(
@@ -1206,6 +1233,41 @@ void main() {
       );
       expect(compactTheme.data.titleTextStyle?.fontSize, 15);
     },
+  );
+
+  testWidgets(
+    'iOS voice assistant settings hide wake word controls while keeping voice settings',
+    (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final preferences = AppVoicePreferences();
+      await preferences.load();
+      final theme = ThemeProvider();
+      await tester.pumpWidget(
+        ChangeNotifierProvider<ThemeProvider>.value(
+          value: theme,
+          child: MaterialApp(
+            theme: theme.themeData,
+            home: VoiceAssistantSettingsPage(
+              proactiveCareEnabled: true,
+              preferences: preferences,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('阿月語音助理'), findsOneWidget);
+      expect(
+        find.byKey(const Key('voice_assistant_enabled_switch')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('voice_assistant_wake_word_switch')),
+        findsNothing,
+      );
+      expect(find.text('「嘿！阿月！」喊醒'), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
   test('personal voice routines persist only allowlisted templates', () async {
@@ -2830,12 +2892,15 @@ void main() {
 
   for (final platform in [
     TargetPlatform.android,
+    TargetPlatform.iOS,
     TargetPlatform.linux,
     TargetPlatform.windows,
   ]) {
-    testWidgets('signed-in $platform follows the Android-only voice policy', (
+    testWidgets('signed-in $platform follows the mobile voice policy', (
       tester,
     ) async {
+      final isMobileSupported =
+          platform == TargetPlatform.android || platform == TargetPlatform.iOS;
       final priorUser = AppSession.instance.user;
       final priorReady = AppSession.instance.profileReady;
       debugDefaultTargetPlatformOverride = platform;
@@ -2871,9 +2936,9 @@ void main() {
       await tester.pump();
       expect(
         find.byKey(const Key('app_voice_mascot')).hitTestable(),
-        platform == TargetPlatform.android ? findsOneWidget : findsNothing,
+        isMobileSupported ? findsOneWidget : findsNothing,
       );
-      if (platform != TargetPlatform.android) {
+      if (!isMobileSupported) {
         await coordinator.toggle();
         expect(coordinator.expanded, isFalse);
         expect(coordinator.voiceModeActive, isFalse);

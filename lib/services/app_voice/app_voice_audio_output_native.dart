@@ -19,7 +19,9 @@ class NativeAppVoiceAudioOutput implements AppVoiceAudioOutput {
   AudioPlayer get _audioPlayer => _player ??= AudioPlayer();
 
   @override
-  bool get supportsPcmStream => defaultTargetPlatform == TargetPlatform.android;
+  bool get supportsPcmStream =>
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
 
   @override
   Future<void> play(Uint8List bytes, {Duration? expectedDuration}) async {

@@ -1411,7 +1411,9 @@ class _SettingsPageState extends State<SettingsPage>
             _settingTile(
               icon: Icons.record_voice_over_outlined,
               title: '阿月語音助理',
-              subtitle: '喊醒詞、功能權限、聲音與語言',
+              subtitle: appVoiceWakeWordSupported()
+                  ? '喊醒詞、功能權限、聲音與語言'
+                  : '功能權限、聲音與語言',
               voiceAnchorIds: const <String>['voice.settings.voice'],
               trailing: Icon(
                 Icons.chevron_right_rounded,
@@ -2903,7 +2905,9 @@ class DriftSettingsPage extends StatelessWidget {
               context,
               icon: Icons.record_voice_over_outlined,
               title: '阿月語音助理',
-              subtitle: '喊醒詞、功能權限、聲音與語言',
+              subtitle: appVoiceWakeWordSupported()
+                  ? '喊醒詞、功能權限、聲音與語言'
+                  : '功能權限、聲音與語言',
               voiceAnchorIds: const <String>['voice.settings.voice'],
               trailing: Icon(
                 Icons.chevron_right_rounded,
