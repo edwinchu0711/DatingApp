@@ -2028,12 +2028,8 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       unawaited(_pickWebImage());
       return;
     }
-    if (!_showImagePicker) {
-      FocusScope.of(context).unfocus();
-    }
-    setState(() {
-      _showImagePicker = !_showImagePicker;
-    });
+    FocusScope.of(context).unfocus();
+    unawaited(_pickWebImage());
   }
 
   Future<void> _pickWebImage() async {
