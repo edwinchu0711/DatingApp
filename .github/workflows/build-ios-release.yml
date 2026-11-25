@@ -51,8 +51,15 @@ jobs:
             exit 1
           fi
           tag="v$full_version"
+          build_name="${full_version%%+*}"
+          build_number="${full_version#*+}"
+          if [[ "$build_number" == "$full_version" ]]; then
+            build_number="1"
+          fi
           {
             echo "full_version=$full_version"
+            echo "build_name=$build_name"
+            echo "build_number=$build_number"
             echo "tag=$tag"
           } >> "$GITHUB_OUTPUT"
           echo "Building iOS IPA for DatingApp $full_version (Release tag: $tag)"
@@ -65,12 +72,65 @@ jobs:
       - name: Build iOS without codesign
         run: flutter build ios --release --no-codesign
 
+      - name: Verify built iOS app bundle
+        shell: bash
+        env:
+          BUILD_NAME: ${{ steps.get_version.outputs.build_name }}
+          BUILD_NUMBER: ${{ steps.get_version.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          app_dir="build/ios/iphoneos/Runner.app"
+          plist="$app_dir/Info.plist"
+          test -f "$plist" || { echo "::error::Missing $plist"; exit 1; }
+          test -f "$app_dir/Runner" || { echo "::error::Missing Runner executable"; exit 1; }
+
+          read_plist() {
+            /usr/libexec/PlistBuddy -c "Print :$1" "$plist"
+          }
+
+          display_name="$(read_plist CFBundleDisplayName)"
+          bundle_name="$(read_plist CFBundleName)"
+          bundle_id="$(read_plist CFBundleIdentifier)"
+          short_ver="$(read_plist CFBundleShortVersionString)"
+          bundle_ver="$(read_plist CFBundleVersion)"
+          mic_desc="$(read_plist NSMicrophoneUsageDescription)"
+          speech_desc="$(read_plist NSSpeechRecognitionUsageDescription)"
+          loc_desc="$(read_plist NSLocationWhenInUseUsageDescription)"
+          photo_desc="$(read_plist NSPhotoLibraryUsageDescription)"
+          oauth_scheme="$(read_plist CFBundleURLTypes:0:CFBundleURLSchemes:0)"
+
+          echo "=== Built iOS Bundle Metadata ==="
+          echo "CFBundleDisplayName       : $display_name"
+          echo "CFBundleName              : $bundle_name"
+          echo "CFBundleIdentifier        : $bundle_id"
+          echo "CFBundleShortVersionString: $short_ver"
+          echo "CFBundleVersion           : $bundle_ver"
+          echo "Appwrite URL Scheme       : $oauth_scheme"
+
+          [[ "$display_name" == "Folks" ]] || { echo "::error::Unexpected CFBundleDisplayName: $display_name"; exit 1; }
+          [[ "$bundle_name" == "Folks" ]] || { echo "::error::Unexpected CFBundleName: $bundle_name"; exit 1; }
+          [[ "$bundle_id" == "com.misproject.datingApp" ]] || { echo "::error::Unexpected CFBundleIdentifier: $bundle_id"; exit 1; }
+          [[ "$short_ver" == "$BUILD_NAME" ]] || { echo "::error::Version mismatch: $short_ver != $BUILD_NAME"; exit 1; }
+          [[ "$bundle_ver" == "$BUILD_NUMBER" ]] || { echo "::error::Build number mismatch: $bundle_ver != $BUILD_NUMBER"; exit 1; }
+          [[ -n "$mic_desc" ]] || { echo "::error::Missing NSMicrophoneUsageDescription"; exit 1; }
+          [[ -n "$speech_desc" ]] || { echo "::error::Missing NSSpeechRecognitionUsageDescription"; exit 1; }
+          [[ -n "$loc_desc" ]] || { echo "::error::Missing NSLocationWhenInUseUsageDescription"; exit 1; }
+          [[ -n "$photo_desc" ]] || { echo "::error::Missing NSPhotoLibraryUsageDescription"; exit 1; }
+          [[ "$oauth_scheme" == "appwrite-callback-6a44de590010fa46afbd" ]] || { echo "::error::Unexpected OAuth scheme: $oauth_scheme"; exit 1; }
+
+          lipo_info="$(lipo -info "$app_dir/Runner")"
+          echo "Executable arch           : $lipo_info"
+          echo "$lipo_info" | grep -q "arm64" || { echo "::error::Runner binary is not arm64"; exit 1; }
+
+          test -f "$app_dir/Assets.car" || { echo "::error::Missing compiled Assets.car (AppIcon)"; exit 1; }
+
       - name: Package IPA
         shell: bash
         env:
           FULL_VERSION: ${{ steps.get_version.outputs.full_version }}
         run: |
           set -euo pipefail
+          ipa_path="dist/ios/DatingApp-v${FULL_VERSION}.ipa"
           mkdir -p dist/ios/Payload
           cp -R build/ios/iphoneos/Runner.app dist/ios/Payload/Runner.app
           (
@@ -78,8 +138,10 @@ jobs:
             zip -qq -r -9 "DatingApp-v${FULL_VERSION}.ipa" Payload
           )
           rm -rf dist/ios/Payload
-          test -s "dist/ios/DatingApp-v${FULL_VERSION}.ipa"
-          ls -lh "dist/ios/DatingApp-v${FULL_VERSION}.ipa"
+          test -s "$ipa_path"
+          unzip -tq "$ipa_path"
+          unzip -l "$ipa_path" | grep -q "Payload/Runner.app/Info.plist"
+          ls -lh "$ipa_path"
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
