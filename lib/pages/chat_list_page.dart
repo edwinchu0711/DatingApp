@@ -925,7 +925,7 @@ class ChatListPageState extends State<ChatListPage> {
   Widget _driftAvatarImage(String? photoId, double size) {
     if (photoId == null || photoId.isEmpty) {
       return Image.asset(
-        'assets/images/NavBar 使用者主頁.webp',
+        'assets/images/navbar_profile.webp',
         fit: BoxFit.cover,
         width: size,
         height: size,

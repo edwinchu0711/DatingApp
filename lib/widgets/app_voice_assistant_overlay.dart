@@ -303,7 +303,7 @@ class _AppVoiceAssistantOverlayState extends State<AppVoiceAssistantOverlay> {
                             scale: _coordinator.serverHearing ? 1.1 : 1,
                             duration: const Duration(milliseconds: 180),
                             child: Image.asset(
-                              'assets/images/NavBar 愛心.webp',
+                              'assets/images/navbar_heart.webp',
                               fit: BoxFit.contain,
                               errorBuilder: (context, error, stackTrace) =>
                                   Material(
@@ -731,7 +731,7 @@ class _VoiceConversationSheetState extends State<_VoiceConversationSheet> {
                           child: Row(
                             children: [
                               Image.asset(
-                                'assets/images/NavBar 愛心.webp',
+                                'assets/images/navbar_heart.webp',
                                 width: 38,
                                 height: 46,
                               ),

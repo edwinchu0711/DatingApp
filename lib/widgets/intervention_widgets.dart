@@ -13,9 +13,9 @@ import 'custom_widgets.dart';
 String interventionMascotAsset(String? mascot) {
   switch (mascot) {
     case 'warning_sign':
-      return 'assets/images/給 Sender的 - Warning .webp';
+      return 'assets/images/sender_warning.webp';
     case 'danger':
-      return 'assets/images/給Sender的-Restricted .webp';
+      return 'assets/images/sender_restricted.webp';
     case 'heart':
       return 'assets/images/otter_mascot_1.webp';
     default:

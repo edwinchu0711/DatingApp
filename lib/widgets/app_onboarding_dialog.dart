@@ -37,14 +37,14 @@ class _AppOnboardingDialog extends StatefulWidget {
 class _AppOnboardingDialogState extends State<_AppOnboardingDialog> {
   static const _steps = [
     _OnboardingStep(
-      assetPath: 'assets/images/NavBar 訊息-1.webp',
+      assetPath: 'assets/images/navbar_messages.webp',
       eyebrow: '第一頁 · 底部導覽列：聊天',
       title: '聊天：回到聊天歷史',
       body: '點選底部的「聊天」圖示，就能回到你的聊天歷史，查看最近的對話與配對後的聊天室。從這裡可以繼續和對方聊天，也能重新打開已保存的對話。',
       tips: ['查看聊天歷史與最近對話', '點進聊天室即可繼續交流'],
     ),
     _OnboardingStep(
-      assetPath: 'assets/images/NavBar 愛心.webp',
+      assetPath: 'assets/images/navbar_heart.webp',
       eyebrow: '第二頁 · 底部導覽列：配對',
       title: '配對：和阿月聊聊',
       body: '點選底部的「配對」圖示，進入和阿月的聊天空間。你可以告訴阿月最近的狀態、想認識什麼樣的人，或直接請阿月幫你開始配對。',
@@ -59,7 +59,7 @@ class _AppOnboardingDialogState extends State<_AppOnboardingDialog> {
       tips: ['分享近況，讓推薦慢慢變得更貼近你', '想找地點或活動時，直接問：「幫我找個地方」'],
     ),
     _OnboardingStep(
-      assetPath: 'assets/images/NavBar 使用者主頁.webp',
+      assetPath: 'assets/images/navbar_profile.webp',
       eyebrow: '第四頁 · 底部導覽列：個人',
       title: '個人：更新你的資料',
       body:
@@ -67,7 +67,7 @@ class _AppOnboardingDialogState extends State<_AppOnboardingDialog> {
       tips: ['隨時更新照片、興趣與個人介紹', '設定頁可以管理通知、帳號與使用說明'],
     ),
     _OnboardingStep(
-      assetPath: 'assets/images/講悄悄話.webp',
+      assetPath: 'assets/images/whisper.webp',
       eyebrow: '第五頁 · 聊天室右上角：悄悄話',
       title: '悄悄話：需要時，讓阿月陪你社交',
       body:

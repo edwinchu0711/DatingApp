@@ -35,7 +35,7 @@ class GlowAvatar extends StatelessWidget {
   });
 
   static const String kDefaultUserAvatarAsset =
-      'assets/images/NavBar 使用者主頁.webp';
+      'assets/images/navbar_profile.webp';
 
   // AI / mediator / spirit-guide fallback icons that should be replaced by the
   // otter mascot in the Otter theme.

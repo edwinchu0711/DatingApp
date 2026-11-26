@@ -124,6 +124,14 @@ jobs:
 
           test -f "$app_dir/Assets.car" || { echo "::error::Missing compiled Assets.car (AppIcon)"; exit 1; }
 
+          # Sideloadly SealBundle fails (code -78) when flutter_assets contains URL-encoded (%XX) paths.
+          bad_assets="$(find "$app_dir/Frameworks/App.framework/flutter_assets" -name '*%*' -print 2>/dev/null || true)"
+          if [[ -n "$bad_assets" ]]; then
+            echo "::error::Found URL-encoded asset paths that break iOS sideload signing:"
+            echo "$bad_assets"
+            exit 1
+          fi
+
       - name: Package IPA
         shell: bash
         env:

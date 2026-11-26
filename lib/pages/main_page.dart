@@ -186,17 +186,17 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                   onSelected: _onItemTapped,
                   items: const [
                     FloatingNavItem(
-                      assetPath: 'assets/images/NavBar 訊息-1.webp',
+                      assetPath: 'assets/images/navbar_messages.webp',
                       label: '聊天',
                       voiceAnchorId: 'voice.nav.chat',
                     ),
                     FloatingNavItem(
-                      assetPath: 'assets/images/NavBar 愛心.webp',
+                      assetPath: 'assets/images/navbar_heart.webp',
                       label: '配對',
                       voiceAnchorId: 'voice.nav.matching',
                     ),
                     FloatingNavItem(
-                      assetPath: 'assets/images/NavBar 使用者主頁.webp',
+                      assetPath: 'assets/images/navbar_profile.webp',
                       label: '個人',
                       voiceAnchorId: 'voice.nav.profile',
                     ),

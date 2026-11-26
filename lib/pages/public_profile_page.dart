@@ -719,7 +719,7 @@ class _PublicProfilePageState extends State<PublicProfilePage>
                     radius: 36,
                     backgroundColor: DreamyColors.surface2(context),
                     backgroundImage: photoId == null
-                        ? const AssetImage('assets/images/NavBar 使用者主頁.webp')
+                        ? const AssetImage('assets/images/navbar_profile.webp')
                         : null,
                     child: photoId == null
                         ? null

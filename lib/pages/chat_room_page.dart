@@ -2491,7 +2491,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                   alignment: Alignment.center,
                   children: [
                     Image.asset(
-                      'assets/images/講悄悄話.webp',
+                      'assets/images/whisper.webp',
                       width: isDrift ? 32 : 36,
                       height: isDrift ? 32 : 36,
                       fit: BoxFit.contain,

@@ -1287,7 +1287,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
                 ),
                 const GlowAvatar(
                   size: 42,
-                  image: AssetImage('assets/images/講悄悄話.webp'),
+                  image: AssetImage('assets/images/whisper.webp'),
                   fallbackIcon: Icons.dark_mode_rounded,
                   clipCircle: false,
                 ),
@@ -1498,7 +1498,7 @@ class _MediatorPrivateChatPageState extends State<MediatorPrivateChatPage>
             else ...[
               GlowAvatar(
                 size: isDrift ? 32 : 40,
-                image: const AssetImage('assets/images/講悄悄話.webp'),
+                image: const AssetImage('assets/images/whisper.webp'),
                 fallbackIcon: Icons.dark_mode_rounded,
                 clipCircle: false,
               ),
@@ -1806,7 +1806,7 @@ class _PrivateThinkingBubbleState extends State<_PrivateThinkingBubble> {
         children: [
           GlowAvatar(
             size: isDrift ? 32 : 40,
-            image: const AssetImage('assets/images/講悄悄話.webp'),
+            image: const AssetImage('assets/images/whisper.webp'),
             fallbackIcon: Icons.auto_awesome,
             clipCircle: false,
           ),

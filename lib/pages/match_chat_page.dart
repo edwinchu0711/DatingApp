@@ -3220,7 +3220,7 @@ class _MatchChatPageState extends State<MatchChatPage>
           alignment: Alignment.bottomCenter,
           padding: const EdgeInsets.only(bottom: 12),
           child: Image.asset(
-            'assets/images/NavBar 訊息-1.webp',
+            'assets/images/navbar_messages.webp',
             fit: BoxFit.contain,
           ),
         ),

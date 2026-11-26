@@ -76,14 +76,14 @@ dev_dependencies:
 flutter_launcher_icons:
   android: "launcher_icon"
   ios: true
-  image_path: "assets/images/App Icon.webp"
+  image_path: "assets/images/app_icon.webp"
   min_sdk_android: 21
   web:
     generate: true
-    image_path: "assets/images/App Icon.webp"
+    image_path: "assets/images/app_icon.webp"
   windows:
     generate: true
-    image_path: "assets/images/App Icon.webp"
+    image_path: "assets/images/app_icon.webp"
 
 dependency_overrides:
   flutter_web_auth_2: ^4.0.0
